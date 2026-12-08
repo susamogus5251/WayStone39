@@ -34,7 +34,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="#3AD992"
-            android:textSize="10sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
 
         <TextView
@@ -60,7 +60,7 @@
         android:paddingEnd="9dp"
         android:paddingBottom="6dp"
         android:singleLine="true"
-        android:text="Scansiona"
+        android:text="@string/notif_action_scan"
         android:textColor="#07291B"
         android:textSize="11sp"
         android:textStyle="bold"
@@ -77,7 +77,7 @@
         android:paddingEnd="9dp"
         android:paddingBottom="6dp"
         android:singleLine="true"
-        android:text="Disattiva"
+        android:text="@string/notif_action_disable"
         android:textColor="#F2F6F4"
         android:textSize="11sp"
         android:textStyle="bold" />

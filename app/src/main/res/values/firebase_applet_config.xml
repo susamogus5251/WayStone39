@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
-    <string name="firestore_database_id" translatable="false">ai-studio-android-waystone-00065b57-0df7-477e-9f66-f8df4d35616b</string>
-    <string name="recaptcha_site_key" translatable="false">6LdeT0IuAAAAAJU9_OsK1CUGv_6ei4_binR-kfWX</string>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-waystone-036ff35e-9132-4b24-9dc5-3a7353b57507</string>
 </resources>

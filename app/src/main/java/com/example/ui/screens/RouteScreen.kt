@@ -56,16 +56,20 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.ai.MapsSourceLink
 import com.example.ai.RoadRoutingEngine
 import com.example.data.local.CourierRouteEntity
@@ -186,10 +191,18 @@ fun RouteScreen(
     val totalPacchi = stopsWithParcels.sumOf { it.pacchiCount }
     val totalRaccomandate = stopsWithParcels.sumOf { it.raccomandateCount }
 
+    var currentMinuteTick by remember { mutableLongStateOf(System.currentTimeMillis() / 60_000L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            currentMinuteTick = System.currentTimeMillis() / 60_000L
+        }
+    }
+
     val estimatedStopMinutesTotal = pendingStops.size * prefs.avgStopMinutes
     val driveMinutes = currentRoute?.estimatedDriveMinutes ?: (pendingStops.size * 4)
     val totalRemainingMinutes = driveMinutes + estimatedStopMinutesTotal
-    val etaFormatted = remember(totalRemainingMinutes) {
+    val etaFormatted = remember(totalRemainingMinutes, currentMinuteTick) {
         val cal = Calendar.getInstance().apply { add(Calendar.MINUTE, totalRemainingMinutes) }
         SimpleDateFormat("HH:mm", Locale.ITALY).format(cal.time)
     }
@@ -506,9 +519,11 @@ fun RouteScreen(
                                 }
                             },
                             onOpenMultiStopGoogleMaps = {
-                                val waypoints = pendingStops
-                                    .filter { it.stop.latitude != null && it.stop.longitude != null }
-                                    .map { it.stop.latitude!! to it.stop.longitude!! }
+                                val waypoints = pendingStops.mapNotNull { item ->
+                                    val lat = item.stop.latitude
+                                    val lng = item.stop.longitude
+                                    if (lat != null && lng != null) lat to lng else null
+                                }
                                 val fallbackAddr = pendingStops.firstOrNull()?.stop?.address.orEmpty()
                                 DeviceHelpers.openMultiStopRouteInGoogleMaps(
                                     context = context,
@@ -629,10 +644,11 @@ fun RouteScreen(
         }
 
         // Dynamic "Consegna effettuata" Floating Popup during active navigation
-        if (isNavigating && activePopupStop != null) {
+        val currentPopupStop = activePopupStop
+        if (isNavigating && currentPopupStop != null) {
             ActiveDeliveryPopupBanner(
-                item = activePopupStop!!,
-                isAtDestination = arrivedAtStopId == activePopupStop!!.stop.id,
+                item = currentPopupStop,
+                isAtDestination = arrivedAtStopId == currentPopupStop.stop.id,
                 isVoiceListening = isVoiceListening,
                 onToggleVoice = { toggleVoiceAssistant() },
                 onMarkDelivered = { viewModel.confirmActiveStopDelivery() },
@@ -641,9 +657,9 @@ fun RouteScreen(
                 onOpenGoogleMaps = {
                     DeviceHelpers.openInGoogleMaps(
                         context = context,
-                        latitude = activePopupStop!!.stop.latitude,
-                        longitude = activePopupStop!!.stop.longitude,
-                        address = activePopupStop!!.stop.address,
+                        latitude = currentPopupStop.stop.latitude,
+                        longitude = currentPopupStop.stop.longitude,
+                        address = currentPopupStop.stop.address,
                         navigationMode = true
                     )
                 },
@@ -1029,7 +1045,7 @@ private fun NavigationAndVoiceControlBar(
                     shape = SegmentedButtonDefaults.itemShape(1, 2),
                     modifier = Modifier.testTag("nav_mode_google_maps_button")
                 ) {
-                    Text("Google Maps", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                    Text(stringResource(R.string.nav_mode_google_maps), softWrap = false, maxLines = 1, fontSize = 12.sp)
                 }
             }
 
@@ -1402,7 +1418,7 @@ private fun StopChecklistCard(
                         Icon(AppIcons.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (preferredNavEngine == "GOOGLE_MAPS") "Naviga Maps" else "In-App",
+                            text = if (preferredNavEngine == "GOOGLE_MAPS") "Naviga Maps" else stringResource(R.string.nav_mode_in_app),
                             softWrap = false,
                             maxLines = 1
                         )

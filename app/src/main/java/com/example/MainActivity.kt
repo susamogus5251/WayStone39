@@ -34,6 +34,7 @@ import com.example.ui.AsyncActionState
 import com.example.ui.NavSection
 import com.example.ui.WayStoneViewModel
 import com.example.ui.components.AppTutorial
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.CreditsDisclaimerDialog
 import com.example.ui.components.FloatingContextualTutorialCard
 import com.example.ui.components.PersonalAiKeyDialog
@@ -202,6 +203,8 @@ fun WayStoneApp(
     val hasPersonalApiKey by viewModel.hasPersonalApiKey.collectAsStateWithLifecycle()
     val showPersonalKeyDialog by viewModel.showPersonalKeyDialog.collectAsStateWithLifecycle()
     val showLoginRequiredDialog by viewModel.showLoginRequiredDialog.collectAsStateWithLifecycle()
+    val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+    val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
 
     var scannerEditorOpen by remember { mutableStateOf(false) }
     var showCreditsDisclaimer by remember { mutableStateOf(false) }
@@ -335,6 +338,7 @@ fun WayStoneApp(
                         userEmail = currentUserEmail,
                         userDisplayName = currentUserDisplayName,
                         hasPersonalApiKey = hasPersonalApiKey,
+                        updateCheckState = updateCheckState,
                         onSelectSection = { section ->
                             viewModel.selectSection(section)
                             scope.launch { drawerState.close() }
@@ -361,6 +365,13 @@ fun WayStoneApp(
                                 credentialManager = credentialManager,
                                 scope = scope
                             )
+                        },
+                        onOpenUpdateDialog = {
+                            scope.launch { drawerState.close() }
+                            viewModel.openUpdateDialog()
+                        },
+                        onCheckUpdatesNow = {
+                            viewModel.checkForUpdatesManually()
                         },
                         onDismissDrawerTutorial = { viewModel.markTutorialSeen(AppTutorial.DRAWER_INTRO.id) },
                         onSkipAllTutorials = { viewModel.skipAllTutorials() },
@@ -505,6 +516,20 @@ fun WayStoneApp(
             LoginRequiredForAiDialog(
                 onAuthSuccess = { viewModel.dismissLoginRequiredDialog() },
                 onDismiss = { viewModel.dismissLoginRequiredDialog() }
+            )
+        }
+    }
+
+    if (showUpdateDialog) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            AppUpdateDialog(
+                prefs = prefs,
+                updateCheckState = updateCheckState,
+                onCheckNow = { viewModel.checkForUpdatesManually() },
+                onSaveSchedule = { enabled, frequencyHours, hour, minute ->
+                    viewModel.setUpdateSchedule(enabled, frequencyHours, hour, minute)
+                },
+                onDismiss = { viewModel.dismissUpdateDialog() }
             )
         }
     }

@@ -620,10 +620,12 @@ fun ScannerCode39Screen(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        scope.launch(Dispatchers.IO) {
-                                            Code39Encoder.shareBarcodePng(
-                                                context, draft.code39, draft.recipientName, draft.addressName, draft.parcelType
-                                            )
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                Code39Encoder.shareBarcodePng(
+                                                    context, draft.code39, draft.recipientName, draft.addressName, draft.parcelType
+                                                )
+                                            }
                                         }
                                     },
                                     shape = RoundedCornerShape(12.dp),
@@ -839,9 +841,9 @@ private fun BatchCameraScannerDialog(
                             val previewView = PreviewView(ctx)
                             val future = ProcessCameraProvider.getInstance(ctx)
                             future.addListener({
-                                val provider = future.get()
-                                val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
                                 try {
+                                    val provider = future.get()
+                                    val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
                                     provider.unbindAll()
                                     provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
                                 } catch (_: Exception) {
@@ -1316,7 +1318,10 @@ private fun MultiUriBatchCropDialog(
     val context = LocalContext.current
     var currentIndex by remember { mutableIntStateOf(0) }
     val safeIndex = currentIndex.coerceIn(0, (uris.size - 1).coerceAtLeast(0))
-    if (safeIndex != currentIndex) currentIndex = safeIndex
+    LaunchedEffect(uris.size) {
+        val clamped = currentIndex.coerceIn(0, (uris.size - 1).coerceAtLeast(0))
+        if (clamped != currentIndex) currentIndex = clamped
+    }
 
     val currentUri = uris.getOrNull(safeIndex) ?: return
     val cropSpecs = remember { mutableStateMapOf<Int, BatchCropSpec>() }

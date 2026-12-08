@@ -2,6 +2,7 @@ package com.example.auth
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -59,6 +60,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -67,6 +69,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Co
 import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -74,6 +77,12 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 private const val AUTH_TAG = "Auth"
+
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 fun attemptAutoSignIn(
     context: Context,
@@ -101,9 +110,10 @@ fun attemptAutoSignIn(
         .addCredentialOption(googleIdOption)
         .build()
 
+    val targetContext = context.findActivity() ?: context
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(context, request).credential
+            val cred = credentialManager.getCredential(targetContext, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -111,6 +121,10 @@ fun attemptAutoSignIn(
             } else {
                 onUnauthenticated()
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: NoCredentialException) {
+            onUnauthenticated()
         } catch (_: Exception) {
             onUnauthenticated()
         }
@@ -136,10 +150,14 @@ fun onGoogleSignInClicked(
         .addCredentialOption(signInOption)
         .build()
 
+    val activity = context.findActivity()
+    if (activity == null) {
+        onAuthError("Impossibile avviare l'accesso Google: finestra Activity non disponibile.")
+        return
+    }
+
     scope.launch {
         try {
-            val activity = context as? Activity
-                ?: throw IllegalStateException("Activity context required for Google Sign-In")
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
@@ -148,9 +166,14 @@ fun onGoogleSignInClicked(
             } else {
                 onAuthError("Tipo di credenziale non supportato.")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: GetCredentialCancellationException) {
             Log.w(AUTH_TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: NoCredentialException) {
+            Log.w(AUTH_TAG, "No Google credentials available on device", e)
+            onAuthError("Nessun account Google disponibile sul dispositivo. Aggiungi un account dalle impostazioni e riprova.")
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Accesso Google non riuscito.")
@@ -184,8 +207,9 @@ fun GoogleSignInButton(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val activityContext = remember(context) { context.findActivity() ?: context }
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(activityContext) { CredentialManager.create(activityContext) }
     var isLoading by remember { mutableStateOf(false) }
 
     Button(
@@ -312,7 +336,7 @@ fun GoogleAuthGateScreen(
                         textAlign = TextAlign.Center
                     )
 
-                    if (!errorMessage.isNullOrBlank()) {
+                    errorMessage?.takeIf { it.isNotBlank() }?.let { visibleError ->
                         Spacer(Modifier.height(12.dp))
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
@@ -320,7 +344,7 @@ fun GoogleAuthGateScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = errorMessage!!,
+                                text = visibleError,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.padding(12.dp)
@@ -403,14 +427,14 @@ fun LoginRequiredForAiDialog(
                     textAlign = TextAlign.Center
                 )
 
-                if (!errorMessage.isNullOrBlank()) {
+                errorMessage?.takeIf { it.isNotBlank() }?.let { visibleError ->
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = errorMessage!!,
+                            text = visibleError,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(12.dp)

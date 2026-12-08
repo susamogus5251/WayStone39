@@ -13,13 +13,17 @@ import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.example.MainActivity
 import com.example.R
 import com.example.ui.StopWithParcels
+import com.example.update.GitHubUpdateManager
 
 object WayStoneNotificationHelper {
     const val CHANNEL_ID = "waystone_persistent_status"
     const val NOTIFICATION_ID = 3901
+    const val UPDATE_CHANNEL_ID = "waystone_app_updates"
+    const val UPDATE_NOTIFICATION_ID = 3903
     const val EXTRA_OPEN_SECTION = "extra_open_section"
     const val SECTION_SCANNER = "SCANNER"
     const val SECTION_ROUTE = "ROUTE"
@@ -48,7 +52,7 @@ object WayStoneNotificationHelper {
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val existing = manager.getNotificationChannel(CHANNEL_ID)
             if (existing == null) {
                 val channel = NotificationChannel(
@@ -112,7 +116,7 @@ object WayStoneNotificationHelper {
         val primaryPendingIntent: PendingIntent
         val contentPendingIntent: PendingIntent
 
-        if (inActiveRoute && activeStop != null) {
+        if (isNavigating && activeStop != null) {
             badgeText = if (pendingCount > 0) {
                 "IN GIRO • FERMATA ATTIVA ($pendingCount rimaste)"
             } else {
@@ -225,5 +229,59 @@ object WayStoneNotificationHelper {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+    }
+
+    fun showUpdateAvailableNotification(
+        context: Context,
+        versionLabel: String,
+        releaseUrl: String
+    ) {
+        if (!hasNotificationPermission(context)) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (manager.getNotificationChannel(UPDATE_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    UPDATE_CHANNEL_ID,
+                    context.getString(R.string.update_notif_channel_name),
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = context.getString(R.string.update_notif_channel_desc)
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+
+        val targetUrl = releaseUrl.ifBlank { GitHubUpdateManager.RELEASES_PAGE_URL }
+        val openReleaseIntent = Intent(Intent.ACTION_VIEW, targetUrl.toUri()).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val openReleasePendingIntent = PendingIntent.getActivity(
+            context,
+            3904,
+            openReleaseIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val cleanVersion = versionLabel.trim().ifBlank { "nuova versione" }
+        val notification = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_ws_notif_stone)
+            .setContentTitle("Aggiornamento WayStone39 disponibile")
+            .setContentText("Nuova release GitHub ($cleanVersion). Tocca per aprire e installare preservando i dati.")
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "Nuova release GitHub ($cleanVersion) pronta. Tocca per aprire la pagina release e aggiornare senza perdere giri, codici o impostazioni."
+                )
+            )
+            .setContentIntent(openReleasePendingIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(UPDATE_NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // Permission may have been revoked externally
+        }
     }
 }

@@ -33,16 +33,20 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
     fun observeParcelsForRoute(routeId: Long): Flow<List<ScannedParcelEntity>> =
         parcelDao.observeParcelsForRoute(routeId)
 
-    suspend fun ensureInitialRoute(): CourierRouteEntity {
+    suspend fun ensureInitialRoute(): CourierRouteEntity = db.withTransaction {
         val current = routeDao.getCurrentRouteOnce()
-        if (current != null) return current
+        if (current != null) return@withTransaction current
         val id = routeDao.insertRoute(
             CourierRouteEntity(
                 name = "Giro Principale",
                 isActive = true
             )
         )
-        return routeDao.getRouteById(id)!!
+        routeDao.getRouteById(id) ?: CourierRouteEntity(
+            id = id,
+            name = "Giro Principale",
+            isActive = true
+        )
     }
 
     suspend fun createAndActivateRoute(
@@ -71,6 +75,7 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
     suspend fun updateRoute(route: CourierRouteEntity) = routeDao.updateRoute(route)
 
     suspend fun deleteRoute(route: CourierRouteEntity) = db.withTransaction {
+        parcelDao.unlinkParcelsForRoute(route.id)
         stopDao.deleteStopsForRoute(route.id)
         routeDao.deleteRoute(route)
         val remaining = routeDao.getCurrentRouteOnce()
@@ -166,7 +171,10 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
 
     suspend fun updateStops(stops: List<DeliveryStopEntity>) = stopDao.updateStops(stops)
 
-    suspend fun deleteStop(stop: DeliveryStopEntity) = stopDao.deleteStop(stop)
+    suspend fun deleteStop(stop: DeliveryStopEntity) = db.withTransaction {
+        parcelDao.unlinkParcelsForStop(stop.id)
+        stopDao.deleteStop(stop)
+    }
 
     suspend fun insertContact(contact: PhoneContactEntity): Long = contactDao.insertContact(contact)
 

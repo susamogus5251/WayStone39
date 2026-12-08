@@ -13,6 +13,8 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.toColorInt
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -71,26 +73,26 @@ object Code39Encoder {
 
         val width = 1080
         val height = 560
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(width, height)
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.WHITE)
 
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0A8759")
+            color = "#0A8759".toColorInt()
             style = Paint.Style.STROKE
             strokeWidth = 6f
         }
         canvas.drawRoundRect(16f, 16f, width - 16f, height - 16f, 24f, 24f, borderPaint)
 
         val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0A8759")
+            color = "#0A8759".toColorInt()
             textSize = 28f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         canvas.drawText("WayStone39 • ${parcelType.uppercase(Locale.ROOT)}", 48f, 64f, headerPaint)
 
         val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#131D1A")
+            color = "#131D1A".toColorInt()
             textSize = 36f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
@@ -98,7 +100,7 @@ object Code39Encoder {
         canvas.drawText(displayRecipient, 48f, 114f, namePaint)
 
         val addrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#374151")
+            color = "#374151".toColorInt()
             textSize = 30f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
@@ -135,7 +137,7 @@ object Code39Encoder {
         canvas.drawText("*$cleanCode*", width / 2f, 488f, codePaint)
 
         val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#6B7280")
+            color = "#6B7280".toColorInt()
             textSize = 22f
             textAlign = Paint.Align.RIGHT
         }
@@ -179,6 +181,8 @@ object Code39Encoder {
                 }
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             }
+        } catch (_: Exception) {
+            return null
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
         }
@@ -198,16 +202,24 @@ object Code39Encoder {
             FileOutputStream(file).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
+        } catch (_: Exception) {
+            return
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "image/png"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, "Codice CODE39: $code\nDestinatario: $recipientName\nIndirizzo: $address")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, "Codice CODE39: $code\nDestinatario: $recipientName\nIndirizzo: $address")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, "Condividi codice a barre CODE39").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+        } catch (_: Exception) {
         }
-        context.startActivity(Intent.createChooser(shareIntent, "Condividi codice a barre CODE39"))
     }
 }

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -27,7 +28,14 @@ data class UserPreferences(
     val seenTutorials: Set<String> = emptySet(),
     val soundEffectsEnabled: Boolean = true,
     val persistentNotificationEnabled: Boolean = true,
-    val preferredNavEngine: String = "IN_APP" // "IN_APP" or "GOOGLE_MAPS"
+    val preferredNavEngine: String = "IN_APP", // "IN_APP" or "GOOGLE_MAPS"
+    val autoUpdateEnabled: Boolean = true,
+    val updateFrequencyHours: Int = 24,
+    val updateCheckHour: Int = 8,
+    val updateCheckMinute: Int = 0,
+    val lastUpdateCheckAt: Long = 0L,
+    val latestKnownVersion: String = "",
+    val latestReleaseUrl: String = ""
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -45,6 +53,13 @@ class PreferencesRepository(private val context: Context) {
         val SOUND_EFFECTS_ENABLED = booleanPreferencesKey("sound_effects_enabled")
         val PERSISTENT_NOTIFICATION_ENABLED = booleanPreferencesKey("persistent_notification_enabled")
         val PREFERRED_NAV_ENGINE = stringPreferencesKey("preferred_nav_engine")
+        val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
+        val UPDATE_FREQUENCY_HOURS = intPreferencesKey("update_frequency_hours")
+        val UPDATE_CHECK_HOUR = intPreferencesKey("update_check_hour")
+        val UPDATE_CHECK_MINUTE = intPreferencesKey("update_check_minute")
+        val LAST_UPDATE_CHECK_AT = longPreferencesKey("last_update_check_at")
+        val LATEST_KNOWN_VERSION = stringPreferencesKey("latest_known_version")
+        val LATEST_RELEASE_URL = stringPreferencesKey("latest_release_url")
 
         fun personalAiKeyForUser(uid: String) = stringPreferencesKey("personal_ai_key_$uid")
     }
@@ -63,7 +78,14 @@ class PreferencesRepository(private val context: Context) {
             seenTutorials = prefs[Keys.SEEN_TUTORIALS] ?: emptySet(),
             soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS_ENABLED] ?: true,
             persistentNotificationEnabled = prefs[Keys.PERSISTENT_NOTIFICATION_ENABLED] ?: true,
-            preferredNavEngine = prefs[Keys.PREFERRED_NAV_ENGINE] ?: "IN_APP"
+            preferredNavEngine = prefs[Keys.PREFERRED_NAV_ENGINE] ?: "IN_APP",
+            autoUpdateEnabled = prefs[Keys.AUTO_UPDATE_ENABLED] ?: true,
+            updateFrequencyHours = prefs[Keys.UPDATE_FREQUENCY_HOURS] ?: 24,
+            updateCheckHour = prefs[Keys.UPDATE_CHECK_HOUR] ?: 8,
+            updateCheckMinute = prefs[Keys.UPDATE_CHECK_MINUTE] ?: 0,
+            lastUpdateCheckAt = prefs[Keys.LAST_UPDATE_CHECK_AT] ?: 0L,
+            latestKnownVersion = prefs[Keys.LATEST_KNOWN_VERSION] ?: "",
+            latestReleaseUrl = prefs[Keys.LATEST_RELEASE_URL] ?: ""
         )
     }
 
@@ -137,5 +159,31 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setPersistentNotificationEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.PERSISTENT_NOTIFICATION_ENABLED] = enabled }
+    }
+
+    suspend fun setUpdateSchedule(
+        enabled: Boolean,
+        frequencyHours: Int,
+        hour: Int,
+        minute: Int
+    ) {
+        context.dataStore.edit {
+            it[Keys.AUTO_UPDATE_ENABLED] = enabled
+            it[Keys.UPDATE_FREQUENCY_HOURS] = frequencyHours.coerceIn(1, 720)
+            it[Keys.UPDATE_CHECK_HOUR] = hour.coerceIn(0, 23)
+            it[Keys.UPDATE_CHECK_MINUTE] = minute.coerceIn(0, 59)
+        }
+    }
+
+    suspend fun recordUpdateCheckResult(
+        checkedAt: Long,
+        latestVersion: String,
+        releaseUrl: String
+    ) {
+        context.dataStore.edit {
+            it[Keys.LAST_UPDATE_CHECK_AT] = checkedAt
+            it[Keys.LATEST_KNOWN_VERSION] = latestVersion
+            it[Keys.LATEST_RELEASE_URL] = releaseUrl
+        }
     }
 }

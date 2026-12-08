@@ -30,9 +30,11 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -43,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,13 +76,19 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.widthIn
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.local.UserPreferences
 import com.example.ui.NavSection
+import com.example.update.GitHubUpdateManager
+import com.example.update.UpdateCheckState
 import com.example.util.DeviceHelpers
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
 import com.example.util.playSfx
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun WayStoneTopBar(
@@ -310,6 +319,7 @@ fun WayStoneDrawerContent(
     userEmail: String,
     userDisplayName: String,
     hasPersonalApiKey: Boolean,
+    updateCheckState: UpdateCheckState,
     onSelectSection: (NavSection) -> Unit,
     onCloseDrawer: () -> Unit,
     onToggleDarkMode: () -> Unit,
@@ -319,6 +329,8 @@ fun WayStoneDrawerContent(
     onSignInGoogle: () -> Unit,
     onOpenPersonalApiKeyDialog: () -> Unit,
     onSignOutGoogle: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
+    onCheckUpdatesNow: () -> Unit,
     onDismissDrawerTutorial: () -> Unit,
     onSkipAllTutorials: () -> Unit,
     onResetTutorials: () -> Unit,
@@ -326,12 +338,12 @@ fun WayStoneDrawerContent(
 ) {
     val sfx = LocalWayStoneSound.current
     val navItems = listOf(
-        DrawerNavItem(NavSection.ROUTE, "Giro", "Fermate, percorso e consegne", WayStoneIcon.GIRO),
-        DrawerNavItem(NavSection.SCANNER, "Scansione", "Etichette e indirizzi", WayStoneIcon.SCANSIONE),
-        DrawerNavItem(NavSection.CODES, "Codici", "Barcode CODE39 salvati", WayStoneIcon.CODICI),
-        DrawerNavItem(NavSection.ICY_ROADS, "Strade bloccate/da evitare", "Tratti chiusi o da evitare (A → B)", WayStoneIcon.GHIACCIO),
-        DrawerNavItem(NavSection.HISTORY, "Storico", "Giri conclusi e statistiche", WayStoneIcon.STORICO),
-        DrawerNavItem(NavSection.PHONEBOOK, "Rubrica", "Contatti dei destinatari", WayStoneIcon.RUBRICA)
+        DrawerNavItem(NavSection.ROUTE, stringResource(R.string.nav_route), "Fermate, percorso e consegne", WayStoneIcon.GIRO),
+        DrawerNavItem(NavSection.SCANNER, stringResource(R.string.nav_scanner), "Etichette e indirizzi", WayStoneIcon.SCANSIONE),
+        DrawerNavItem(NavSection.CODES, stringResource(R.string.nav_codes), "Barcode CODE39 salvati", WayStoneIcon.CODICI),
+        DrawerNavItem(NavSection.ICY_ROADS, stringResource(R.string.nav_icy_roads), "Tratti chiusi o da evitare (A → B)", WayStoneIcon.GHIACCIO),
+        DrawerNavItem(NavSection.HISTORY, stringResource(R.string.nav_history), "Giri conclusi e statistiche", WayStoneIcon.STORICO),
+        DrawerNavItem(NavSection.PHONEBOOK, stringResource(R.string.nav_phonebook), "Contatti dei destinatari", WayStoneIcon.RUBRICA)
     )
 
     ModalDrawerSheet(
@@ -816,6 +828,122 @@ fun WayStoneDrawerContent(
                 }
             }
 
+            Spacer(Modifier.height(12.dp))
+
+            Text(
+                text = "AGGIORNAMENTI APP",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                letterSpacing = 0.8.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = AppIcons.TipsAndUpdates,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Versione v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val subtitleText = when (updateCheckState) {
+                                is UpdateCheckState.Checking -> updateCheckState.statusMessage
+                                is UpdateCheckState.UpdateAvailable ->
+                                    "Nuova versione ${updateCheckState.release.tagName} su GitHub"
+                                is UpdateCheckState.UpToDate ->
+                                    "Aggiornato • Controllo auto ${if (prefs.autoUpdateEnabled) "attivo" else "off"}"
+                                is UpdateCheckState.Error -> updateCheckState.message
+                                UpdateCheckState.Idle -> {
+                                    val freqLabel = when (prefs.updateFrequencyHours) {
+                                        24 -> "ogni giorno"
+                                        72 -> "ogni 3 giorni"
+                                        168 -> "ogni settimana"
+                                        else -> "ogni ${prefs.updateFrequencyHours}h"
+                                    }
+                                    if (prefs.autoUpdateEnabled) {
+                                        "Auto $freqLabel alle ${String.format(Locale.ITALY, "%02d:%02d", prefs.updateCheckHour, prefs.updateCheckMinute)}"
+                                    } else {
+                                        "Controllo automatico disattivato"
+                                    }
+                                }
+                            }
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (updateCheckState is UpdateCheckState.UpdateAvailable) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (updateCheckState is UpdateCheckState.Checking) {
+                        LinearProgressIndicator(
+                            progress = { updateCheckState.progress.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(999.dp))
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.SOFT_POP)
+                                onCheckUpdatesNow()
+                            },
+                            enabled = updateCheckState !is UpdateCheckState.Checking,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("drawer_check_updates_now_button")
+                        ) {
+                            Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Controlla ora", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                onOpenUpdateDialog()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_updates_dialog_button")
+                        ) {
+                            Icon(AppIcons.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Pianifica", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(10.dp))
 
             OutlinedButton(
@@ -1201,6 +1329,327 @@ fun PersonalAiKeyDialog(
                         modifier = Modifier.testTag("save_personal_ai_key_button")
                     ) {
                         Text("Salva chiave")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AppUpdateDialog(
+    prefs: UserPreferences,
+    updateCheckState: UpdateCheckState,
+    onCheckNow: () -> Unit,
+    onSaveSchedule: (enabled: Boolean, frequencyHours: Int, hour: Int, minute: Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var autoEnabled by remember(prefs.autoUpdateEnabled) { mutableStateOf(prefs.autoUpdateEnabled) }
+    var freqHours by remember(prefs.updateFrequencyHours) { mutableIntStateOf(prefs.updateFrequencyHours) }
+    var checkHour by remember(prefs.updateCheckHour) { mutableIntStateOf(prefs.updateCheckHour) }
+    var checkMinute by remember(prefs.updateCheckMinute) { mutableIntStateOf(prefs.updateCheckMinute) }
+
+    val formattedLastCheck = remember(prefs.lastUpdateCheckAt) {
+        if (prefs.lastUpdateCheckAt <= 0L) {
+            "Mai eseguito"
+        } else {
+            SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.ITALY).format(Date(prefs.lastUpdateCheckAt))
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 540.dp)
+                .padding(vertical = 20.dp)
+                .testTag("app_update_dialog")
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Icon(
+                        imageVector = AppIcons.TipsAndUpdates,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Aggiornamenti GitHub",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Versione installata: v${BuildConfig.VERSION_NAME} • Ultimo controllo: $formattedLastCheck",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                    }
+                }
+
+                // Manual check + live progress bar
+                Button(
+                    onClick = onCheckNow,
+                    enabled = updateCheckState !is UpdateCheckState.Checking,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("check_updates_now_button")
+                ) {
+                    Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (updateCheckState is UpdateCheckState.Checking) {
+                            "Controllo GitHub in corso..."
+                        } else {
+                            "Controlla aggiornamenti ora"
+                        },
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                if (updateCheckState is UpdateCheckState.Checking) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(
+                            progress = { updateCheckState.progress.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .testTag("update_check_progress_bar")
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = updateCheckState.statusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${(updateCheckState.progress.coerceIn(0f, 1f) * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                when (updateCheckState) {
+                    is UpdateCheckState.UpdateAvailable -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Text(
+                                    text = "Nuova versione disponibile: ${updateCheckState.release.tagName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                if (updateCheckState.release.notes.isNotBlank()) {
+                                    Text(
+                                        text = updateCheckState.release.notes.take(280),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        DeviceHelpers.openUrl(context, updateCheckState.release.htmlUrl)
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("open_github_release_button")
+                                ) {
+                                    Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Apri release su GitHub")
+                                }
+                            }
+                        }
+                    }
+                    is UpdateCheckState.UpToDate -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Text(
+                                    text = "L'app è aggiornata (v${updateCheckState.currentVersion}).",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                val note = updateCheckState.statusNote.ifBlank {
+                                    "Ultima release su GitHub: ${updateCheckState.latestTag}"
+                                }
+                                Text(
+                                    text = note,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    is UpdateCheckState.Error -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = updateCheckState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
+
+                HorizontalDivider()
+
+                // Auto schedule settings
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Controllo automatico programmato",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Verifica automaticamente su GitHub in base a frequenza e orario",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = autoEnabled,
+                        onCheckedChange = { autoEnabled = it }
+                    )
+                }
+
+                if (autoEnabled) {
+                    Text(
+                        text = "Frequenza controllo",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        listOf(
+                            24 to "24h (Giorno)",
+                            72 to "3 giorni",
+                            168 to "7 giorni"
+                        ).forEach { (hours, label) ->
+                            FilterChip(
+                                selected = freqHours == hours,
+                                onClick = { freqHours = hours },
+                                label = { Text(label, softWrap = false, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Orario: ${String.format(Locale.ITALY, "%02d:%02d", checkHour, checkMinute)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = { checkHour = (checkHour + 1) % 24 },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("+1h", softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = { checkMinute = (checkMinute + 15) % 60 },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("+15m", softWrap = false)
+                        }
+                    }
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Dati al sicuro: database giri/codici (Room) e preferenze (DataStore) restano intatti durante gli aggiornamenti. Per sicurezza Android e policy Google Play, l'installazione e il riavvio non sono eseguiti in silenzio: quando esce una release potrai aprirla direttamente su GitHub.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = { DeviceHelpers.openUrl(context, GitHubUpdateManager.RELEASES_PAGE_URL) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("GitHub", softWrap = false)
+                    }
+                    Button(
+                        onClick = {
+                            onSaveSchedule(autoEnabled, freqHours, checkHour, checkMinute)
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .testTag("save_update_schedule_button")
+                    ) {
+                        Text("Salva pianificazione", softWrap = false)
                     }
                 }
             }

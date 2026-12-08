@@ -83,6 +83,7 @@ import com.example.util.LocalWayStoneSound
 import com.example.util.UserCoordinates
 import com.example.util.WayStoneSfx
 import com.example.util.playSfx
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -133,13 +134,16 @@ private object OsmTileLoader {
         memCache.get(key)?.let { return it }
 
         return withContext(Dispatchers.IO) {
-            val diskFile = File(context.cacheDir, "osm_tiles/$z/$wrappedX/$y.png")
-            if (diskFile.exists()) {
-                val bmp = BitmapFactory.decodeFile(diskFile.absolutePath, rgb565Options)?.asImageBitmap()
-                if (bmp != null) {
-                    memCache.put(key, bmp)
-                    return@withContext bmp
+            try {
+                val diskFile = File(context.cacheDir, "osm_tiles/$z/$wrappedX/$y.png")
+                if (diskFile.exists()) {
+                    val bmp = BitmapFactory.decodeFile(diskFile.absolutePath, rgb565Options)?.asImageBitmap()
+                    if (bmp != null) {
+                        memCache.put(key, bmp)
+                        return@withContext bmp
+                    }
                 }
+            } catch (_: Exception) {
             }
             null
         }
@@ -187,6 +191,8 @@ private object OsmTileLoader {
                         }
                         imgBmp
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     null
                 }
@@ -358,8 +364,13 @@ fun InAppMapPreview(
             if (!pickerMode && routeVersion > 0L) {
                 val pointsToFit = buildList {
                     if (startLat != null && startLng != null) add(startLat to startLng)
-                    stops.filter { it.stop.isAddressFound && it.stop.latitude != null && it.stop.longitude != null }
-                        .forEach { add(it.stop.latitude!! to it.stop.longitude!!) }
+                    stops.forEach { item ->
+                        val lat = item.stop.latitude
+                        val lng = item.stop.longitude
+                        if (item.stop.isAddressFound && lat != null && lng != null) {
+                            add(lat to lng)
+                        }
+                    }
                     if (endLat != null && endLng != null) add(endLat to endLng)
                     routePolyline.forEach { add(it) }
                 }
@@ -583,10 +594,14 @@ fun InAppMapPreview(
             }
 
             // 3. Draw blacklisted icy / blocked roads
-            icyRoads.filter { it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null }
-                .forEach { road ->
-                    val pA = toScreen(road.latA!!, road.lngA!!)
-                    val pB = toScreen(road.latB!!, road.lngB!!)
+            icyRoads.forEach { road ->
+                val latA = road.latA
+                val lngA = road.lngA
+                val latB = road.latB
+                val lngB = road.lngB
+                if (road.isActive && latA != null && lngA != null && latB != null && lngB != null) {
+                    val pA = toScreen(latA, lngA)
+                    val pB = toScreen(latB, lngB)
                     drawLine(
                         color = Color(0xFF0284C7),
                         start = pA,
@@ -596,6 +611,7 @@ fun InAppMapPreview(
                         pathEffect = icyDashEffect
                     )
                 }
+            }
 
             // 4. Draw optimized road polyline if available, else connect ordered stops
             val routePoints = if (routePolyline.size >= 2) {
@@ -603,9 +619,16 @@ fun InAppMapPreview(
             } else {
                 buildList {
                     if (startLat != null && startLng != null) add(toScreen(startLat, startLng))
-                    stops.filter { it.stop.isAddressFound && it.stop.latitude != null && it.stop.longitude != null }
+                    stops.asSequence()
+                        .filter { it.stop.isAddressFound && it.stop.latitude != null && it.stop.longitude != null }
                         .sortedBy { it.stop.orderIndex }
-                        .forEach { add(toScreen(it.stop.latitude!!, it.stop.longitude!!)) }
+                        .forEach { item ->
+                            val lat = item.stop.latitude
+                            val lng = item.stop.longitude
+                            if (lat != null && lng != null) {
+                                add(toScreen(lat, lng))
+                            }
+                        }
                     if (endLat != null && endLng != null) add(toScreen(endLat, endLng))
                 }
             }

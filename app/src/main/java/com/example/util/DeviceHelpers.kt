@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.core.net.toUri
 import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
@@ -22,48 +23,71 @@ object DeviceHelpers {
 
     @SuppressLint("MissingPermission")
     suspend fun getCurrentCoordinates(context: Context): UserCoordinates? {
-        val client = LocationServices.getFusedLocationProviderClient(context)
-        return suspendCancellableCoroutine { cont ->
-            val cts = CancellationTokenSource()
-            cont.invokeOnCancellation { cts.cancel() }
+        return try {
+            val client = LocationServices.getFusedLocationProviderClient(context)
+            suspendCancellableCoroutine { cont ->
+                val cts = CancellationTokenSource()
+                cont.invokeOnCancellation {
+                    try {
+                        cts.cancel()
+                    } catch (_: Exception) {
+                    }
+                }
 
-            fun fetchBalancedOrHigh() {
-                val request = CurrentLocationRequest.Builder()
-                    .setPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY)
-                    .setMaxUpdateAgeMillis(FRESH_LOCATION_AGE_MS)
-                    .setDurationMillis(6_000L)
-                    .build()
-                client.getCurrentLocation(request, cts.token)
-                    .addOnSuccessListener { loc ->
-                        if (loc != null) {
-                            cont.resume(UserCoordinates(loc.latitude, loc.longitude))
-                        } else {
-                            val highReq = CurrentLocationRequest.Builder()
-                                .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
-                                .setDurationMillis(5_000L)
-                                .build()
-                            client.getCurrentLocation(highReq, cts.token)
-                                .addOnSuccessListener { highLoc ->
-                                    cont.resume(highLoc?.let { UserCoordinates(it.latitude, it.longitude) })
+                fun safeResume(coords: UserCoordinates?) {
+                    if (cont.isActive) {
+                        cont.resume(coords)
+                    }
+                }
+
+                fun fetchBalancedOrHigh() {
+                    try {
+                        val request = CurrentLocationRequest.Builder()
+                            .setPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY)
+                            .setMaxUpdateAgeMillis(FRESH_LOCATION_AGE_MS)
+                            .setDurationMillis(6_000L)
+                            .build()
+                        client.getCurrentLocation(request, cts.token)
+                            .addOnSuccessListener { loc ->
+                                if (loc != null) {
+                                    safeResume(UserCoordinates(loc.latitude, loc.longitude))
+                                } else {
+                                    val highReq = CurrentLocationRequest.Builder()
+                                        .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+                                        .setDurationMillis(5_000L)
+                                        .build()
+                                    client.getCurrentLocation(highReq, cts.token)
+                                        .addOnSuccessListener { highLoc ->
+                                            safeResume(highLoc?.let { UserCoordinates(it.latitude, it.longitude) })
+                                        }
+                                        .addOnFailureListener { safeResume(null) }
                                 }
-                                .addOnFailureListener { cont.resume(null) }
-                        }
+                            }
+                            .addOnFailureListener { safeResume(null) }
+                    } catch (_: Exception) {
+                        safeResume(null)
                     }
-                    .addOnFailureListener { cont.resume(null) }
-            }
+                }
 
-            client.lastLocation
-                .addOnSuccessListener { last ->
-                    val now = System.currentTimeMillis()
-                    if (last != null && (now - last.time) in 0..FRESH_LOCATION_AGE_MS) {
-                        cont.resume(UserCoordinates(last.latitude, last.longitude))
-                    } else {
-                        fetchBalancedOrHigh()
-                    }
+                try {
+                    client.lastLocation
+                        .addOnSuccessListener { last ->
+                            val now = System.currentTimeMillis()
+                            if (last != null && (now - last.time) in 0..FRESH_LOCATION_AGE_MS) {
+                                safeResume(UserCoordinates(last.latitude, last.longitude))
+                            } else {
+                                fetchBalancedOrHigh()
+                            }
+                        }
+                        .addOnFailureListener {
+                            fetchBalancedOrHigh()
+                        }
+                } catch (_: Exception) {
+                    safeResume(null)
                 }
-                .addOnFailureListener {
-                    fetchBalancedOrHigh()
-                }
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -76,15 +100,15 @@ object DeviceHelpers {
     ) {
         val uri = if (latitude != null && longitude != null) {
             if (navigationMode) {
-                Uri.parse("google.navigation:q=$latitude,$longitude&mode=d")
+                "google.navigation:q=$latitude,$longitude&mode=d".toUri()
             } else {
-                Uri.parse("geo:$latitude,$longitude?q=$latitude,$longitude(${Uri.encode(address)})")
+                "geo:$latitude,$longitude?q=$latitude,$longitude(${Uri.encode(address)})".toUri()
             }
         } else {
             if (navigationMode) {
-                Uri.parse("google.navigation:q=${Uri.encode(address)}&mode=d")
+                "google.navigation:q=${Uri.encode(address)}&mode=d".toUri()
             } else {
-                Uri.parse("geo:0,0?q=${Uri.encode(address)}")
+                "geo:0,0?q=${Uri.encode(address)}".toUri()
             }
         }
 
@@ -100,7 +124,7 @@ object DeviceHelpers {
             } else {
                 "https://www.google.com/maps/search/?api=1&query=${Uri.encode(address)}"
             }
-            val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)).apply {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW, webUrl.toUri()).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             try {
@@ -132,7 +156,7 @@ object DeviceHelpers {
         } else {
             "https://www.google.com/maps/dir/?api=1&destination=${Uri.encode(destinationAddressFallback)}&travelmode=driving"
         }
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
             setPackage("com.google.android.apps.maps")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -145,7 +169,7 @@ object DeviceHelpers {
 
     fun openUrl(context: Context, url: String) {
         try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
@@ -155,7 +179,7 @@ object DeviceHelpers {
     }
 
     fun openGmailFeedback(context: Context, email: String = "waystone39mailbox@gmail.com") {
-        val mailtoUri = Uri.parse("mailto:$email?subject=${Uri.encode("WayStone39 - Info e suggerimenti")}")
+        val mailtoUri = "mailto:$email?subject=${Uri.encode("WayStone39 - Info e suggerimenti")}".toUri()
         val gmailIntent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
             setPackage("com.google.android.gm")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -167,7 +191,10 @@ object DeviceHelpers {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             try {
-                context.startActivity(Intent.createChooser(fallback, "Invia email a $email"))
+                val chooser = Intent.createChooser(fallback, "Invia email a $email").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
             } catch (_: Exception) {
                 Toast.makeText(context, "Nessuna app email trovata.", Toast.LENGTH_SHORT).show()
             }
@@ -177,7 +204,7 @@ object DeviceHelpers {
     fun dialPhoneNumber(context: Context, phone: String) {
         val clean = phone.filter { it.isDigit() || it == '+' }
         if (clean.isBlank()) return
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")).apply {
+        val intent = Intent(Intent.ACTION_DIAL, "tel:$clean".toUri()).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {

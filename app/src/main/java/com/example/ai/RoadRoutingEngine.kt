@@ -5,6 +5,7 @@ import android.util.Log
 import android.util.LruCache
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.IcyRoadEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
@@ -756,6 +757,8 @@ object RoadRoutingEngine {
                     }
                     OsrmMatrix(durations, distances).also { tableMemCache.put(key, it) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(ROUTING_TAG, "OSRM table fetch failed, will use fallback", e)
                 null
@@ -871,6 +874,8 @@ object RoadRoutingEngine {
                 )
                 cacheOsrmRoute(context, waypoints, activeIcy, result)
                 result
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(ROUTING_TAG, "OSRM route fetch failed", e)
                 null
@@ -1058,6 +1063,8 @@ object RoadRoutingEngine {
                         lat to lng
                     }
                     if (hit != null) return@withContext hit
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.w(ROUTING_TAG, "Nominatim geocode failed for $q", e)
                 }

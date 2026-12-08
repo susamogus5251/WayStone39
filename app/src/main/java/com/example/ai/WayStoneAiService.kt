@@ -7,6 +7,7 @@ import android.os.Build
 import android.util.Base64
 import android.util.Log
 import android.util.LruCache
+import androidx.core.graphics.scale
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.IcyRoadEntity
 import com.google.mlkit.vision.common.InputImage
@@ -247,9 +248,15 @@ class WayStoneAiService {
         val imageBase64: String? = if (bitmap != null) {
             withContext(Dispatchers.Default) {
                 val scaled = scaleBitmapIfNeeded(bitmap, maxDim = 768)
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
-                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                try {
+                    val out = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                    Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                } finally {
+                    if (scaled !== bitmap && !scaled.isRecycled) {
+                        scaled.recycle()
+                    }
+                }
             }
         } else null
 
@@ -1266,8 +1273,7 @@ class WayStoneAiService {
         val maxSide = maxOf(bitmap.width, bitmap.height)
         if (maxSide <= maxDim) return bitmap
         val ratio = maxDim.toFloat() / maxSide.toFloat()
-        return Bitmap.createScaledBitmap(
-            bitmap,
+        return bitmap.scale(
             (bitmap.width * ratio).toInt().coerceAtLeast(1),
             (bitmap.height * ratio).toInt().coerceAtLeast(1),
             true

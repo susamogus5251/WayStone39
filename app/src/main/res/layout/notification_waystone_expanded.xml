@@ -101,7 +101,7 @@
             android:paddingEnd="10dp"
             android:paddingBottom="8dp"
             android:singleLine="true"
-            android:text="Disattiva"
+            android:text="@string/notif_action_disable"
             android:textColor="#F2F6F4"
             android:textSize="12sp"
             android:textStyle="bold" />

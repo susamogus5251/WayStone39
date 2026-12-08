@@ -91,6 +91,12 @@ interface ScannedParcelDao {
     @Query("DELETE FROM scanned_parcels WHERE id IN (:ids)")
     suspend fun deleteParcelsByIds(ids: List<Long>)
 
+    @Query("UPDATE scanned_parcels SET routeId = NULL, stopId = NULL WHERE routeId = :routeId")
+    suspend fun unlinkParcelsForRoute(routeId: Long)
+
+    @Query("UPDATE scanned_parcels SET stopId = NULL WHERE stopId = :stopId")
+    suspend fun unlinkParcelsForStop(stopId: Long)
+
     @Delete
     suspend fun deleteParcel(parcel: ScannedParcelEntity)
 }

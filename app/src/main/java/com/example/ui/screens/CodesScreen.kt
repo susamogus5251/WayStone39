@@ -113,7 +113,7 @@ fun CodesScreen(
         }
     }
 
-    val todayKey = remember { WayStoneRepository.todayKey() }
+    val todayKey = remember(allParcels) { WayStoneRepository.todayKey() }
     val todayParcels = remember(filtered, todayKey) { filtered.filter { it.dayKey == todayKey } }
     val previousParcels = remember(filtered, todayKey) { filtered.filter { it.dayKey != todayKey } }
 

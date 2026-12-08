@@ -31,6 +31,9 @@ import com.example.data.local.UserPreferences
 import com.example.data.local.WayStoneDatabase
 import com.example.data.local.WayStoneRepository
 import com.example.notifications.WayStoneNotificationHelper
+import com.example.update.GitHubUpdateManager
+import com.example.update.UpdateCheckState
+import com.example.update.UpdateSchedulerHelper
 import com.example.util.DeviceHelpers
 import com.example.util.UserCoordinates
 import com.example.util.VoiceCommand
@@ -45,6 +48,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -262,7 +266,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     private var draftSyncJob: Job? = null
     private var batchScanJob: Job? = null
+    private var updateCheckJob: Job? = null
     private val backgroundGeocodeSemaphore = Semaphore(2)
+
+    private val _updateCheckState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
+    val updateCheckState: StateFlow<UpdateCheckState> = _updateCheckState.asStateFlow()
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
 
     private val _batchQueueCount = MutableStateFlow(0)
     val batchQueueCount: StateFlow<Int> = _batchQueueCount.asStateFlow()
@@ -304,6 +315,18 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.ensureInitialRoute()
             startAutoArchiveWatcher()
+        }
+        viewModelScope.launch {
+            // Wait briefly for initial DataStore emission before scheduling/checking due updates
+            delay(1500L)
+            val initialPrefs = preferences.value
+            UpdateSchedulerHelper.scheduleUpdateCheck(getApplication(), initialPrefs)
+            if (initialPrefs.autoUpdateEnabled &&
+                initialPrefs.isOnlineMode &&
+                UpdateSchedulerHelper.isUpdateCheckDue(initialPrefs)
+            ) {
+                checkForUpdates(isManual = false)
+            }
         }
         observePersistentNotificationState()
         observeArrivalProximity()
@@ -541,6 +564,87 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun openUpdateDialog() {
+        _showUpdateDialog.value = true
+    }
+
+    fun dismissUpdateDialog() {
+        _showUpdateDialog.value = false
+    }
+
+    fun setUpdateSchedule(enabled: Boolean, frequencyHours: Int, hour: Int, minute: Int) {
+        viewModelScope.launch {
+            prefsRepo.setUpdateSchedule(enabled, frequencyHours, hour, minute)
+            val updated = preferences.value.copy(
+                autoUpdateEnabled = enabled,
+                updateFrequencyHours = frequencyHours.coerceIn(1, 720),
+                updateCheckHour = hour.coerceIn(0, 23),
+                updateCheckMinute = minute.coerceIn(0, 59)
+            )
+            UpdateSchedulerHelper.scheduleUpdateCheck(getApplication(), updated)
+        }
+    }
+
+    fun checkForUpdatesManually() {
+        checkForUpdates(isManual = true)
+    }
+
+    private fun checkForUpdates(isManual: Boolean) {
+        updateCheckJob?.cancel()
+        updateCheckJob = viewModelScope.launch {
+            _updateCheckState.value = UpdateCheckState.Checking(0.05f, "Avvio controllo GitHub...")
+            val result = GitHubUpdateManager.checkForUpdates { progress, message ->
+                _updateCheckState.value = UpdateCheckState.Checking(progress, message)
+            }
+            _updateCheckState.value = result
+            when (result) {
+                is UpdateCheckState.UpdateAvailable -> {
+                    prefsRepo.recordUpdateCheckResult(
+                        checkedAt = result.checkedAt,
+                        latestVersion = result.release.versionName,
+                        releaseUrl = result.release.htmlUrl
+                    )
+                    UpdateSchedulerHelper.scheduleUpdateCheck(
+                        getApplication(),
+                        preferences.value.copy(lastUpdateCheckAt = result.checkedAt)
+                    )
+                    WayStoneNotificationHelper.showUpdateAvailableNotification(
+                        context = getApplication(),
+                        versionLabel = result.release.tagName.ifBlank { result.release.versionName },
+                        releaseUrl = result.release.htmlUrl
+                    )
+                    if (isManual) {
+                        _actionState.value = AsyncActionState.Success(
+                            "Nuova release ${result.release.tagName} trovata su GitHub."
+                        )
+                    }
+                }
+                is UpdateCheckState.UpToDate -> {
+                    prefsRepo.recordUpdateCheckResult(
+                        checkedAt = result.checkedAt,
+                        latestVersion = result.latestTag,
+                        releaseUrl = result.releaseUrl
+                    )
+                    UpdateSchedulerHelper.scheduleUpdateCheck(
+                        getApplication(),
+                        preferences.value.copy(lastUpdateCheckAt = result.checkedAt)
+                    )
+                    if (isManual) {
+                        _actionState.value = AsyncActionState.Success(
+                            "WayStone39 è già aggiornato (v${result.currentVersion})."
+                        )
+                    }
+                }
+                is UpdateCheckState.Error -> {
+                    if (isManual) {
+                        _actionState.value = AsyncActionState.Error(result.message)
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
     fun markTutorialSeen(tutorialId: String) {
         viewModelScope.launch {
             prefsRepo.markTutorialSeen(tutorialId)
@@ -675,7 +779,16 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     fun deleteRoute(route: CourierRouteEntity) {
         viewModelScope.launch {
+            val isDeletingActive = currentRoute.value?.id == route.id
             repository.deleteRoute(route)
+            if (isDeletingActive) {
+                _isNavigatingRoute.value = false
+                _showDeliveryPopupForStop.value = null
+                _arrivedAtStopId.value = null
+                arrivedChimeStopIds.clear()
+                _mapsSources.value = emptyList()
+                voiceHelper.stopListening()
+            }
             _actionState.value = AsyncActionState.Success("Giro '${route.name}' eliminato.")
         }
     }
@@ -888,7 +1001,20 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     fun deleteStop(stop: DeliveryStopEntity) {
         viewModelScope.launch {
+            val wasActivePopup = _showDeliveryPopupForStop.value?.stop?.id == stop.id
+            if (wasActivePopup) {
+                _arrivedAtStopId.value = null
+            }
             repository.deleteStop(stop)
+            if (wasActivePopup && _isNavigatingRoute.value) {
+                val nextPending = stopsWithParcels.value
+                    .firstOrNull { it.stop.id != stop.id && !it.stop.isDelivered }
+                _showDeliveryPopupForStop.value = nextPending
+                if (nextPending == null) {
+                    _isNavigatingRoute.value = false
+                    voiceHelper.stopListening()
+                }
+            }
         }
     }
 
@@ -1429,16 +1555,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 if (firstPhoneSuggestion != null) {
                     _pendingContactSuggestion.value = firstPhoneSuggestion
                 }
-                _batchQueueCount.value = 0
-                _batchProgress.value = null
                 _actionState.value = if (failed > 0) {
                     AsyncActionState.Success("Scansione completata: $processed salvate nei Codici di oggi ($failed non leggibili).")
                 } else {
                     AsyncActionState.Success("Scansione completata: $processed etichette salvate nei Codici di oggi.")
                 }
             } catch (e: MissingPersonalAiKeyException) {
-                _batchQueueCount.value = 0
-                _batchProgress.value = null
                 _showPersonalKeyDialog.value = true
                 _actionState.value = AsyncActionState.Error(
                     e.message ?: "Configura la tua chiave Google AI Studio nel menu (o usa Offline)."
@@ -1447,11 +1569,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Batch URI scan error", e)
-                _batchQueueCount.value = 0
-                _batchProgress.value = null
                 _actionState.value = AsyncActionState.Error(
                     e.localizedMessage ?: "Errore durante la scansione multipla."
                 )
+            } finally {
+                if (batchScanJob === coroutineContext[Job]) {
+                    _batchQueueCount.value = 0
+                    _batchProgress.value = null
+                }
             }
         }
     }
@@ -1519,83 +1644,116 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 )
                 return@launch
             }
+            val apiKey = effectivePersonalApiKey()
+            if (isOnline && apiKey.isBlank()) {
+                _batchQueueCount.value = 0
+                _batchProgress.value = null
+                _showPersonalKeyDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    "Configura la tua chiave Google AI Studio nel menu (o usa Offline)."
+                )
+                return@launch
+            }
+
             val route = currentRoute.value ?: repository.ensureInitialRoute()
             val total = bitmaps.size
             _batchQueueCount.value = total
-            _batchProgress.value = BatchScanProgress(processed = 0, total = total)
-            _actionState.value = AsyncActionState.Loading("Scansione multipla in corso ($total etichette)...")
+            _batchProgress.value = BatchScanProgress(processed = 0, total = total, failed = 0)
+            _actionState.value = AsyncActionState.Loading("Scansione multipla in corso (0/$total)...")
             var processed = 0
+            var failed = 0
             var firstPhoneSuggestion: PendingContactSuggestion? = null
             var lastResult: LabelScanResult? = null
             var lastSavedId: Long? = null
 
             try {
-                for (bmp in bitmaps) {
+                for ((index, bmp) in bitmaps.withIndex()) {
                     if (!isActive) break
-                    val res = aiService.analyzeLabelImage(bmp, isOnline, effectivePersonalApiKey())
-                    lastResult = res
-                    val addressName = res.address.ifBlank { res.recipientName.ifBlank { "Senza indirizzo" } }
-                    val cleanCode = res.code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
+                    try {
+                        val res = aiService.analyzeLabelImage(bmp, isOnline, apiKey)
+                        lastResult = res
+                        val addressName = res.address.ifBlank { res.recipientName.ifBlank { "Senza indirizzo" } }
+                        val cleanCode = res.code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
 
-                    if (addDirectlyToRoute && res.address.isNotBlank()) {
-                        val stopId = repository.addOrMergeStopWithParcel(
-                            routeId = route.id,
-                            address = res.address,
-                            recipientName = res.recipientName,
-                            phoneNumber = res.phoneNumber,
-                            code39 = "",
-                            parcelType = res.parcelType,
-                            inTrunk = false,
-                            details = res.details,
-                            ambiguousPositions = res.encodeAmbiguous(),
-                            latitude = null,
-                            longitude = null
-                        )
-                        geocodeAndPinStopInBackground(stopId, res.address)
-                        lastSavedId = repository.insertStandaloneParcel(
-                            ScannedParcelEntity(
+                        if (addDirectlyToRoute && res.address.isNotBlank()) {
+                            val stopId = repository.addOrMergeStopWithParcel(
                                 routeId = route.id,
-                                stopId = stopId,
-                                code39 = cleanCode,
-                                parcelName = addressName,
+                                address = res.address,
+                                recipientName = res.recipientName,
+                                phoneNumber = res.phoneNumber,
+                                code39 = "",
                                 parcelType = res.parcelType,
                                 inTrunk = false,
-                                recipientName = res.recipientName.trim(),
-                                phoneNumber = res.phoneNumber.trim(),
-                                details = res.details.trim(),
+                                details = res.details,
                                 ambiguousPositions = res.encodeAmbiguous(),
-                                dayKey = WayStoneRepository.todayKey()
+                                latitude = null,
+                                longitude = null
                             )
-                        )
-                    } else {
-                        lastSavedId = repository.insertStandaloneParcel(
-                            ScannedParcelEntity(
-                                routeId = null,
-                                code39 = cleanCode,
-                                parcelName = addressName,
-                                parcelType = res.parcelType,
-                                inTrunk = false,
-                                recipientName = res.recipientName.trim(),
-                                phoneNumber = res.phoneNumber.trim(),
-                                details = res.details.trim(),
-                                ambiguousPositions = res.encodeAmbiguous(),
-                                dayKey = WayStoneRepository.todayKey()
+                            geocodeAndPinStopInBackground(stopId, res.address)
+                            lastSavedId = repository.insertStandaloneParcel(
+                                ScannedParcelEntity(
+                                    routeId = route.id,
+                                    stopId = stopId,
+                                    code39 = cleanCode,
+                                    parcelName = addressName,
+                                    parcelType = res.parcelType,
+                                    inTrunk = false,
+                                    recipientName = res.recipientName.trim(),
+                                    phoneNumber = res.phoneNumber.trim(),
+                                    details = res.details.trim(),
+                                    ambiguousPositions = res.encodeAmbiguous(),
+                                    dayKey = WayStoneRepository.todayKey()
+                                )
                             )
-                        )
-                    }
+                        } else {
+                            lastSavedId = repository.insertStandaloneParcel(
+                                ScannedParcelEntity(
+                                    routeId = null,
+                                    code39 = cleanCode,
+                                    parcelName = addressName,
+                                    parcelType = res.parcelType,
+                                    inTrunk = false,
+                                    recipientName = res.recipientName.trim(),
+                                    phoneNumber = res.phoneNumber.trim(),
+                                    details = res.details.trim(),
+                                    ambiguousPositions = res.encodeAmbiguous(),
+                                    dayKey = WayStoneRepository.todayKey()
+                                )
+                            )
+                        }
 
-                    if (firstPhoneSuggestion == null && res.phoneNumber.isNotBlank()) {
-                        firstPhoneSuggestion = PendingContactSuggestion(
-                            name = res.recipientName.ifBlank { addressName },
-                            phoneNumber = res.phoneNumber,
-                            address = res.address,
-                            details = res.details
-                        )
+                        if (firstPhoneSuggestion == null && res.phoneNumber.isNotBlank()) {
+                            firstPhoneSuggestion = PendingContactSuggestion(
+                                name = res.recipientName.ifBlank { addressName },
+                                phoneNumber = res.phoneNumber,
+                                address = res.address,
+                                details = res.details
+                            )
+                        }
+                        processed++
+                    } catch (e: MissingPersonalAiKeyException) {
+                        throw e
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = e.localizedMessage.orEmpty()
+                        if (msg.contains("Chiave Google AI Studio non valida", ignoreCase = true) ||
+                            msg.contains("Richiesta AI rifiutata (401)", ignoreCase = true) ||
+                            msg.contains("Richiesta AI rifiutata (403)", ignoreCase = true)
+                        ) {
+                            throw e
+                        }
+                        Log.w(TAG, "Skipping failed capture #${index + 1} in batch scan", e)
+                        failed++
+                    } finally {
+                        if (!bmp.isRecycled) {
+                            bmp.recycle()
+                        }
                     }
-                    processed++
-                    _batchQueueCount.value = (total - processed).coerceAtLeast(0)
-                    _batchProgress.value = BatchScanProgress(processed = processed, total = total)
-                    _actionState.value = AsyncActionState.Loading("Scansione multipla: $processed/$total...")
+                    val doneCount = processed + failed
+                    _batchQueueCount.value = (total - doneCount).coerceAtLeast(0)
+                    _batchProgress.value = BatchScanProgress(processed = processed, total = total, failed = failed)
+                    _actionState.value = AsyncActionState.Loading("Scansione multipla: $doneCount/$total...")
                 }
 
                 if (total == 1 && lastResult != null && lastSavedId != null) {
@@ -1620,14 +1778,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 if (firstPhoneSuggestion != null) {
                     _pendingContactSuggestion.value = firstPhoneSuggestion
                 }
-                _batchQueueCount.value = 0
-                _batchProgress.value = null
-                _actionState.value = AsyncActionState.Success(
-                    "Scansione completata: $processed etichette salvate nei Codici di oggi."
-                )
+                _actionState.value = if (failed > 0) {
+                    AsyncActionState.Success("Scansione completata: $processed salvate nei Codici di oggi ($failed non leggibili).")
+                } else {
+                    AsyncActionState.Success("Scansione completata: $processed etichette salvate nei Codici di oggi.")
+                }
             } catch (e: MissingPersonalAiKeyException) {
-                _batchQueueCount.value = 0
-                _batchProgress.value = null
                 _showPersonalKeyDialog.value = true
                 _actionState.value = AsyncActionState.Error(
                     e.message ?: "Configura la tua chiave Google AI Studio nel menu (o usa Offline)."
@@ -1636,11 +1792,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Batch scan error", e)
-                _batchQueueCount.value = 0
-                _batchProgress.value = null
                 _actionState.value = AsyncActionState.Error(
                     e.localizedMessage ?: "Errore durante la scansione multipla."
                 )
+            } finally {
+                if (batchScanJob === coroutineContext[Job]) {
+                    _batchQueueCount.value = 0
+                    _batchProgress.value = null
+                }
             }
         }
     }
@@ -1694,7 +1853,22 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 var targetRouteId = existing.routeId
                 var targetStopId = existing.stopId
 
-                if (addToActiveRoute && cleanAddress.isNotBlank() && targetStopId == null) {
+                if (targetStopId != null && cleanAddress.isNotBlank()) {
+                    val linkedStop = repository.getStopById(targetStopId)
+                    if (linkedStop != null && !linkedStop.address.equals(cleanAddress, ignoreCase = true)) {
+                        repository.updateStop(
+                            linkedStop.copy(
+                                address = cleanAddress,
+                                recipientName = recipientName.trim().ifBlank { linkedStop.recipientName },
+                                phoneNumber = phoneNumber.trim().ifBlank { linkedStop.phoneNumber },
+                                latitude = null,
+                                longitude = null,
+                                isAddressFound = false
+                            )
+                        )
+                        geocodeAndPinStopInBackground(linkedStop.id, cleanAddress)
+                    }
+                } else if (addToActiveRoute && cleanAddress.isNotBlank() && targetStopId == null) {
                     val route = currentRoute.value ?: repository.ensureInitialRoute()
                     var lat: Double? = null
                     var lng: Double? = null
@@ -1710,6 +1884,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             )
                             lat = loc?.first
                             lng = loc?.second
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (_: Exception) {
                         }
                     }
@@ -1759,6 +1935,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         )
                         lat = loc?.first
                         lng = loc?.second
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                     }
                 }
@@ -1916,6 +2094,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     val b = aiService.geocodeRoughCoordinates(getApplication(), pointB, true, _userLocation.value?.latitude, _userLocation.value?.longitude, effectivePersonalApiKey())
                     latA = a?.first; lngA = a?.second
                     latB = b?.first; lngB = b?.second
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                 }
             }
