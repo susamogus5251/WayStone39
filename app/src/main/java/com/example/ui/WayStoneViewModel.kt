@@ -16,6 +16,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.R
+import com.example.ai.AddressLookupCandidate
 import com.example.ai.AmbiguousChar
 import com.example.ai.LabelScanResult
 import com.example.ai.MapsSourceLink
@@ -157,7 +158,9 @@ data class ScannerDraftState(
     val details: String = "",
     val ambiguousChars: List<AmbiguousChar> = emptyList(),
     val addToActiveRoute: Boolean = true,
-    val scanImagePath: String = ""
+    val scanImagePath: String = "",
+    val manualLat: Double? = null,
+    val manualLng: Double? = null
 )
 
 internal object AutoArchiveScheduler {
@@ -1085,6 +1088,19 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     // --- Stops & Optimization ---
 
+    suspend fun searchAddressLive(query: String): List<AddressLookupCandidate> {
+        val learned = repository.getAllLearnedAddressesOnce()
+        return aiService.searchAddressCandidates(
+            context = getApplication(),
+            query = query,
+            isOnline = preferences.value.isOnlineMode,
+            nearLat = _userLocation.value?.latitude,
+            nearLng = _userLocation.value?.longitude,
+            learnedEntries = learned,
+            limit = 5
+        )
+    }
+
     fun addManualStop(
         address: String,
         recipientName: String,
@@ -1092,16 +1108,18 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         parcelType: String,
         inTrunk: Boolean,
         code39: String = "",
-        details: String = ""
+        details: String = "",
+        manualLat: Double? = null,
+        manualLng: Double? = null
     ) {
         viewModelScope.launch {
             val route = currentRoute.value ?: repository.ensureInitialRoute()
             val isOnline = preferences.value.isOnlineMode
-            var lat: Double? = null
-            var lng: Double? = null
-            var sourceTitle = ""
+            var lat: Double? = manualLat
+            var lng: Double? = manualLng
+            var sourceTitle = if (manualLat != null && manualLng != null) "MANUAL_PIN" else ""
 
-            if (address.isNotBlank()) {
+            if (address.isNotBlank() && (lat == null || lng == null)) {
                 val learned = repository.findLearnedCoordinate(address)
                 if (learned != null) {
                     lat = learned.latitude
@@ -1129,6 +1147,16 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
+            if (manualLat != null && manualLng != null && address.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(address)) {
+                repository.saveLearnedCoordinate(
+                    address = address,
+                    latitude = manualLat,
+                    longitude = manualLng,
+                    recipientHint = recipientName,
+                    source = "MANUAL"
+                )
+                aiService.rememberManualCoordinates(getApplication(), address, manualLat, manualLng)
+            }
             repository.addOrMergeStopWithParcel(
                 routeId = route.id,
                 address = address,
@@ -1141,10 +1169,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 ambiguousPositions = "",
                 latitude = lat,
                 longitude = lng,
-                mapsSourceTitle = sourceTitle
+                mapsSourceTitle = sourceTitle,
+                createParcelWhenNoCode = true
             )
             _actionState.value = when {
                 lat == null -> AsyncActionState.Success("Fermata aggiunta in cima per posizionamento manuale su mappa.")
+                sourceTitle == "MANUAL_PIN" -> AsyncActionState.Success("Fermata aggiunta con posizione fissata su mappa.")
                 sourceTitle == "LEARNED" -> AsyncActionState.Success("Fermata aggiunta usando le coordinate salvate in archivio.")
                 else -> AsyncActionState.Success("Fermata aggiunta e localizzata.")
             }
@@ -1199,7 +1229,11 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         editedAddress: String,
         editedRecipient: String,
         editedPhone: String,
-        editedDetails: String
+        editedDetails: String,
+        editedParcelType: String? = null,
+        editedInTrunk: Boolean? = null,
+        overrideLat: Double? = null,
+        overrideLng: Double? = null
     ) {
         viewModelScope.launch {
             val cleanAddress = editedAddress.trim()
@@ -1210,12 +1244,26 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             val finalAddress = if (isRealAddress) cleanAddress else "Indirizzo da verificare"
             val addressChanged = !stop.address.equals(finalAddress, ignoreCase = true)
 
-            var lat = if (addressChanged) null else stop.latitude
-            var lng = if (addressChanged) null else stop.longitude
-            var found = if (addressChanged) false else stop.isAddressFound
-            var sourceTitle = if (addressChanged) "" else stop.mapsSourceTitle
+            var lat = overrideLat ?: if (addressChanged) null else stop.latitude
+            var lng = overrideLng ?: if (addressChanged) null else stop.longitude
+            var found = (overrideLat != null && overrideLng != null && isRealAddress) ||
+                if (addressChanged) false else stop.isAddressFound
+            var sourceTitle = when {
+                overrideLat != null && overrideLng != null -> "MANUAL_PIN"
+                addressChanged -> ""
+                else -> stop.mapsSourceTitle
+            }
 
-            if (isRealAddress && (addressChanged || !found)) {
+            if (overrideLat != null && overrideLng != null && isRealAddress) {
+                repository.saveLearnedCoordinate(
+                    address = finalAddress,
+                    latitude = overrideLat,
+                    longitude = overrideLng,
+                    recipientHint = cleanRecipient,
+                    source = "MANUAL"
+                )
+                aiService.rememberManualCoordinates(getApplication(), finalAddress, overrideLat, overrideLng)
+            } else if (isRealAddress && (addressChanged || !found)) {
                 val learned = repository.findLearnedCoordinate(finalAddress)
                 if (learned != null) {
                     lat = learned.latitude
@@ -1256,20 +1304,46 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     mapsSourceTitle = sourceTitle
                 )
             )
-            parcels.forEach { parcel ->
-                repository.updateParcel(
-                    parcel.copy(
-                        parcelName = if (isRealAddress) finalAddress else parcel.parcelName,
-                        recipientName = cleanRecipient.ifBlank { parcel.recipientName },
-                        phoneNumber = cleanPhone.ifBlank { parcel.phoneNumber },
-                        details = cleanDetails.ifBlank { parcel.details }
+            if (parcels.isNotEmpty()) {
+                parcels.forEach { parcel ->
+                    val nextType = editedParcelType ?: parcel.parcelType
+                    val nextTrunk = when {
+                        nextType != "PACCO" -> false
+                        editedInTrunk != null -> editedInTrunk
+                        else -> parcel.inTrunk
+                    }
+                    repository.updateParcel(
+                        parcel.copy(
+                            parcelName = if (isRealAddress) finalAddress else parcel.parcelName,
+                            parcelType = nextType,
+                            inTrunk = nextTrunk,
+                            recipientName = cleanRecipient.ifBlank { parcel.recipientName },
+                            phoneNumber = cleanPhone.ifBlank { parcel.phoneNumber },
+                            details = cleanDetails.ifBlank { parcel.details }
+                        )
+                    )
+                }
+            } else if (editedParcelType != null) {
+                repository.insertStandaloneParcel(
+                    ScannedParcelEntity(
+                        routeId = stop.routeId,
+                        stopId = stop.id,
+                        code39 = "",
+                        parcelName = finalAddress,
+                        parcelType = editedParcelType,
+                        inTrunk = if (editedParcelType == "PACCO") (editedInTrunk ?: false) else false,
+                        recipientName = cleanRecipient,
+                        phoneNumber = cleanPhone,
+                        details = cleanDetails,
+                        dayKey = WayStoneRepository.todayKey(),
+                        scanImagePath = stop.scanImagePath
                     )
                 )
             }
             if (isRealAddress && !found) {
                 geocodeAndPinStopInBackground(stop.id, finalAddress)
             }
-            if (addressChanged) {
+            if (addressChanged || overrideLat != null) {
                 _needsReoptimizeAfterFix.value = true
             }
             _actionState.value = AsyncActionState.Success(
@@ -1288,7 +1362,11 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         editedAddress: String,
         editedRecipient: String,
         editedPhone: String,
-        editedDetails: String
+        editedDetails: String,
+        editedParcelType: String? = null,
+        editedInTrunk: Boolean? = null,
+        overrideLat: Double? = null,
+        overrideLng: Double? = null
     ) {
         viewModelScope.launch {
             val cleanCode = editedCode39.uppercase(Locale.ROOT).trim().ifBlank { parcel.code39 }
@@ -1296,17 +1374,36 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             val cleanRecipient = editedRecipient.trim()
             val cleanPhone = editedPhone.trim()
             val cleanDetails = editedDetails.trim()
+            val nextType = editedParcelType ?: parcel.parcelType
+            val nextTrunk = when {
+                nextType != "PACCO" -> false
+                editedInTrunk != null -> editedInTrunk
+                else -> parcel.inTrunk
+            }
             val isRealAddress = cleanAddress.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(cleanAddress)
 
             repository.updateParcel(
                 parcel.copy(
                     code39 = cleanCode,
                     parcelName = if (isRealAddress) cleanAddress else (cleanAddress.ifBlank { parcel.parcelName }),
+                    parcelType = nextType,
+                    inTrunk = nextTrunk,
                     recipientName = cleanRecipient,
                     phoneNumber = cleanPhone,
                     details = cleanDetails
                 )
             )
+
+            if (overrideLat != null && overrideLng != null && isRealAddress) {
+                repository.saveLearnedCoordinate(
+                    address = cleanAddress,
+                    latitude = overrideLat,
+                    longitude = overrideLng,
+                    recipientHint = cleanRecipient,
+                    source = "MANUAL"
+                )
+                aiService.rememberManualCoordinates(getApplication(), cleanAddress, overrideLat, overrideLng)
+            }
 
             val linkedStopId = parcel.stopId
             if (linkedStopId != null) {
@@ -1316,29 +1413,34 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     if (stopParcels.any { it.id == linkedStopId }) {
                         val finalStopAddress = if (isRealAddress) cleanAddress else linkedStop.address
                         val addrChanged = isRealAddress && !linkedStop.address.equals(finalStopAddress, ignoreCase = true)
+                        val hasOverrideCoords = overrideLat != null && overrideLng != null && isRealAddress
                         repository.updateStop(
                             linkedStop.copy(
                                 address = finalStopAddress,
                                 recipientName = cleanRecipient.ifBlank { linkedStop.recipientName },
                                 phoneNumber = cleanPhone.ifBlank { linkedStop.phoneNumber },
                                 notes = cleanDetails.ifBlank { linkedStop.notes },
-                                latitude = if (addrChanged) null else linkedStop.latitude,
-                                longitude = if (addrChanged) null else linkedStop.longitude,
-                                isAddressFound = if (addrChanged) false else linkedStop.isAddressFound
+                                latitude = if (hasOverrideCoords) overrideLat else if (addrChanged) null else linkedStop.latitude,
+                                longitude = if (hasOverrideCoords) overrideLng else if (addrChanged) null else linkedStop.longitude,
+                                isAddressFound = if (hasOverrideCoords) true else if (addrChanged) false else linkedStop.isAddressFound,
+                                mapsSourceTitle = if (hasOverrideCoords) "MANUAL_PIN" else linkedStop.mapsSourceTitle
                             )
                         )
-                        if (isRealAddress && (addrChanged || !linkedStop.isAddressFound)) {
+                        if (!hasOverrideCoords && isRealAddress && (addrChanged || !linkedStop.isAddressFound)) {
                             geocodeAndPinStopInBackground(linkedStop.id, finalStopAddress)
                         }
-                        if (addrChanged) {
+                        if (addrChanged || hasOverrideCoords) {
                             _needsReoptimizeAfterFix.value = true
                         }
                     }
                 }
             }
-            _actionState.value = AsyncActionState.Success("Dati scansione aggiornati per $cleanCode.")
+            _actionState.value = AsyncActionState.Success("Dati scansione aggiornati per ${cleanCode.ifBlank { finalParcelLabel(cleanAddress, nextType) }}.")
         }
     }
+
+    private fun finalParcelLabel(addr: String, type: String): String =
+        addr.ifBlank { type.lowercase(Locale.ITALIAN) }
 
     fun optimizeCurrentRoute() {
         viewModelScope.launch {
@@ -1495,6 +1597,53 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     fun toggleParcelInTrunk(parcel: ScannedParcelEntity) {
         viewModelScope.launch {
             repository.updateParcel(parcel.copy(inTrunk = !parcel.inTrunk))
+        }
+    }
+
+    fun updateParcelType(parcel: ScannedParcelEntity, newType: String) {
+        val safeType = if (newType == "RACCOMANDATA") "RACCOMANDATA" else "PACCO"
+        if (parcel.parcelType == safeType) return
+        viewModelScope.launch {
+            repository.updateParcel(
+                parcel.copy(
+                    parcelType = safeType,
+                    inTrunk = if (safeType == "PACCO") parcel.inTrunk else false
+                )
+            )
+        }
+    }
+
+    fun setStopParcelType(item: StopWithParcels, newType: String) {
+        val safeType = if (newType == "RACCOMANDATA") "RACCOMANDATA" else "PACCO"
+        viewModelScope.launch {
+            if (item.parcels.isEmpty()) {
+                repository.insertStandaloneParcel(
+                    ScannedParcelEntity(
+                        routeId = item.stop.routeId,
+                        stopId = item.stop.id,
+                        code39 = "",
+                        parcelName = item.stop.address,
+                        parcelType = safeType,
+                        inTrunk = false,
+                        recipientName = item.stop.recipientName,
+                        phoneNumber = item.stop.phoneNumber,
+                        details = item.stop.notes,
+                        dayKey = WayStoneRepository.todayKey(),
+                        scanImagePath = item.stop.scanImagePath
+                    )
+                )
+            } else {
+                item.parcels.forEach { parcel ->
+                    if (parcel.parcelType != safeType) {
+                        repository.updateParcel(
+                            parcel.copy(
+                                parcelType = safeType,
+                                inTrunk = if (safeType == "PACCO") parcel.inTrunk else false
+                            )
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -2610,7 +2759,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             phoneNumber = draft.phoneNumber,
             details = draft.details,
             ambiguousPositions = encodedAmbiguous,
-            addToActiveRoute = draft.addToActiveRoute
+            addToActiveRoute = draft.addToActiveRoute,
+            manualLat = draft.manualLat,
+            manualLng = draft.manualLng
         )
         _scannerDraft.value = ScannerDraftState(addToActiveRoute = draft.addToActiveRoute)
     }
@@ -2625,12 +2776,25 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         details: String,
         ambiguousPositions: String,
         addToActiveRoute: Boolean,
-        existingParcelId: Long? = null
+        existingParcelId: Long? = null,
+        manualLat: Double? = null,
+        manualLng: Double? = null
     ) {
         viewModelScope.launch {
             val cleanCode = code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
             val cleanAddress = parcelName.trim()
             val existing = existingParcelId?.let { repository.getParcelById(it) }
+            val hasManualCoords = manualLat != null && manualLng != null && cleanAddress.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(cleanAddress)
+            if (hasManualCoords) {
+                repository.saveLearnedCoordinate(
+                    address = cleanAddress,
+                    latitude = manualLat,
+                    longitude = manualLng,
+                    recipientHint = recipientName,
+                    source = "MANUAL"
+                )
+                aiService.rememberManualCoordinates(getApplication(), cleanAddress, manualLat, manualLng)
+            }
 
             if (existing != null) {
                 var targetRouteId = existing.routeId
@@ -2638,44 +2802,49 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
                 if (targetStopId != null && cleanAddress.isNotBlank()) {
                     val linkedStop = repository.getStopById(targetStopId)
-                    if (linkedStop != null && !linkedStop.address.equals(cleanAddress, ignoreCase = true)) {
+                    if (linkedStop != null && (!linkedStop.address.equals(cleanAddress, ignoreCase = true) || hasManualCoords)) {
                         repository.updateStop(
                             linkedStop.copy(
                                 address = cleanAddress,
                                 recipientName = recipientName.trim().ifBlank { linkedStop.recipientName },
                                 phoneNumber = phoneNumber.trim().ifBlank { linkedStop.phoneNumber },
-                                latitude = null,
-                                longitude = null,
-                                isAddressFound = false
+                                latitude = if (hasManualCoords) manualLat else null,
+                                longitude = if (hasManualCoords) manualLng else null,
+                                isAddressFound = hasManualCoords,
+                                mapsSourceTitle = if (hasManualCoords) "MANUAL_PIN" else ""
                             )
                         )
-                        geocodeAndPinStopInBackground(linkedStop.id, cleanAddress)
+                        if (!hasManualCoords) {
+                            geocodeAndPinStopInBackground(linkedStop.id, cleanAddress)
+                        }
                     }
                 } else if (addToActiveRoute && cleanAddress.isNotBlank() && targetStopId == null) {
                     val route = currentRoute.value ?: repository.ensureInitialRoute()
-                    var lat: Double? = null
-                    var lng: Double? = null
-                    var sourceTitle = ""
-                    val learned = repository.findLearnedCoordinate(cleanAddress)
-                    if (learned != null) {
-                        lat = learned.latitude
-                        lng = learned.longitude
-                        sourceTitle = "LEARNED"
-                    } else if (preferences.value.isOnlineMode) {
-                        try {
-                            val loc = aiService.geocodeRoughCoordinates(
-                                getApplication(),
-                                cleanAddress,
-                                true,
-                                _userLocation.value?.latitude,
-                                _userLocation.value?.longitude,
-                                effectivePersonalApiKey()
-                            )
-                            lat = loc?.first
-                            lng = loc?.second
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
+                    var lat: Double? = manualLat
+                    var lng: Double? = manualLng
+                    var sourceTitle = if (hasManualCoords) "MANUAL_PIN" else ""
+                    if (lat == null || lng == null) {
+                        val learned = repository.findLearnedCoordinate(cleanAddress)
+                        if (learned != null) {
+                            lat = learned.latitude
+                            lng = learned.longitude
+                            sourceTitle = "LEARNED"
+                        } else if (preferences.value.isOnlineMode) {
+                            try {
+                                val loc = aiService.geocodeRoughCoordinates(
+                                    getApplication(),
+                                    cleanAddress,
+                                    true,
+                                    _userLocation.value?.latitude,
+                                    _userLocation.value?.longitude,
+                                    effectivePersonalApiKey()
+                                )
+                                lat = loc?.first
+                                lng = loc?.second
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                            }
                         }
                     }
                     targetStopId = repository.addOrMergeStopWithParcel(
@@ -2711,29 +2880,31 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 )
             } else if (addToActiveRoute && cleanAddress.isNotBlank()) {
                 val route = currentRoute.value ?: repository.ensureInitialRoute()
-                var lat: Double? = null
-                var lng: Double? = null
-                var sourceTitle = ""
-                val learned = repository.findLearnedCoordinate(cleanAddress)
-                if (learned != null) {
-                    lat = learned.latitude
-                    lng = learned.longitude
-                    sourceTitle = "LEARNED"
-                } else if (preferences.value.isOnlineMode) {
-                    try {
-                        val loc = aiService.geocodeRoughCoordinates(
-                            getApplication(),
-                            cleanAddress,
-                            true,
-                            _userLocation.value?.latitude,
-                            _userLocation.value?.longitude,
-                            effectivePersonalApiKey()
-                        )
-                        lat = loc?.first
-                        lng = loc?.second
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
+                var lat: Double? = manualLat
+                var lng: Double? = manualLng
+                var sourceTitle = if (hasManualCoords) "MANUAL_PIN" else ""
+                if (lat == null || lng == null) {
+                    val learned = repository.findLearnedCoordinate(cleanAddress)
+                    if (learned != null) {
+                        lat = learned.latitude
+                        lng = learned.longitude
+                        sourceTitle = "LEARNED"
+                    } else if (preferences.value.isOnlineMode) {
+                        try {
+                            val loc = aiService.geocodeRoughCoordinates(
+                                getApplication(),
+                                cleanAddress,
+                                true,
+                                _userLocation.value?.latitude,
+                                _userLocation.value?.longitude,
+                                effectivePersonalApiKey()
+                            )
+                            lat = loc?.first
+                            lng = loc?.second
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
                     }
                 }
                 repository.addOrMergeStopWithParcel(

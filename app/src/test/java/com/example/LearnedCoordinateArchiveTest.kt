@@ -246,4 +246,33 @@ class LearnedCoordinateArchiveTest {
         assertEquals(1, mergeRes.addedCount)
         assertEquals(2, repository.getAllLearnedAddressesOnce().size)
     }
+
+    @Test
+    fun repository_manualStopCreatesLinkedParcelWithTypeThatCanBeSwitched() = runBlocking {
+        val route = repository.ensureInitialRoute()
+        val stopId = repository.addOrMergeStopWithParcel(
+            routeId = route.id,
+            address = "Via Po 14, 10123 Torino",
+            recipientName = "Elena Conti",
+            phoneNumber = "3401122334",
+            code39 = "",
+            parcelType = "RACCOMANDATA",
+            inTrunk = false,
+            details = "Citofono Conti",
+            ambiguousPositions = "",
+            latitude = 45.068,
+            longitude = 7.689,
+            createParcelWhenNoCode = true
+        )
+        val initialParcels = db.scannedParcelDao().getParcelsForStopOnce(stopId)
+        assertEquals(1, initialParcels.size)
+        assertEquals("RACCOMANDATA", initialParcels.first().parcelType)
+        assertFalse(initialParcels.first().inTrunk)
+
+        // Switch from RACCOMANDATA to PACCO after adding
+        repository.updateParcel(initialParcels.first().copy(parcelType = "PACCO", inTrunk = true))
+        val updatedParcels = db.scannedParcelDao().getParcelsForStopOnce(stopId)
+        assertEquals("PACCO", updatedParcels.first().parcelType)
+        assertTrue(updatedParcels.first().inTrunk)
+    }
 }

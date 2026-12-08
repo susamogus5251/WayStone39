@@ -110,10 +110,13 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.DeliveryStopEntity
 import com.example.ui.BatchCropSpec
 import com.example.ui.WayStoneViewModel
 import com.example.ui.components.AppIcons
 import com.example.ui.components.CreditsWatermarkFooter
+import com.example.ui.components.MapPinPickerDialog
+import com.example.ui.components.RealTimeAddressField
 import com.example.ui.components.ScanImageInspectorDialog
 import com.example.ui.components.ScanImageThumbnailBadge
 import com.example.ui.components.WayStoneArtIcon
@@ -161,12 +164,14 @@ fun ScannerCode39Screen(
     val batchProgress by viewModel.batchProgress.collectAsStateWithLifecycle()
     val pendingContact by viewModel.pendingContactSuggestion.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
     val isUserSignedIn by viewModel.isUserSignedIn.collectAsStateWithLifecycle()
 
     var showCameraBatch by remember { mutableStateOf(false) }
     var galleryCropQueue by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var galleryUriQueue by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var showDraftImageInspector by remember { mutableStateOf(false) }
+    var showDraftMapPicker by remember { mutableStateOf(false) }
     val pickerMaxItems = remember { resolveSafePhotoPickerMaxItems() }
 
     LaunchedEffect(draft.isEditorOpen) {
@@ -595,16 +600,29 @@ fun ScannerCode39Screen(
                             }
                         }
 
-                        OutlinedTextField(
+                        val draftCoords = if (draft.manualLat != null && draft.manualLng != null) {
+                            draft.manualLat!! to draft.manualLng!!
+                        } else null
+                        RealTimeAddressField(
                             value = draft.addressName,
                             onValueChange = { valStr ->
-                                viewModel.updateScannerDraft { it.copy(addressName = valStr) }
+                                viewModel.updateScannerDraft {
+                                    it.copy(addressName = valStr, manualLat = null, manualLng = null)
+                                }
                             },
-                            label = { Text("Nome per questo codice (Indirizzo rilevato)") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("code_address_name_input")
+                            onSearchAddress = { q -> viewModel.searchAddressLive(q) },
+                            onCandidateSelected = { candidate ->
+                                viewModel.updateScannerDraft {
+                                    it.copy(manualLat = candidate.latitude, manualLng = candidate.longitude)
+                                }
+                            },
+                            onOpenMapPicker = { showDraftMapPicker = true },
+                            isOnline = prefs.isOnlineMode,
+                            pinnedCoordinates = draftCoords,
+                            label = "Nome per questo codice (Indirizzo rilevato)",
+                            placeholder = "Es. Via Roma 12, Torino",
+                            testTagPrefix = "code_address",
+                            fieldTestTag = "code_address_name_input"
                         )
 
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -843,20 +861,75 @@ fun ScannerCode39Screen(
             initialRecipient = draft.recipientName,
             initialPhone = draft.phoneNumber,
             initialDetails = draft.details,
+            initialParcelType = draft.parcelType,
+            initialInTrunk = draft.inTrunk,
             showCode39Field = true,
-            onSaveCorrections = { code, addr, rec, phone, details ->
+            showParcelTypeSelector = true,
+            isOnline = prefs.isOnlineMode,
+            onSearchAddress = { q -> viewModel.searchAddressLive(q) },
+            onOpenMapPin = { editedAddr ->
+                viewModel.updateScannerDraft {
+                    it.copy(addressName = editedAddr.ifBlank { it.addressName })
+                }
+                showDraftMapPicker = true
+            },
+            onSaveCorrections = { code, addr, rec, phone, details, parcelType, inTrunk, selLat, selLng ->
                 viewModel.updateScannerDraft {
                     it.copy(
                         code39 = Code39Encoder.sanitizeCode39(code).take(20).ifBlank { it.code39 },
                         addressName = addr,
                         recipientName = rec,
                         phoneNumber = phone,
-                        details = details
+                        details = details,
+                        parcelType = parcelType,
+                        inTrunk = if (parcelType == "PACCO") inTrunk else false,
+                        manualLat = selLat ?: if (!addr.equals(it.addressName, ignoreCase = true)) null else it.manualLat,
+                        manualLng = selLng ?: if (!addr.equals(it.addressName, ignoreCase = true)) null else it.manualLng
                     )
                 }
                 showDraftImageInspector = false
             },
             onDismiss = { showDraftImageInspector = false }
+        )
+    }
+
+    if (showDraftMapPicker) {
+        val draftStop = DeliveryStopEntity(
+            id = -1L,
+            routeId = 0L,
+            address = draft.addressName.ifBlank { "Indirizzo scansione" },
+            recipientName = draft.recipientName,
+            phoneNumber = draft.phoneNumber,
+            latitude = draft.manualLat,
+            longitude = draft.manualLng,
+            isAddressFound = draft.manualLat != null && draft.manualLng != null,
+            scanImagePath = draft.scanImagePath
+        )
+        MapPinPickerDialog(
+            stop = draftStop,
+            userLocation = userLocation,
+            isOnline = prefs.isOnlineMode,
+            isDarkTheme = prefs.isDarkMode,
+            onCenterOnUserRequest = { viewModel.refreshUserLocation() },
+            onSearchAddress = { q -> viewModel.searchAddressLive(q) },
+            onConfirmCoordinates = { lat, lng, updatedAddr ->
+                viewModel.updateScannerDraft {
+                    it.copy(
+                        addressName = if (updatedAddr.isNotBlank() && updatedAddr != "Indirizzo scansione") updatedAddr else it.addressName,
+                        manualLat = lat,
+                        manualLng = lng
+                    )
+                }
+                showDraftMapPicker = false
+            },
+            onDismiss = { showDraftMapPicker = false },
+            scanImagePath = draft.scanImagePath,
+            onInspectScanImage = if (draft.scanImagePath.isNotBlank()) {
+                {
+                    showDraftMapPicker = false
+                    showDraftImageInspector = true
+                }
+            } else null
         )
     }
 }

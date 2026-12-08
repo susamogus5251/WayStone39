@@ -23,21 +23,29 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import com.example.ai.AddressLookupCandidate
 import com.example.ai.AppNetwork
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.example.data.local.AddressNormalizer
@@ -284,6 +292,7 @@ fun InAppMapPreview(
     pickerMode: Boolean = false,
     pickedLat: Double? = null,
     pickedLng: Double? = null,
+    pickerFocusTrigger: Int = 0,
     onMapTapCoordinates: ((Double, Double) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -305,6 +314,14 @@ fun InAppMapPreview(
     var centerLng by remember { mutableDoubleStateOf(initialLng) }
     var zoomLevel by remember { mutableDoubleStateOf(13.0) }
     var userHasPanned by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pickerFocusTrigger) {
+        if (pickerMode && pickerFocusTrigger > 0 && pickedLat != null && pickedLng != null) {
+            centerLat = pickedLat
+            centerLng = pickedLng
+            if (zoomLevel < 15.5) zoomLevel = 16.0
+        }
+    }
 
     val firstGeoStop = stops.firstOrNull { it.stop.latitude != null && it.stop.longitude != null }
 
@@ -822,7 +839,8 @@ fun MapPinPickerDialog(
     onConfirmCoordinates: (Double, Double, String) -> Unit,
     onDismiss: () -> Unit,
     scanImagePath: String = stop.scanImagePath,
-    onInspectScanImage: (() -> Unit)? = null
+    onInspectScanImage: (() -> Unit)? = null,
+    onSearchAddress: (suspend (String) -> List<AddressLookupCandidate>)? = null
 ) {
     var pickedLat by remember {
         mutableDoubleStateOf(stop.latitude ?: userLocation?.latitude ?: 45.0703)
@@ -830,135 +848,169 @@ fun MapPinPickerDialog(
     var pickedLng by remember {
         mutableDoubleStateOf(stop.longitude ?: userLocation?.longitude ?: 7.6869)
     }
+    var focusTrigger by remember { mutableStateOf(0) }
     var addressInput by remember(stop.id, stop.address) {
         mutableStateOf(if (AddressNormalizer.isPlaceholderAddress(stop.address)) "" else stop.address)
     }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .padding(vertical = 16.dp)
+                .fillMaxSize()
+                .systemBarsPadding()
+                .imePadding()
+                .padding(horizontal = 10.dp, vertical = 10.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (scanImagePath.isNotBlank() && onInspectScanImage != null) {
-                        ScanImageThumbnailBadge(
-                            imagePath = scanImagePath,
-                            onClick = onInspectScanImage,
-                            size = 48.dp,
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 780.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp)
+                    ) {
+                        if (scanImagePath.isNotBlank() && onInspectScanImage != null) {
+                            ScanImageThumbnailBadge(
+                                imagePath = scanImagePath,
+                                onClick = onInspectScanImage,
+                                size = 48.dp,
+                                modifier = Modifier
+                                    .padding(end = 10.dp)
+                                    .testTag("map_pin_scan_thumb")
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Posiziona fermata su mappa",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = stop.address,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (stop.isAddressFound) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
                             modifier = Modifier
-                                .padding(end = 10.dp)
-                                .testTag("map_pin_scan_thumb")
-                        )
+                                .size(48.dp)
+                                .testTag("map_pin_close_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                        }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Posiziona fermata su mappa",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = stop.address,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (stop.isAddressFound) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.error
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        RealTimeAddressField(
+                            value = addressInput,
+                            onValueChange = { addressInput = it },
+                            onSearchAddress = onSearchAddress,
+                            onCandidateSelected = { candidate ->
+                                pickedLat = candidate.latitude
+                                pickedLng = candidate.longitude
+                                focusTrigger++
                             },
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            isOnline = isOnline,
+                            label = "Indirizzo (salvato per consegne future)",
+                            placeholder = "Es. Via Roma 12, Torino",
+                            testTagPrefix = "map_pin_address",
+                            fieldTestTag = "map_pin_address_input"
+                        )
+
+                        InAppMapPreview(
+                            stops = emptyList(),
+                            icyRoads = emptyList(),
+                            startLat = null,
+                            startLng = null,
+                            endLat = null,
+                            endLng = null,
+                            userLocation = userLocation,
+                            isOnline = isOnline,
+                            isDarkTheme = isDarkTheme,
+                            onCenterOnUserRequest = onCenterOnUserRequest,
+                            pickerMode = true,
+                            pickedLat = pickedLat,
+                            pickedLng = pickedLng,
+                            pickerFocusTrigger = focusTrigger,
+                            onMapTapCoordinates = { lat, lng ->
+                                pickedLat = lat
+                                pickedLng = lng
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 210.dp, max = 285.dp)
+                                .height(260.dp)
+                        )
+
+                        Text(
+                            text = "Coordinate selezionate: ${String.format(Locale.US, "%.5f, %.5f", pickedLat, pickedLng)} • Salvate automaticamente nell'archivio locale.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(
-                        onClick = onDismiss,
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
-                            .size(48.dp)
-                            .testTag("map_pin_close_button")
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
-                        Icon(Icons.Filled.Close, contentDescription = "Chiudi")
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                OutlinedTextField(
-                    value = addressInput,
-                    onValueChange = { addressInput = it },
-                    label = { Text("Indirizzo (salvato per consegne future)") },
-                    placeholder = { Text("Es. Via Roma 12, Torino") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("map_pin_address_input")
-                )
-
-                Spacer(Modifier.height(10.dp))
-
-                InAppMapPreview(
-                    stops = emptyList(),
-                    icyRoads = emptyList(),
-                    startLat = null,
-                    startLng = null,
-                    endLat = null,
-                    endLng = null,
-                    userLocation = userLocation,
-                    isOnline = isOnline,
-                    isDarkTheme = isDarkTheme,
-                    onCenterOnUserRequest = onCenterOnUserRequest,
-                    pickerMode = true,
-                    pickedLat = pickedLat,
-                    pickedLng = pickedLng,
-                    onMapTapCoordinates = { lat, lng ->
-                        pickedLat = lat
-                        pickedLng = lng
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(330.dp)
-                )
-
-                Spacer(Modifier.height(10.dp))
-
-                Text(
-                    text = "Coordinate selezionate: ${String.format(Locale.US, "%.5f, %.5f", pickedLat, pickedLng)} • Salvate automaticamente nell'archivio locale.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Spacer(Modifier.height(12.dp))
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Button(
-                        onClick = onDismiss,
-                        colors = ButtonDefaults.outlinedButtonColors(),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Annulla")
-                    }
-                    Button(
-                        onClick = {
-                            val finalAddress = addressInput.trim().ifBlank { stop.address }
-                            onConfirmCoordinates(pickedLat, pickedLng, finalAddress)
-                        },
-                        modifier = Modifier
-                            .weight(1.4f)
-                            .testTag("confirm_map_pin_button")
-                    ) {
-                        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("OK, Conferma", fontSize = 14.sp)
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Text("Annulla", softWrap = false)
+                        }
+                        Button(
+                            onClick = {
+                                val finalAddress = addressInput.trim().ifBlank { stop.address }
+                                onConfirmCoordinates(pickedLat, pickedLng, finalAddress)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1.4f)
+                                .height(48.dp)
+                                .testTag("confirm_map_pin_button")
+                        ) {
+                            Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("OK, Conferma", fontSize = 14.sp, softWrap = false)
+                        }
                     }
                 }
             }

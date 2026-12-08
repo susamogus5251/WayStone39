@@ -27,11 +27,18 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -43,6 +50,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,16 +84,20 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.ai.AddressLookupCandidate
 import com.example.ai.MapsSourceLink
 import com.example.ai.RoadRoutingEngine
 import com.example.data.local.CourierRouteEntity
 import com.example.data.local.DeliveryStopEntity
+import com.example.data.local.ScannedParcelEntity
 import com.example.data.local.UserPreferences
 import com.example.ui.StopWithParcels
 import com.example.ui.WayStoneViewModel
@@ -93,6 +105,7 @@ import com.example.ui.components.AppIcons
 import com.example.ui.components.CreditsWatermarkFooter
 import com.example.ui.components.InAppMapPreview
 import com.example.ui.components.MapPinPickerDialog
+import com.example.ui.components.RealTimeAddressField
 import com.example.ui.components.ScanImageInspectorDialog
 import com.example.ui.components.ScanImageThumbnailBadge
 import com.example.ui.components.WayStoneArtIcon
@@ -100,6 +113,7 @@ import com.example.ui.components.WayStoneIcon
 import com.example.ui.theme.LocalWayStoneColors
 import com.example.util.DeviceHelpers
 import com.example.util.LocalWayStoneSound
+import com.example.util.UserCoordinates
 import com.example.util.WayStoneSfx
 import com.example.util.playSfx
 import java.text.SimpleDateFormat
@@ -143,6 +157,7 @@ fun RouteScreen(
     var showAddStopDialog by remember { mutableStateOf(false) }
     var showNewRouteDialog by remember { mutableStateOf(false) }
     var stopToPickOnMap by remember { mutableStateOf<DeliveryStopEntity?>(null) }
+    var pendingEditedAddressForMapPin by remember { mutableStateOf<String?>(null) }
     var inspectingStopItem by remember { mutableStateOf<StopWithParcels?>(null) }
     var showMapsSourcesExpanded by remember { mutableStateOf(false) }
 
@@ -630,6 +645,14 @@ fun RouteScreen(
                                 sfx.playSfx(WayStoneSfx.SOFT_POP)
                                 viewModel.toggleParcelInTrunk(parcel)
                             },
+                            onChangeParcelType = { parcel, newType ->
+                                sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                viewModel.updateParcelType(parcel, newType)
+                            },
+                            onChangeStopParcelType = { stopItem, newType ->
+                                sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                viewModel.setStopParcelType(stopItem, newType)
+                            },
                             onOpenGoogleMaps = {
                                 DeviceHelpers.openInGoogleMaps(
                                     context = context,
@@ -641,10 +664,11 @@ fun RouteScreen(
                             },
                             onNavigatePreferred = { viewModel.selectActiveStop(item) },
                             preferredNavEngine = prefs.preferredNavEngine,
-                            onInspectScanImage = if (item.bestScanImagePath.isNotBlank()) {
-                                { inspectingStopItem = item }
-                            } else null,
-                            onFixOnMap = { stopToPickOnMap = item.stop },
+                            onInspectScanImage = { inspectingStopItem = item },
+                            onFixOnMap = {
+                                pendingEditedAddressForMapPin = null
+                                stopToPickOnMap = item.stop
+                            },
                             onDeleteStop = { viewModel.deleteStop(item.stop) }
                         )
                     }
@@ -681,47 +705,70 @@ fun RouteScreen(
         val matchingItem = stopsWithParcels.firstOrNull { it.stop.id == targetStop.id }
         val resolvedImagePath = matchingItem?.bestScanImagePath?.ifBlank { targetStop.scanImagePath }
             ?: targetStop.scanImagePath
+        val stopForPicker = pendingEditedAddressForMapPin
+            ?.takeIf { it.isNotBlank() }
+            ?.let { targetStop.copy(address = it) }
+            ?: targetStop
         MapPinPickerDialog(
-            stop = targetStop,
+            stop = stopForPicker,
             userLocation = userLocation,
             isOnline = prefs.isOnlineMode,
             isDarkTheme = prefs.isDarkMode,
             onCenterOnUserRequest = { requestCenterOnUser() },
             onConfirmCoordinates = { lat, lng, updatedAddr ->
                 viewModel.fixStopCoordinatesOnMap(targetStop, lat, lng, updatedAddr)
+                pendingEditedAddressForMapPin = null
                 stopToPickOnMap = null
             },
-            onDismiss = { stopToPickOnMap = null },
+            onDismiss = {
+                pendingEditedAddressForMapPin = null
+                stopToPickOnMap = null
+            },
             scanImagePath = resolvedImagePath,
             onInspectScanImage = if (resolvedImagePath.isNotBlank() && matchingItem != null) {
                 {
+                    pendingEditedAddressForMapPin = null
                     stopToPickOnMap = null
                     inspectingStopItem = matchingItem
                 }
-            } else null
+            } else null,
+            onSearchAddress = { q -> viewModel.searchAddressLive(q) }
         )
     }
 
     inspectingStopItem?.let { currentItem ->
         val targetItem = stopsWithParcels.firstOrNull { it.stop.id == currentItem.stop.id } ?: currentItem
+        val primaryParcel = targetItem.parcels.firstOrNull()
         ScanImageInspectorDialog(
             imagePath = targetItem.bestScanImagePath,
             initialAddress = targetItem.stop.address,
             initialRecipient = targetItem.stop.recipientName,
             initialPhone = targetItem.stop.phoneNumber,
             initialDetails = targetItem.stop.notes.ifBlank {
-                targetItem.parcels.firstOrNull()?.details.orEmpty()
+                primaryParcel?.details.orEmpty()
             },
+            initialParcelType = primaryParcel?.parcelType ?: "PACCO",
+            initialInTrunk = targetItem.parcels.any { it.inTrunk },
             showCode39Field = false,
-            onOpenMapPin = { stopToPickOnMap = targetItem.stop },
-            onSaveCorrections = { _, addr, rec, phone, details ->
+            showParcelTypeSelector = true,
+            isOnline = prefs.isOnlineMode,
+            onSearchAddress = { q -> viewModel.searchAddressLive(q) },
+            onOpenMapPin = { currentAddr ->
+                pendingEditedAddressForMapPin = currentAddr
+                stopToPickOnMap = targetItem.stop
+            },
+            onSaveCorrections = { _, addr, rec, phone, details, parcelType, inTrunk, selLat, selLng ->
                 viewModel.correctScannedStopAndParcel(
                     stop = targetItem.stop,
                     parcels = targetItem.parcels,
                     editedAddress = addr,
                     editedRecipient = rec,
                     editedPhone = phone,
-                    editedDetails = details
+                    editedDetails = details,
+                    editedParcelType = parcelType,
+                    editedInTrunk = inTrunk,
+                    overrideLat = selLat,
+                    overrideLng = selLng
                 )
                 inspectingStopItem = null
             },
@@ -731,10 +778,24 @@ fun RouteScreen(
 
     if (showAddStopDialog) {
         AddManualStopDialog(
+            userLocation = userLocation,
+            isOnline = prefs.isOnlineMode,
+            isDarkTheme = prefs.isDarkMode,
+            onCenterOnUserRequest = { requestCenterOnUser() },
+            onSearchAddress = { q -> viewModel.searchAddressLive(q) },
             onDismiss = { showAddStopDialog = false },
-            onConfirm = { addr, rec, phone, type, trunk, details ->
+            onConfirm = { addr, rec, phone, type, trunk, details, lat, lng ->
                 sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
-                viewModel.addManualStop(addr, rec, phone, type, trunk, details = details)
+                viewModel.addManualStop(
+                    address = addr,
+                    recipientName = rec,
+                    phoneNumber = phone,
+                    parcelType = type,
+                    inTrunk = trunk,
+                    details = details,
+                    manualLat = lat,
+                    manualLng = lng
+                )
                 showAddStopDialog = false
             }
         )
@@ -1496,6 +1557,7 @@ private fun NavigationAndVoiceControlBar(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StopChecklistCard(
     displayIndex: Int,
@@ -1504,7 +1566,9 @@ private fun StopChecklistCard(
     preferredNavEngine: String,
     onSelectStop: (() -> Unit)?,
     onToggleDelivered: () -> Unit,
-    onToggleParcelTrunk: (com.example.data.local.ScannedParcelEntity) -> Unit,
+    onToggleParcelTrunk: (ScannedParcelEntity) -> Unit,
+    onChangeParcelType: (ScannedParcelEntity, String) -> Unit,
+    onChangeStopParcelType: (StopWithParcels, String) -> Unit,
     onOpenGoogleMaps: () -> Unit,
     onNavigatePreferred: () -> Unit,
     onInspectScanImage: (() -> Unit)?,
@@ -1646,25 +1710,79 @@ private fun StopChecklistCard(
             }
 
             if (item.parcels.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                item.parcels.forEach { parcel ->
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "${parcel.parcelType} • ${parcel.code39}",
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (parcel.parcelType == "PACCO") {
-                            FilterChip(
-                                selected = parcel.inTrunk,
-                                onClick = { onToggleParcelTrunk(parcel) },
-                                label = { Text("Nel baule", fontSize = 11.sp, softWrap = false) },
-                                leadingIcon = { Icon(AppIcons.Luggage, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                                modifier = Modifier.testTag("trunk_toggle_${parcel.id}")
-                            )
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item.parcels.forEach { parcel ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (parcel.code39.isNotBlank()) {
+                                        "${parcel.parcelType} • ${parcel.code39}"
+                                    } else {
+                                        "${parcel.parcelType} • Fermata manuale"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (parcel.parcelType == "PACCO") {
+                                    FilterChip(
+                                        selected = parcel.inTrunk,
+                                        onClick = { onToggleParcelTrunk(parcel) },
+                                        label = { Text("Nel baule", fontSize = 11.sp, softWrap = false) },
+                                        leadingIcon = { Icon(AppIcons.Luggage, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                        modifier = Modifier.testTag("trunk_toggle_${parcel.id}")
+                                    )
+                                }
+                            }
+                            SingleChoiceSegmentedButtonRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("parcel_type_toggle_${parcel.id}")
+                            ) {
+                                SegmentedButton(
+                                    selected = parcel.parcelType == "PACCO",
+                                    onClick = { onChangeParcelType(parcel, "PACCO") },
+                                    shape = SegmentedButtonDefaults.itemShape(0, 2)
+                                ) {
+                                    Text("Pacco", fontSize = 12.sp, softWrap = false)
+                                }
+                                SegmentedButton(
+                                    selected = parcel.parcelType == "RACCOMANDATA",
+                                    onClick = { onChangeParcelType(parcel, "RACCOMANDATA") },
+                                    shape = SegmentedButtonDefaults.itemShape(1, 2)
+                                ) {
+                                    Text("Raccomandata", fontSize = 12.sp, softWrap = false)
+                                }
+                            }
                         }
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(8.dp))
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("stop_type_toggle_${stop.id}")
+                ) {
+                    SegmentedButton(
+                        selected = true,
+                        onClick = { onChangeStopParcelType(item, "PACCO") },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2)
+                    ) {
+                        Text("Pacco", fontSize = 12.sp, softWrap = false)
+                    }
+                    SegmentedButton(
+                        selected = false,
+                        onClick = { onChangeStopParcelType(item, "RACCOMANDATA") },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2)
+                    ) {
+                        Text("Raccomandata", fontSize = 12.sp, softWrap = false)
                     }
                 }
             }
@@ -1686,13 +1804,15 @@ private fun StopChecklistCard(
             }
 
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (isUnfound) {
                     Button(
                         onClick = onFixOnMap,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
                     ) {
                         Icon(AppIcons.EditLocationAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -1702,7 +1822,9 @@ private fun StopChecklistCard(
                     OutlinedButton(
                         onClick = onOpenGoogleMaps,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
                     ) {
                         Icon(Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -1711,7 +1833,9 @@ private fun StopChecklistCard(
                     FilledTonalButton(
                         onClick = onNavigatePreferred,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
                     ) {
                         Icon(AppIcons.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -1722,10 +1846,26 @@ private fun StopChecklistCard(
                         )
                     }
                 }
-                IconButton(onClick = onFixOnMap) {
+                if (onInspectScanImage != null) {
+                    IconButton(
+                        onClick = onInspectScanImage,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("edit_stop_button_${stop.id}")
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Correggi indirizzo, dettagli o tipo")
+                    }
+                }
+                IconButton(
+                    onClick = onFixOnMap,
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(AppIcons.EditLocationAlt, contentDescription = "Modifica pin su mappa")
                 }
-                IconButton(onClick = onDeleteStop) {
+                IconButton(
+                    onClick = onDeleteStop,
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(Icons.Filled.Delete, contentDescription = "Rimuovi fermata")
                 }
             }
@@ -1927,8 +2067,13 @@ private fun EmptyStopsCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddManualStopDialog(
+    userLocation: UserCoordinates?,
+    isOnline: Boolean,
+    isDarkTheme: Boolean,
+    onCenterOnUserRequest: () -> Unit,
+    onSearchAddress: suspend (String) -> List<AddressLookupCandidate>,
     onDismiss: () -> Unit,
-    onConfirm: (String, String, String, String, Boolean, String) -> Unit
+    onConfirm: (String, String, String, String, Boolean, String, Double?, Double?) -> Unit
 ) {
     var address by remember { mutableStateOf("") }
     var recipient by remember { mutableStateOf("") }
@@ -1936,39 +2081,235 @@ private fun AddManualStopDialog(
     var parcelType by remember { mutableStateOf("PACCO") }
     var inTrunk by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf("") }
+    var pickedCoords by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var showMapPicker by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Aggiungi fermata") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Indirizzo completo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = recipient, onValueChange = { recipient = it }, label = { Text("Destinatario (opzionale)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Telefono (opzionale)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(selected = parcelType == "PACCO", onClick = { parcelType = "PACCO" }, shape = SegmentedButtonDefaults.itemShape(0, 2)) {
-                        Text("Pacco", softWrap = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .imePadding()
+                .padding(horizontal = 10.dp, vertical = 10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 760.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp)
+                    ) {
+                        Text(
+                            text = "Aggiungi fermata",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("manual_stop_close_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                        }
                     }
-                    SegmentedButton(selected = parcelType == "RACCOMANDATA", onClick = { parcelType = "RACCOMANDATA"; inTrunk = false }, shape = SegmentedButtonDefaults.itemShape(1, 2)) {
-                        Text("Raccomandata", softWrap = false)
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        RealTimeAddressField(
+                            value = address,
+                            onValueChange = { next ->
+                                address = next
+                                pickedCoords = null
+                            },
+                            onSearchAddress = onSearchAddress,
+                            onCandidateSelected = { candidate ->
+                                pickedCoords = candidate.latitude to candidate.longitude
+                            },
+                            onOpenMapPicker = { showMapPicker = true },
+                            isOnline = isOnline,
+                            pinnedCoordinates = pickedCoords,
+                            label = "Indirizzo completo (via, civico, città)",
+                            placeholder = "Es. Via Roma 12, Torino",
+                            testTagPrefix = "manual_stop_address",
+                            fieldTestTag = "manual_stop_address_input"
+                        )
+
+                        SingleChoiceSegmentedButtonRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("manual_stop_type_selector")
+                        ) {
+                            SegmentedButton(
+                                selected = parcelType == "PACCO",
+                                onClick = { parcelType = "PACCO" },
+                                shape = SegmentedButtonDefaults.itemShape(0, 2)
+                            ) {
+                                Text("Pacco", softWrap = false)
+                            }
+                            SegmentedButton(
+                                selected = parcelType == "RACCOMANDATA",
+                                onClick = {
+                                    parcelType = "RACCOMANDATA"
+                                    inTrunk = false
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(1, 2)
+                            ) {
+                                Text("Raccomandata", softWrap = false)
+                            }
+                        }
+
+                        if (parcelType == "PACCO") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = inTrunk, onCheckedChange = { inTrunk = it })
+                                Text("Pacco nel baule")
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = recipient,
+                            onValueChange = { recipient = it },
+                            label = { Text("Destinatario (opzionale)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = phone,
+                            onValueChange = { phone = it },
+                            label = { Text("Telefono (opzionale)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = details,
+                            onValueChange = { details = it },
+                            label = { Text("Dettagli (citofono, note)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showMapPicker = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("manual_stop_map_button")
+                        ) {
+                            Icon(AppIcons.EditLocationAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Imposta posizione su mappa", softWrap = false)
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            TextButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Text("Annulla", softWrap = false)
+                            }
+                            Button(
+                                onClick = {
+                                    if (address.isNotBlank() || pickedCoords != null) {
+                                        val finalAddr = address.trim().ifBlank {
+                                            pickedCoords?.let { (lat, lng) ->
+                                                String.format(Locale.US, "Pin manuale %.5f, %.5f", lat, lng)
+                                            }.orEmpty()
+                                        }
+                                        onConfirm(
+                                            finalAddr,
+                                            recipient,
+                                            phone,
+                                            parcelType,
+                                            inTrunk,
+                                            details,
+                                            pickedCoords?.first,
+                                            pickedCoords?.second
+                                        )
+                                    }
+                                },
+                                enabled = address.isNotBlank() || pickedCoords != null,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .height(48.dp)
+                                    .testTag("manual_stop_confirm_button")
+                            ) {
+                                Text("Aggiungi", softWrap = false)
+                            }
+                        }
                     }
                 }
-                if (parcelType == "PACCO") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = inTrunk, onCheckedChange = { inTrunk = it })
-                        Text("Pacco nel baule")
-                    }
+            }
+        }
+    }
+
+    if (showMapPicker) {
+        val draftStop = DeliveryStopEntity(
+            id = -1L,
+            routeId = 0L,
+            address = address.trim().ifBlank { "Indirizzo manuale" },
+            recipientName = recipient.trim(),
+            phoneNumber = phone.trim(),
+            latitude = pickedCoords?.first,
+            longitude = pickedCoords?.second,
+            isAddressFound = pickedCoords != null
+        )
+        MapPinPickerDialog(
+            stop = draftStop,
+            userLocation = userLocation,
+            isOnline = isOnline,
+            isDarkTheme = isDarkTheme,
+            onCenterOnUserRequest = onCenterOnUserRequest,
+            onSearchAddress = onSearchAddress,
+            onConfirmCoordinates = { lat, lng, updatedAddr ->
+                pickedCoords = lat to lng
+                if (updatedAddr.isNotBlank() && updatedAddr != "Indirizzo manuale") {
+                    address = updatedAddr
                 }
-                OutlinedTextField(value = details, onValueChange = { details = it }, label = { Text("Dettagli (citofono, note)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            }
-        },
-        confirmButton = {
-            Button(onClick = { if (address.isNotBlank()) onConfirm(address, recipient, phone, parcelType, inTrunk, details) }) {
-                Text("Aggiungi")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } }
-    )
+                showMapPicker = false
+            },
+            onDismiss = { showMapPicker = false }
+        )
+    }
 }
 
 @Composable

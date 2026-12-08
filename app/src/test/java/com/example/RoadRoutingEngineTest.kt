@@ -2,8 +2,10 @@ package com.example
 
 import com.example.ai.RoadRoutingEngine
 import com.example.data.local.IcyRoadEntity
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -178,5 +180,36 @@ class RoadRoutingEngineTest {
         assertEquals(18, order.toSet().size)
         val orderedLngs = order.map { points[1 + it].second }
         assertEquals(orderedLngs.sorted(), orderedLngs)
+    }
+
+    @Test
+    fun normalizeItalianAddressHandlesSingleLetterViaAndRegione() {
+        assertEquals("Via Roma 12", RoadRoutingEngine.normalizeItalianAddress("V. Roma 12"))
+        assertEquals("Piazza Castello 4", RoadRoutingEngine.normalizeItalianAddress("Pza Castello 4"))
+        assertEquals("Regione San Lorenzo 3", RoadRoutingEngine.normalizeItalianAddress("Reg. San Lorenzo 3"))
+    }
+
+    @Test
+    fun formatNominatimCandidateExtractsStreetHouseNumberPostcodeAndCity() {
+        val obj = JSONObject(
+            """
+            {
+              "lat": "45.0703",
+              "lon": "7.6869",
+              "display_name": "12, Via Roma, Centro, Torino, Piemonte, 10121, Italia",
+              "address": {
+                "road": "Via Roma",
+                "house_number": "12",
+                "postcode": "10121",
+                "city": "Torino"
+              }
+            }
+            """.trimIndent()
+        )
+        val candidate = RoadRoutingEngine.formatNominatimCandidate(obj)
+        assertNotNull(candidate)
+        assertEquals("Via Roma 12, 10121 Torino", candidate?.displayAddress)
+        assertEquals(45.0703, candidate!!.latitude, 1e-4)
+        assertEquals(7.6869, candidate.longitude, 1e-4)
     }
 }

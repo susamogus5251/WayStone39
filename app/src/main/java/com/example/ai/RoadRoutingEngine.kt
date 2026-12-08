@@ -37,6 +37,13 @@ data class OsrmRouteResult(
     val distanceKm: Double
 )
 
+data class AddressLookupCandidate(
+    val displayAddress: String,
+    val latitude: Double,
+    val longitude: Double,
+    val sourceLabel: String = ""
+)
+
 object RoadRoutingEngine {
 
     private val routeMemCache = LruCache<String, OsrmRouteResult>(32)
@@ -47,14 +54,24 @@ object RoadRoutingEngine {
         Regex("(?i)\\bv\\.lo\\b\\.?") to "Vicolo",
         Regex("(?i)\\bp\\.zza\\b\\.?") to "Piazza",
         Regex("(?i)\\bp\\.za\\b\\.?") to "Piazza",
+        Regex("(?i)\\bpzza\\b\\.?") to "Piazza",
+        Regex("(?i)\\bpza\\b\\.?") to "Piazza",
         Regex("(?i)\\bp\\.le\\b\\.?") to "Piazzale",
         Regex("(?i)\\bc\\.so\\b\\.?") to "Corso",
+        Regex("(?i)\\bc/so\\b\\.?") to "Corso",
         Regex("(?i)\\bl\\.go\\b\\.?") to "Largo",
         Regex("(?i)\\bfraz\\.?") to "Frazione",
         Regex("(?i)\\bloc\\.?") to "Località",
         Regex("(?i)\\bc\\.da\\b\\.?") to "Contrada",
+        Regex("(?i)\\breg\\.(?=\\s*[A-Za-zÀ-ÿ])") to "Regione ",
+        Regex("(?i)\\bborg\\.(?=\\s*[A-Za-zÀ-ÿ])") to "Borgata ",
+        Regex("(?i)\\bstr\\.(?=\\s*[A-Za-zÀ-ÿ])") to "Strada ",
+        Regex("(?i)\\bvic\\.(?=\\s*[A-Za-zÀ-ÿ])") to "Vicolo ",
+        Regex("(?i)\\btrav\\.(?=\\s*[A-Za-zÀ-ÿ])") to "Traversa ",
         Regex("(?i)\\bs\\.s\\.\\s*") to "Strada Statale ",
-        Regex("(?i)\\bs\\.p\\.\\s*") to "Strada Provinciale "
+        Regex("(?i)\\bs\\.p\\.\\s*") to "Strada Provinciale ",
+        Regex("(?i)\\bs\\.r\\.\\s*") to "Strada Regionale ",
+        Regex("(?i)(?:^|(?<=[,\\-:]\\s{0,2}))v[./]\\s*(?=[A-Za-zÀ-ÿ])") to "Via "
     )
 
     private val deliveryNoiseSuffixRegex = Regex(
@@ -1016,13 +1033,53 @@ object RoadRoutingEngine {
         }
     }
 
-    suspend fun geocodeWithNominatim(
+    internal fun formatNominatimCandidate(item: JSONObject): AddressLookupCandidate? {
+        val lat = item.optString("lat").toDoubleOrNull() ?: return null
+        val lng = item.optString("lon").toDoubleOrNull() ?: return null
+        val addrObj = item.optJSONObject("address")
+        val formatted = if (addrObj != null) {
+            val road = listOf("road", "pedestrian", "footway", "residential", "living_street", "path", "street", "square", "neighbourhood")
+                .firstNotNullOfOrNull { key -> addrObj.optString(key).trim().takeIf { it.isNotBlank() } }
+                .orEmpty()
+            val houseNumber = addrObj.optString("house_number").trim()
+            val postcode = addrObj.optString("postcode").trim()
+            val city = listOf("city", "town", "village", "municipality", "hamlet")
+                .firstNotNullOfOrNull { key -> addrObj.optString(key).trim().takeIf { it.isNotBlank() } }
+                .orEmpty()
+            val streetPart = when {
+                road.isNotBlank() && houseNumber.isNotBlank() -> "$road $houseNumber"
+                road.isNotBlank() -> road
+                else -> ""
+            }
+            val cityPart = listOf(postcode, city).filter { it.isNotBlank() }.joinToString(" ")
+            listOf(streetPart, cityPart).filter { it.isNotBlank() }.joinToString(", ")
+        } else ""
+
+        val display = formatted.ifBlank {
+            item.optString("display_name")
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals("Italia", ignoreCase = true) && !it.equals("Italy", ignoreCase = true) }
+                .take(3)
+                .joinToString(", ")
+        }
+        if (display.isBlank()) return null
+        return AddressLookupCandidate(
+            displayAddress = display,
+            latitude = lat,
+            longitude = lng,
+            sourceLabel = "OpenStreetMap"
+        )
+    }
+
+    suspend fun searchNominatimCandidates(
         address: String,
         nearLat: Double? = null,
-        nearLng: Double? = null
-    ): Pair<Double, Double>? {
+        nearLng: Double? = null,
+        limit: Int = 5
+    ): List<AddressLookupCandidate> {
         val trimmed = address.trim()
-        if (trimmed.length < 3) return null
+        if (trimmed.length < 3) return emptyList()
         val normalized = normalizeItalianAddress(trimmed)
         val queries = if (normalized.isNotBlank() && !normalized.equals(trimmed, ignoreCase = true)) {
             listOf(normalized, trimmed)
@@ -1043,33 +1100,45 @@ object RoadRoutingEngine {
             )
         } else ""
 
+        val safeLimit = limit.coerceIn(1, 8)
         return withContext(Dispatchers.IO) {
             for (q in queries) {
                 try {
                     val encoded = URLEncoder.encode(q, "UTF-8")
-                    val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=it$viewboxParam&q=$encoded"
+                    val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=$safeLimit&countrycodes=it$viewboxParam&q=$encoded"
                     val req = Request.Builder()
                         .url(url)
                         .header("User-Agent", "WayStone39/1.0 (waystone39mailbox@gmail.com)")
                         .build()
-                    val hit = AppNetwork.routingClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) return@use null
-                        val body = resp.body?.string() ?: return@use null
+                    val hits = AppNetwork.routingClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use emptyList()
+                        val body = resp.body?.string() ?: return@use emptyList()
                         val arr = JSONArray(body)
-                        if (arr.length() == 0) return@use null
-                        val first = arr.optJSONObject(0) ?: return@use null
-                        val lat = first.optString("lat").toDoubleOrNull() ?: return@use null
-                        val lng = first.optString("lon").toDoubleOrNull() ?: return@use null
-                        lat to lng
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                formatNominatimCandidate(obj)?.let { add(it) }
+                            }
+                        }
                     }
-                    if (hit != null) return@withContext hit
+                    if (hits.isNotEmpty()) return@withContext hits
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(ROUTING_TAG, "Nominatim geocode failed for $q", e)
+                    Log.w(ROUTING_TAG, "Nominatim search failed for $q", e)
                 }
             }
-            null
+            emptyList()
         }
+    }
+
+    suspend fun geocodeWithNominatim(
+        address: String,
+        nearLat: Double? = null,
+        nearLng: Double? = null
+    ): Pair<Double, Double>? {
+        return searchNominatimCandidates(address, nearLat, nearLng, limit = 1)
+            .firstOrNull()
+            ?.let { it.latitude to it.longitude }
     }
 }

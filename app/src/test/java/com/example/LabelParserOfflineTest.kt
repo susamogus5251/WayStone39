@@ -202,4 +202,56 @@ class LabelParserOfflineTest {
         assertEquals("", clean.phoneNumber)
         assertEquals("Citofono Rossi", clean.details)
     }
+
+    @Test
+    fun `abbreviated street prefix keeps street and house number together with city`() {
+        val raw = """
+            Mario Rossi
+            V. Roma 12
+            10121 Torino TO
+            333 1122334
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("V. Roma 12, 10121 Torino TO", res.address)
+    }
+
+    @Test
+    fun `split house number line merges onto street line above cap`() {
+        val raw = """
+            Mario Rossi
+            Via Roma
+            N. 12/A
+            10121 Torino TO
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("Via Roma 12/A, 10121 Torino TO", res.address)
+    }
+
+    @Test
+    fun `implicit street with house number without Via prefix preserves street and town`() {
+        val raw = """
+            Laura Conti
+            G. Garibaldi 18
+            10122 Torino TO
+            347 9988112
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("G. Garibaldi 18, 10122 Torino TO", res.address)
+    }
+
+    @Test
+    fun `reversed cap line followed by street line preserves both road and town`() {
+        val raw = """
+            DESTINATARIO:
+            Anna Bianchi
+            10121 Torino TO
+            Via Po 24
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("Via Po 24, 10121 Torino TO", res.address)
+    }
 }

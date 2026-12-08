@@ -19,18 +19,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,13 +69,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.AddressLookupCandidate
+import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.ScannedParcelEntity
 import com.example.data.local.WayStoneRepository
 import androidx.compose.runtime.LaunchedEffect
 import com.example.ui.WayStoneViewModel
 import com.example.ui.components.AppIcons
 import com.example.ui.components.CreditsWatermarkFooter
+import com.example.ui.components.MapPinPickerDialog
+import com.example.ui.components.RealTimeAddressField
 import com.example.ui.components.ScanImageInspectorDialog
 import com.example.ui.components.ScanImageThumbnailBadge
 import com.example.ui.components.WayStoneArtIcon
@@ -77,6 +90,7 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalWayStoneColors
 import com.example.util.Code39Encoder
 import com.example.util.LocalWayStoneSound
+import com.example.util.UserCoordinates
 import com.example.util.WayStoneSfx
 import com.example.util.playSfx
 import kotlinx.coroutines.Dispatchers
@@ -94,11 +108,14 @@ fun CodesScreen(
     val sfx = LocalWayStoneSound.current
     val scope = rememberCoroutineScope()
     val allParcels by viewModel.allParcels.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     val selectedIds = remember { mutableStateListOf<Long>() }
     var editingParcel by remember { mutableStateOf<ScannedParcelEntity?>(null) }
     var inspectingParcel by remember { mutableStateOf<ScannedParcelEntity?>(null) }
+    var mapPinParcel by remember { mutableStateOf<Pair<ScannedParcelEntity, String>?>(null) }
 
     LaunchedEffect(allParcels) {
         val valid = allParcels.mapTo(HashSet(allParcels.size)) { it.id }
@@ -317,6 +334,10 @@ fun CodesScreen(
                         sfx.playSfx(WayStoneSfx.SOFT_POP)
                         viewModel.toggleParcelInTrunk(parcel)
                     },
+                    onChangeType = { newType ->
+                        sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                        viewModel.updateParcelType(parcel, newType)
+                    },
                     onEdit = { editingParcel = parcel },
                     onInspectImage = { inspectingParcel = parcel },
                     onExportPng = {
@@ -353,6 +374,10 @@ fun CodesScreen(
                             sfx.playSfx(WayStoneSfx.SOFT_POP)
                             viewModel.toggleParcelInTrunk(parcel)
                         },
+                        onChangeType = { newType ->
+                            sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                            viewModel.updateParcelType(parcel, newType)
+                        },
                         onEdit = { editingParcel = parcel },
                         onInspectImage = { inspectingParcel = parcel },
                         onExportPng = {
@@ -376,6 +401,11 @@ fun CodesScreen(
     editingParcel?.let { parcel ->
         EditParcelDialog(
             parcel = parcel,
+            userLocation = userLocation,
+            isOnline = prefs.isOnlineMode,
+            isDarkTheme = prefs.isDarkMode,
+            onCenterOnUserRequest = { viewModel.refreshUserLocation() },
+            onSearchAddress = { q -> viewModel.searchAddressLive(q) },
             onInspectImage = if (parcel.scanImagePath.isNotBlank()) {
                 {
                     editingParcel = null
@@ -383,8 +413,19 @@ fun CodesScreen(
                 }
             } else null,
             onDismiss = { editingParcel = null },
-            onSave = { updated ->
-                viewModel.updateParcel(updated)
+            onSave = { updated, lat, lng ->
+                viewModel.correctScannedParcel(
+                    parcel = parcel,
+                    editedCode39 = updated.code39,
+                    editedAddress = updated.parcelName,
+                    editedRecipient = updated.recipientName,
+                    editedPhone = updated.phoneNumber,
+                    editedDetails = updated.details,
+                    editedParcelType = updated.parcelType,
+                    editedInTrunk = updated.inTrunk,
+                    overrideLat = lat,
+                    overrideLng = lng
+                )
                 editingParcel = null
             }
         )
@@ -401,29 +442,77 @@ fun CodesScreen(
             initialRecipient = freshParcel.recipientName,
             initialPhone = freshParcel.phoneNumber,
             initialDetails = freshParcel.details,
+            initialParcelType = freshParcel.parcelType,
+            initialInTrunk = freshParcel.inTrunk,
             showCode39Field = true,
-            onSaveCorrections = { code, addr, rec, phone, details ->
+            showParcelTypeSelector = true,
+            isOnline = prefs.isOnlineMode,
+            onSearchAddress = { q -> viewModel.searchAddressLive(q) },
+            onOpenMapPin = { editedAddr ->
+                mapPinParcel = freshParcel to editedAddr.ifBlank { freshParcel.parcelName }
+            },
+            onSaveCorrections = { code, addr, rec, phone, details, parcelType, inTrunk, selLat, selLng ->
                 viewModel.correctScannedParcel(
                     parcel = freshParcel,
                     editedCode39 = code,
                     editedAddress = addr,
                     editedRecipient = rec,
                     editedPhone = phone,
-                    editedDetails = details
+                    editedDetails = details,
+                    editedParcelType = parcelType,
+                    editedInTrunk = inTrunk,
+                    overrideLat = selLat,
+                    overrideLng = selLng
                 )
                 inspectingParcel = null
             },
             onDismiss = { inspectingParcel = null }
         )
     }
+
+    mapPinParcel?.let { (parcel, initialAddr) ->
+        val draftStop = DeliveryStopEntity(
+            id = parcel.stopId ?: -1L,
+            routeId = parcel.routeId ?: 0L,
+            address = initialAddr,
+            recipientName = parcel.recipientName,
+            phoneNumber = parcel.phoneNumber,
+            scanImagePath = parcel.scanImagePath
+        )
+        MapPinPickerDialog(
+            stop = draftStop,
+            userLocation = userLocation,
+            isOnline = prefs.isOnlineMode,
+            isDarkTheme = prefs.isDarkMode,
+            onCenterOnUserRequest = { viewModel.refreshUserLocation() },
+            onSearchAddress = { q -> viewModel.searchAddressLive(q) },
+            onConfirmCoordinates = { lat, lng, updatedAddr ->
+                viewModel.correctScannedParcel(
+                    parcel = parcel,
+                    editedCode39 = parcel.code39,
+                    editedAddress = updatedAddr,
+                    editedRecipient = parcel.recipientName,
+                    editedPhone = parcel.phoneNumber,
+                    editedDetails = parcel.details,
+                    overrideLat = lat,
+                    overrideLng = lng
+                )
+                mapPinParcel = null
+            },
+            onDismiss = { mapPinParcel = null },
+            scanImagePath = parcel.scanImagePath
+        )
+    }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SavedParcelRowCard(
     parcel: ScannedParcelEntity,
     isSelected: Boolean,
     onToggleSelect: () -> Unit,
     onToggleTrunk: () -> Unit,
+    onChangeType: (String) -> Unit,
     onEdit: () -> Unit,
     onInspectImage: () -> Unit,
     onExportPng: () -> Unit
@@ -442,7 +531,7 @@ private fun SavedParcelRowCard(
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = isSelected, onCheckedChange = { onToggleSelect() })
                 if (parcel.scanImagePath.isNotBlank()) {
@@ -456,7 +545,7 @@ private fun SavedParcelRowCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = parcel.code39,
+                        text = parcel.code39.ifBlank { "FERMATA MANUALE" },
                         style = MaterialTheme.typography.titleSmall,
                         fontFamily = JetBrainsMonoFontFamily,
                         fontWeight = FontWeight.Bold
@@ -477,8 +566,20 @@ private fun SavedParcelRowCard(
                         )
                     }
                 }
-                IconButton(onClick = onEdit) { Icon(Icons.Filled.Edit, contentDescription = "Modifica codice") }
-                IconButton(onClick = onExportPng) { Icon(AppIcons.Download, contentDescription = "Esporta PNG") }
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Filled.Edit, contentDescription = "Modifica codice")
+                }
+                if (parcel.code39.isNotBlank()) {
+                    IconButton(
+                        onClick = onExportPng,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(AppIcons.Download, contentDescription = "Esporta PNG")
+                    }
+                }
             }
 
             Row(
@@ -517,6 +618,23 @@ private fun SavedParcelRowCard(
                 }
                 Text(parcel.dayKey, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("saved_parcel_type_toggle_${parcel.id}")
+            ) {
+                SegmentedButton(
+                    selected = parcel.parcelType == "PACCO",
+                    onClick = { onChangeType("PACCO") },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2)
+                ) { Text("Pacco", fontSize = 12.sp, softWrap = false) }
+                SegmentedButton(
+                    selected = parcel.parcelType == "RACCOMANDATA",
+                    onClick = { onChangeType("RACCOMANDATA") },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2)
+                ) { Text("Raccomandata", fontSize = 12.sp, softWrap = false) }
+            }
         }
     }
 }
@@ -525,9 +643,14 @@ private fun SavedParcelRowCard(
 @Composable
 private fun EditParcelDialog(
     parcel: ScannedParcelEntity,
+    userLocation: UserCoordinates?,
+    isOnline: Boolean,
+    isDarkTheme: Boolean,
+    onCenterOnUserRequest: () -> Unit,
+    onSearchAddress: suspend (String) -> List<AddressLookupCandidate>,
     onInspectImage: (() -> Unit)?,
     onDismiss: () -> Unit,
-    onSave: (ScannedParcelEntity) -> Unit
+    onSave: (ScannedParcelEntity, Double?, Double?) -> Unit
 ) {
     var code by remember { mutableStateOf(parcel.code39) }
     var name by remember { mutableStateOf(parcel.parcelName) }
@@ -535,69 +658,222 @@ private fun EditParcelDialog(
     var details by remember { mutableStateOf(parcel.details) }
     var type by remember { mutableStateOf(parcel.parcelType) }
     var inTrunk by remember { mutableStateOf(parcel.inTrunk) }
+    var pickedCoords by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var showMapPicker by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Modifica codice salvato") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (onInspectImage != null && parcel.scanImagePath.isNotBlank()) {
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .imePadding()
+                .padding(horizontal = 10.dp, vertical = 10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 760.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp)
                     ) {
-                        ScanImageThumbnailBadge(
-                            imagePath = parcel.scanImagePath,
-                            onClick = onInspectImage,
-                            modifier = Modifier.testTag("edit_parcel_scan_thumb")
+                        Text(
+                            text = "Modifica codice salvato",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
                         )
-                        OutlinedButton(
-                            onClick = onInspectImage,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("edit_parcel_open_photo_button")
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Text("Apri foto scansione", softWrap = false)
+                            Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        if (onInspectImage != null && parcel.scanImagePath.isNotBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                ScanImageThumbnailBadge(
+                                    imagePath = parcel.scanImagePath,
+                                    onClick = onInspectImage,
+                                    modifier = Modifier.testTag("edit_parcel_scan_thumb")
+                                )
+                                OutlinedButton(
+                                    onClick = onInspectImage,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("edit_parcel_open_photo_button")
+                                ) {
+                                    Text("Apri foto scansione", softWrap = false)
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = code,
+                            onValueChange = { code = Code39Encoder.sanitizeCode39(it) },
+                            label = { Text("Codice CODE39 (opzionale)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        RealTimeAddressField(
+                            value = name,
+                            onValueChange = { next ->
+                                name = next
+                                pickedCoords = null
+                            },
+                            onSearchAddress = onSearchAddress,
+                            onCandidateSelected = { candidate ->
+                                pickedCoords = candidate.latitude to candidate.longitude
+                            },
+                            onOpenMapPicker = { showMapPicker = true },
+                            isOnline = isOnline,
+                            pinnedCoordinates = pickedCoords,
+                            label = "Nome / Indirizzo destinatario",
+                            placeholder = "Es. Via Roma 12, Torino",
+                            testTagPrefix = "edit_parcel_address",
+                            fieldTestTag = "edit_parcel_address_input"
+                        )
+                        OutlinedTextField(
+                            value = recipient,
+                            onValueChange = { recipient = it },
+                            label = { Text("Destinatario") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = details,
+                            onValueChange = { details = it },
+                            label = { Text("Dettagli") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            SegmentedButton(selected = type == "PACCO", onClick = { type = "PACCO" }, shape = SegmentedButtonDefaults.itemShape(0, 2)) {
+                                Text("Pacco", softWrap = false)
+                            }
+                            SegmentedButton(selected = type == "RACCOMANDATA", onClick = { type = "RACCOMANDATA"; inTrunk = false }, shape = SegmentedButtonDefaults.itemShape(1, 2)) {
+                                Text("Raccomandata", softWrap = false)
+                            }
+                        }
+                        if (type == "PACCO") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = inTrunk, onCheckedChange = { inTrunk = it })
+                                Text("Nel baule")
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showMapPicker = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Icon(AppIcons.EditLocationAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Posiziona pin su mappa", softWrap = false)
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            TextButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) { Text("Annulla", softWrap = false) }
+                            Button(
+                                onClick = {
+                                    onSave(
+                                        parcel.copy(
+                                            code39 = code.uppercase(Locale.ROOT),
+                                            parcelName = name.trim(),
+                                            recipientName = recipient.trim(),
+                                            details = details.trim(),
+                                            parcelType = type,
+                                            inTrunk = inTrunk
+                                        ),
+                                        pickedCoords?.first,
+                                        pickedCoords?.second
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .height(48.dp)
+                            ) { Text("Salva", softWrap = false) }
                         }
                     }
                 }
-                OutlinedTextField(value = code, onValueChange = { code = Code39Encoder.sanitizeCode39(it) }, label = { Text("Codice CODE39") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nome / Indirizzo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = recipient, onValueChange = { recipient = it }, label = { Text("Destinatario") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = details, onValueChange = { details = it }, label = { Text("Dettagli") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(selected = type == "PACCO", onClick = { type = "PACCO" }, shape = SegmentedButtonDefaults.itemShape(0, 2)) {
-                        Text("Pacco", softWrap = false)
-                    }
-                    SegmentedButton(selected = type == "RACCOMANDATA", onClick = { type = "RACCOMANDATA"; inTrunk = false }, shape = SegmentedButtonDefaults.itemShape(1, 2)) {
-                        Text("Raccomandata", softWrap = false)
-                    }
-                }
-                if (type == "PACCO") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = inTrunk, onCheckedChange = { inTrunk = it })
-                        Text("Nel baule")
-                    }
-                }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onSave(
-                        parcel.copy(
-                            code39 = code.uppercase(Locale.ROOT),
-                            parcelName = name.trim(),
-                            recipientName = recipient.trim(),
-                            details = details.trim(),
-                            parcelType = type,
-                            inTrunk = inTrunk
-                        )
-                    )
-                }
-            ) { Text("Salva") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } }
-    )
+        }
+    }
+
+    if (showMapPicker) {
+        val draftStop = DeliveryStopEntity(
+            id = parcel.stopId ?: -1L,
+            routeId = parcel.routeId ?: 0L,
+            address = name.trim().ifBlank { parcel.parcelName },
+            recipientName = recipient.trim(),
+            phoneNumber = parcel.phoneNumber,
+            latitude = pickedCoords?.first,
+            longitude = pickedCoords?.second,
+            isAddressFound = pickedCoords != null,
+            scanImagePath = parcel.scanImagePath
+        )
+        MapPinPickerDialog(
+            stop = draftStop,
+            userLocation = userLocation,
+            isOnline = isOnline,
+            isDarkTheme = isDarkTheme,
+            onCenterOnUserRequest = onCenterOnUserRequest,
+            onSearchAddress = onSearchAddress,
+            onConfirmCoordinates = { lat, lng, updatedAddr ->
+                pickedCoords = lat to lng
+                if (updatedAddr.isNotBlank()) name = updatedAddr
+                showMapPicker = false
+            },
+            onDismiss = { showMapPicker = false },
+            scanImagePath = parcel.scanImagePath
+        )
+    }
 }

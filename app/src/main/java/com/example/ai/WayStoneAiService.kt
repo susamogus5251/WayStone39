@@ -2,14 +2,17 @@ package com.example.ai
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.location.Address
 import android.location.Geocoder
 import android.os.Build
 import android.util.Base64
 import android.util.Log
 import android.util.LruCache
 import androidx.core.graphics.scale
+import com.example.data.local.AddressNormalizer
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.IcyRoadEntity
+import com.example.data.local.LearnedAddressEntity
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -383,7 +386,7 @@ class WayStoneAiService {
                 "IGNORA COMPLETAMENTE mittente, reso, magazzino, filiale, hub, corriere, servizio clienti (MITTENTE/MITT/DA/FROM/SPEDITORE/RESO/RETURN/HUB/DEPOSITO): se visibile solo il mittente lascia address vuoto. " +
                 "code39 (13 car 0-9 A-Z - . $ / + %, segnala ambigui 0/O 1/I 5/S 8/B); " +
                 "parcelType (RACCOMANDATA se Racc/A.R./Atti/AG else PACCO); " +
-                "address (SOLO via/piazza, civico, CAP, citta destinatario, zero dati extra); recipientName (SOLO nome destinatario); phoneNumber (SOLO tel destinatario, no numeri verdi/mittente); " +
+                "address (OBBLIGATORIO includere via/viale/piazza/corso + numero civico + CAP + citta del destinatario se visibili, MAI solo il comune, zero dati extra); recipientName (SOLO nome destinatario); phoneNumber (SOLO tel destinatario, no numeri verdi/mittente); " +
                 "details (SOLO citofono/piano/scala/int/cancello/portineria/contrassegno/orario consegna; IGNORA peso, misure, date, colli, ordine, fattura, P.IVA, CF, codici baia/linea/hub/sort, email, siti)."
 
         val jsonText = callPersonalGeminiJson(
@@ -493,10 +496,13 @@ class WayStoneAiService {
         val phoneRegex = Regex("(?<!\\d)(?:\\+39|0039)?\\s*(?:3\\d{2}|0\\d{1,3})[\\s\\-\\.]?\\d{3,4}[\\s\\-\\.]?\\d{3,4}(?!\\d)")
         val mobilePhoneRegex = Regex("(?<!\\d)(?:\\+39|0039)?\\s*3\\d{2}[\\s\\-\\.]?\\d{3,4}[\\s\\-\\.]?\\d{3,4}(?!\\d)")
         val streetRegex = Regex(
-            "(?i)(?:\\b(?:via|viale|piazza|piazzetta|piazzale|corso|strada|vicolo|vico|largo|lungomare|lungotevere|lungarno|circonvallazione|salita|discesa|traversa|localita|località|frazione|borgata|borgo|contrada|rione|rotonda|galleria|corte|cascina|parco|residence|calle|fondamenta|zona\\s+ind(?:ustriale)?)|\\b(?:v\\.le|v\\.lo|p\\.zza|p\\.za|p\\.le|c\\.so|l\\.go|str\\.|vic\\.|trav\\.|loc\\.|fraz\\.|c\\.da|s\\.s\\.|s\\.p\\.|s\\.r\\.|ss\\s?\\d+|sp\\s?\\d+|sr\\s?\\d+)(?=\\s)).*"
+            "(?i)(?:\\b(?:via|viale|v1a|piazza|piazzetta|piazzale|corso|strada|vicolo|vico|largo|lungomare|lungotevere|lungarno|circonvallazione|salita|discesa|traversa|localita|località|frazione|borgata|borgo|contrada|regione|rione|rotonda|galleria|corte|cascina|parco|residence|calle|fondamenta|zona\\s+ind(?:ustriale)?)|(?:^|\\s)(?:v\\.le|v\\.lo|vle|vlo|p\\.zza|p\\.za|p\\.le|pza|pzza|c\\.so|c/so|cso|l\\.go|lgo|str\\.|vic\\.|trav\\.|loc\\.|fraz\\.|c\\.da|cda|reg\\.|borg\\.|casc\\.|s\\.s\\.|s\\.p\\.|s\\.r\\.|ss\\s?\\d+|sp\\s?\\d+|sr\\s?\\d+)(?:\\s|\\b|$)|(?:^|[:\\-,]\\s*)v[./]\\s*[A-Za-zÀ-ÿ]).*"
         )
         val capRegex = Regex(
             "(?:IT-)?\\b\\d{5}(?:\\s*-\\s*|\\s+)(?!(?:KG|GR|GRAMMI|CM|MM|PZ|PEZZI|COLL[OI]|ORDINE|ORDER|RIF|LDV|AWB|EUR|EURO)\\b)[A-Za-zÀ-ÿ'\\s()]{2,}"
+        )
+        val standaloneCivicRegex = Regex(
+            "(?i)^\\s*(?:(?:n[°.]?|nr\\.?|num\\.?)\\s*)?(?:\\d{1,4}(?:\\s*[/-]?\\s*[A-Za-z]{1,2})?(?:\\s*(?:rosso|nero))?|s\\.?n\\.?c\\.?)\\s*$"
         )
         val detailKeywords = listOf(
             "CITOFONO", "CAMPANELLO", "PIANO", "SCALA", "INTERNO", "INT.",
@@ -525,6 +531,21 @@ class WayStoneAiService {
             "(?i)\\b(s\\.r\\.l\\.?|srl|s\\.p\\.a\\.?|spa|s\\.a\\.s\\.?|snc|logistic|logistica|magazzino|filiale|deposito|piattaforma|smistamento|warehouse|fulfillment|amazon|zalando|vinted|ebay|temu|shein|p\\.?\\s*iva|servizio\\s+clienti|assistenza|sede\\s+legale|res[oi]|return|hub)\\b"
         )
 
+        fun isImplicitStreetLine(line: String): Boolean {
+            val cleaned = stripTrailingAddressClutter(line, phoneRegex)
+            if (cleaned.length < 5) return false
+            if (capRegex.containsMatchIn(cleaned) || phoneRegex.containsMatchIn(cleaned)) return false
+            if (nonNameStartRegex.containsMatchIn(cleaned) || senderCorporateHintRegex.containsMatchIn(cleaned)) return false
+            if (isLogisticsPackageNoise(cleaned)) return false
+            if (detailKeywords.any { k -> cleaned.contains(k, ignoreCase = true) }) return false
+            val hasWords = Regex("[A-Za-zÀ-ÿ]{2,}").containsMatchIn(cleaned)
+            val endsWithHouseNum = Regex(
+                "(?:,|\\s)(?:(?:n[°.]?|nr\\.?)\\s*)?(?:\\d{1,4}(?:\\s*[/-]?\\s*[A-Za-z]{1,2})?|s\\.?n\\.?c\\.?)\\s*$",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(cleaned)
+            return hasWords && endsWithHouseNum
+        }
+
         val preprocessedLines = rawText
             .replace(inlineHeaderSplitRegex, "\n")
             .lines()
@@ -543,7 +564,7 @@ class WayStoneAiService {
 
         fun appendToCurrent(line: String) {
             currentSection.lines.add(line)
-            if (streetRegex.containsMatchIn(line)) currentSection.hasStreet = true
+            if (streetRegex.containsMatchIn(line) || isImplicitStreetLine(line)) currentSection.hasStreet = true
             if (capRegex.containsMatchIn(line)) currentSection.hasCap = true
         }
 
@@ -555,7 +576,7 @@ class WayStoneAiService {
                 if (senderHeaderRegex.containsMatchIn(next) || recipientHeaderRegex.containsMatchIn(next)) {
                     break
                 }
-                if (streetRegex.containsMatchIn(next)) return true to true
+                if (streetRegex.containsMatchIn(next) || isImplicitStreetLine(next)) return true to true
                 if (capRegex.containsMatchIn(next)) return false to true
             }
             return false to false
@@ -586,14 +607,18 @@ class WayStoneAiService {
                 continue
             }
 
-            val isStreet = streetRegex.containsMatchIn(line)
+            val isStreet = streetRegex.containsMatchIn(line) || isImplicitStreetLine(line)
             val isCap = capRegex.containsMatchIn(line)
             val isPhone = phoneRegex.containsMatchIn(line) && line.count { it.isDigit() } >= 6
             val isDetail = detailKeywords.any { line.contains(it, ignoreCase = true) } &&
                 !senderCorporateHintRegex.containsMatchIn(line)
-            val isNoise = line == best13 || isLogisticsPackageNoise(line) || line.count { it.isLetter() } < 3
+            val isNoise = line == best13 || isLogisticsPackageNoise(line) ||
+                (line.count { it.isLetter() } < 3 && !standaloneCivicRegex.matches(line))
 
             val shouldStartNewBlock = when {
+                // Keep CAP -> Street pairs together inside the same block if OCR read CAP above street without blank separator
+                currentSection.hasCap && !currentSection.hasStreet && isStreet && !previousWasBlank &&
+                    currentSection.role != LabelSectionRole.SENDER -> false
                 currentSection.hasCap && (isStreet || isCap) -> true
                 currentSection.hasCap && !isPhone && !isDetail && !isNoise -> {
                     val (_, hasAnyAddrAhead) = lookaheadHasAddressBeforeNextHeader(i + 1)
@@ -601,7 +626,7 @@ class WayStoneAiService {
                 }
                 currentSection.hasStreet && !currentSection.hasCap && isStreet -> true
                 currentSection.hasStreet && !currentSection.hasCap && previousWasBlank &&
-                    !isCap && !isPhone && !isDetail && !isNoise -> {
+                    !isCap && !isPhone && !isDetail && !isNoise && !standaloneCivicRegex.matches(line) -> {
                     val (hasStreetBeforeCap, _) = lookaheadHasAddressBeforeNextHeader(i + 1)
                     hasStreetBeforeCap
                 }
@@ -659,6 +684,7 @@ class WayStoneAiService {
                         if (s.lines.any { mobilePhoneRegex.containsMatchIn(it) }) score += 6
                         val hasPersonalName = s.lines.any { l ->
                             !streetRegex.containsMatchIn(l) &&
+                                !isImplicitStreetLine(l) &&
                                 !capRegex.containsMatchIn(l) &&
                                 !phoneRegex.containsMatchIn(l) &&
                                 !nonNameStartRegex.containsMatchIn(l) &&
@@ -686,9 +712,32 @@ class WayStoneAiService {
 
         val addressLines = mutableListOf<String>()
         var inlineNameCandidate = ""
+        var pickedStreetLine = ""
+        var pickedCapLine = ""
+
+        fun cleanStreetCandidate(rawStreetLine: String, lineIndex: Int): String {
+            var cleanStreetPart = stripTrailingAddressClutter(rawStreetLine, phoneRegex)
+                .replace(Regex("(?i)\\bV1a\\b"), "Via")
+            if (cleanStreetPart.isBlank() || isLogisticsPackageNoise(cleanStreetPart)) return ""
+            val hasCivicInside = Regex("(?:^|\\s|,)(?:\\d{1,4}(?:\\s*[/-]?\\s*[A-Za-z]{1,2})?|s\\.?n\\.?c\\.?)\\s*$", RegexOption.IGNORE_CASE)
+                .containsMatchIn(cleanStreetPart)
+            if (!hasCivicInside && (lineIndex + 1) < targetLines.size) {
+                val nextLine = targetLines[lineIndex + 1].trim()
+                if (standaloneCivicRegex.matches(nextLine)) {
+                    val cleanCivic = nextLine
+                        .replace(Regex("(?i)^(?:n[°.]?|nr\\.?|num\\.?)\\s*"), "")
+                        .trim()
+                    if (cleanCivic.isNotBlank()) {
+                        cleanStreetPart = "$cleanStreetPart $cleanCivic"
+                    }
+                }
+            }
+            return cleanStreetPart
+        }
+
         targetLines.forEachIndexed { i, line ->
             val streetMatch = streetRegex.find(line)
-            if (streetMatch != null) {
+            if (streetMatch != null && pickedStreetLine.isBlank()) {
                 val prefix = line.substring(0, streetMatch.range.first).trim()
                 val cleanPrefix = prefix.trimEnd('-', ':', ',', ' ').trim()
                 if (cleanPrefix.isNotBlank() &&
@@ -701,30 +750,49 @@ class WayStoneAiService {
                 ) {
                     inlineNameCandidate = cleanPrefix
                 }
-                val cleanStreetPart = stripTrailingAddressClutter(line.substring(streetMatch.range.first), phoneRegex)
-                if (cleanStreetPart.isNotBlank() && !isLogisticsPackageNoise(cleanStreetPart)) {
-                    addressLines.add(cleanStreetPart)
+                val candidateStreet = cleanStreetCandidate(line.substring(streetMatch.range.first), i)
+                if (candidateStreet.isNotBlank()) {
+                    pickedStreetLine = candidateStreet
                 }
 
-                // Scan forward in targetLines until we find a CAP line (allowing detail lines like Scala/Int between street and CAP)
-                for (j in (i + 1) until targetLines.size) {
-                    val ahead = targetLines[j]
-                    if (streetRegex.containsMatchIn(ahead)) break
-                    if (capRegex.containsMatchIn(ahead) && !isLogisticsPackageNoise(ahead)) {
-                        val cleanCapPart = stripTrailingAddressClutter(ahead, phoneRegex)
-                        if (cleanCapPart.isNotBlank()) addressLines.add(cleanCapPart)
-                        break
+                if (!capRegex.containsMatchIn(pickedStreetLine)) {
+                    // Scan forward in targetLines until we find a CAP line
+                    for (j in (i + 1) until targetLines.size) {
+                        val ahead = targetLines[j]
+                        if (streetRegex.containsMatchIn(ahead)) break
+                        if (capRegex.containsMatchIn(ahead) && !isLogisticsPackageNoise(ahead)) {
+                            val cleanCapPart = stripTrailingAddressClutter(ahead, phoneRegex)
+                            if (cleanCapPart.isNotBlank() && pickedCapLine.isBlank()) {
+                                pickedCapLine = cleanCapPart
+                            }
+                            break
+                        }
                     }
                 }
-            } else if (addressLines.isEmpty() && capRegex.containsMatchIn(line) && !isLogisticsPackageNoise(line)) {
+            } else if (pickedStreetLine.isBlank() && isImplicitStreetLine(line)) {
+                val candidateStreet = cleanStreetCandidate(line, i)
+                if (candidateStreet.isNotBlank()) {
+                    pickedStreetLine = candidateStreet
+                }
+            }
+
+            if (pickedCapLine.isBlank() &&
+                !capRegex.containsMatchIn(pickedStreetLine) &&
+                capRegex.containsMatchIn(line) &&
+                !isLogisticsPackageNoise(line)
+            ) {
                 val cleanCap = stripTrailingAddressClutter(line, phoneRegex)
-                if (cleanCap.isNotBlank()) addressLines.add(cleanCap)
+                if (cleanCap.isNotBlank()) pickedCapLine = cleanCap
             }
         }
+        if (pickedStreetLine.isNotBlank()) addressLines.add(pickedStreetLine)
+        if (pickedCapLine.isNotBlank()) addressLines.add(pickedCapLine)
         val detectedAddress = addressLines.distinct().joinToString(", ").trim()
 
         val recipient = targetLines.firstOrNull { line ->
             !streetRegex.containsMatchIn(line) &&
+                !isImplicitStreetLine(line) &&
+                !standaloneCivicRegex.matches(line) &&
                 !capRegex.containsMatchIn(line) &&
                 !phoneRegex.containsMatchIn(line) &&
                 !nonNameStartRegex.containsMatchIn(line) &&
@@ -1294,6 +1362,140 @@ class WayStoneAiService {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun formatAndroidAddress(addr: Address): String {
+        val street = listOf(
+            addr.thoroughfare?.trim().orEmpty(),
+            addr.subThoroughfare?.trim().orEmpty()
+        ).filter { it.isNotBlank() }.joinToString(" ")
+        val city = listOf(
+            addr.postalCode?.trim().orEmpty(),
+            addr.locality?.trim().orEmpty().ifBlank { addr.subAdminArea?.trim().orEmpty() }
+        ).filter { it.isNotBlank() }.joinToString(" ")
+        val combined = listOf(street, city).filter { it.isNotBlank() }.joinToString(", ")
+        if (combined.isNotBlank()) return combined
+        return addr.getAddressLine(0)?.trim().orEmpty()
+    }
+
+    /**
+     * Real-time multi-source address lookup while user types:
+     * 1. Learned local coordinate archive (matches offline too).
+     * 2. Android native Geocoder (street + civic + CAP + city).
+     * 3. OpenStreetMap Nominatim structured candidates.
+     */
+    @Suppress("DEPRECATION")
+    suspend fun searchAddressCandidates(
+        context: Context,
+        query: String,
+        isOnline: Boolean,
+        nearLat: Double?,
+        nearLng: Double?,
+        learnedEntries: List<LearnedAddressEntity> = emptyList(),
+        limit: Int = 5
+    ): List<AddressLookupCandidate> {
+        val trimmed = query.trim()
+        if (trimmed.length < 4) return emptyList()
+        val normalizedQueryKey = AddressNormalizer.normalizeKey(trimmed)
+        val queryTokens = normalizedQueryKey.split(' ').filter { it.length >= 2 }
+
+        val out = mutableListOf<AddressLookupCandidate>()
+
+        fun addUnique(candidate: AddressLookupCandidate) {
+            val candKey = AddressNormalizer.normalizeKey(candidate.displayAddress)
+            val alreadyExists = out.any { existing ->
+                val existingKey = AddressNormalizer.normalizeKey(existing.displayAddress)
+                (candKey.isNotBlank() && candKey == existingKey) ||
+                    (kotlin.math.abs(existing.latitude - candidate.latitude) < 1e-4 &&
+                        kotlin.math.abs(existing.longitude - candidate.longitude) < 1e-4)
+            }
+            if (!alreadyExists) out.add(candidate)
+        }
+
+        if (queryTokens.isNotEmpty() && learnedEntries.isNotEmpty()) {
+            learnedEntries
+                .filter { entry ->
+                    val entryText = entry.normalizedKey.ifBlank { AddressNormalizer.normalizeKey(entry.displayAddress) }
+                    queryTokens.all { tok -> entryText.contains(tok) }
+                }
+                .take(limit)
+                .forEach { entry ->
+                    addUnique(
+                        AddressLookupCandidate(
+                            displayAddress = entry.displayAddress,
+                            latitude = entry.latitude,
+                            longitude = entry.longitude,
+                            sourceLabel = "Archivio locale"
+                        )
+                    )
+                }
+        }
+
+        if (!isOnline) {
+            return out.take(limit)
+        }
+
+        val cleanQuery = RoadRoutingEngine.normalizeItalianAddress(trimmed).ifBlank { trimmed }
+
+        val nativeHits: List<AddressLookupCandidate> = try {
+            if (Geocoder.isPresent()) {
+                val geocoder = Geocoder(context, Locale.ITALY)
+                val addresses: List<Address> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    withTimeout(3_500L) {
+                        suspendCancellableCoroutine { cont ->
+                            try {
+                                geocoder.getFromLocationName(cleanQuery, limit) { results ->
+                                    if (cont.isActive) cont.resume(results)
+                                }
+                            } catch (_: Exception) {
+                                if (cont.isActive) cont.resume(emptyList())
+                            }
+                        }
+                    }
+                } else {
+                    withTimeout(3_500L) {
+                        withContext(Dispatchers.IO) {
+                            geocoder.getFromLocationName(cleanQuery, limit).orEmpty()
+                        }
+                    }
+                }
+                addresses.mapNotNull { addr ->
+                    val label = formatAndroidAddress(addr)
+                    if (label.isBlank()) null
+                    else AddressLookupCandidate(
+                        displayAddress = label,
+                        latitude = addr.latitude,
+                        longitude = addr.longitude,
+                        sourceLabel = "Dispositivo"
+                    )
+                }
+            } else emptyList()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+        nativeHits.forEach(::addUnique)
+
+        if (out.size < limit) {
+            val nominatimHits = try {
+                withTimeout(4_500L) {
+                    RoadRoutingEngine.searchNominatimCandidates(
+                        address = cleanQuery,
+                        nearLat = nearLat,
+                        nearLng = nearLng,
+                        limit = limit
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            nominatimHits.forEach(::addUnique)
+        }
+
+        return out.take(limit)
     }
 
     fun optimizeRouteOffline(

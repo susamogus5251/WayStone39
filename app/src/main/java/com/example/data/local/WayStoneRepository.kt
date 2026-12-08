@@ -116,7 +116,8 @@ class WayStoneRepository(
         longitude: Double? = null,
         mapsSourceUri: String = "",
         mapsSourceTitle: String = "",
-        scanImagePath: String = ""
+        scanImagePath: String = "",
+        createParcelWhenNoCode: Boolean = false
     ): Long = db.withTransaction {
         val cleanAddress = address.trim()
         val isRealAddress = cleanAddress.isNotEmpty() && !AddressNormalizer.isPlaceholderAddress(cleanAddress)
@@ -156,15 +157,15 @@ class WayStoneRepository(
             )
         }
 
-        if (code39.isNotBlank()) {
+        if (code39.isNotBlank() || createParcelWhenNoCode) {
             parcelDao.insertParcel(
                 ScannedParcelEntity(
                     routeId = routeId,
                     stopId = stopId,
-                    code39 = code39.uppercase(Locale.ROOT),
+                    code39 = code39.uppercase(Locale.ROOT).trim(),
                     parcelName = cleanAddress.ifBlank { "Indirizzo non rilevato" },
                     parcelType = parcelType,
-                    inTrunk = inTrunk,
+                    inTrunk = if (parcelType == "PACCO") inTrunk else false,
                     recipientName = recipientName.trim(),
                     phoneNumber = phoneNumber.trim(),
                     details = details.trim(),
