@@ -2,8 +2,13 @@ package com.example.ui
 
 import android.Manifest
 import android.app.Application
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -34,6 +39,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -56,6 +62,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.Calendar
 import java.util.Locale
@@ -83,6 +92,19 @@ data class PendingContactSuggestion(
     val phoneNumber: String,
     val address: String,
     val details: String
+)
+
+data class BatchCropSpec(
+    val xFrac: Float,
+    val yFrac: Float,
+    val wFrac: Float,
+    val hFrac: Float
+)
+
+data class BatchScanProgress(
+    val processed: Int,
+    val total: Int,
+    val failed: Int = 0
 )
 
 data class StopWithParcels(
@@ -239,9 +261,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     val scannerDraft: StateFlow<ScannerDraftState> = _scannerDraft.asStateFlow()
 
     private var draftSyncJob: Job? = null
+    private var batchScanJob: Job? = null
+    private val backgroundGeocodeSemaphore = Semaphore(2)
 
     private val _batchQueueCount = MutableStateFlow(0)
     val batchQueueCount: StateFlow<Int> = _batchQueueCount.asStateFlow()
+
+    private val _batchProgress = MutableStateFlow<BatchScanProgress?>(null)
+    val batchProgress: StateFlow<BatchScanProgress?> = _batchProgress.asStateFlow()
 
     private val _pendingContactSuggestion = MutableStateFlow<PendingContactSuggestion?>(null)
     val pendingContactSuggestion: StateFlow<PendingContactSuggestion?> = _pendingContactSuggestion.asStateFlow()
@@ -1028,29 +1055,31 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     private fun geocodeAndPinStopInBackground(stopId: Long, address: String) {
         if (address.isBlank() || !preferences.value.isOnlineMode) return
         viewModelScope.launch {
-            try {
-                val loc = aiService.geocodeRoughCoordinates(
-                    context = getApplication(),
-                    address = address,
-                    isOnline = preferences.value.isOnlineMode,
-                    nearLat = _userLocation.value?.latitude,
-                    nearLng = _userLocation.value?.longitude,
-                    personalApiKey = effectivePersonalApiKey()
-                ) ?: return@launch
-                val currentStop = repository.getStopById(stopId) ?: return@launch
-                if (currentStop.address.equals(address.trim(), ignoreCase = true) || currentStop.latitude == null) {
-                    repository.updateStop(
-                        currentStop.copy(
-                            latitude = loc.first,
-                            longitude = loc.second,
-                            isAddressFound = true
+            backgroundGeocodeSemaphore.withPermit {
+                try {
+                    val loc = aiService.geocodeRoughCoordinates(
+                        context = getApplication(),
+                        address = address,
+                        isOnline = preferences.value.isOnlineMode,
+                        nearLat = _userLocation.value?.latitude,
+                        nearLng = _userLocation.value?.longitude,
+                        personalApiKey = effectivePersonalApiKey()
+                    ) ?: return@withPermit
+                    val currentStop = repository.getStopById(stopId) ?: return@withPermit
+                    if (currentStop.address.equals(address.trim(), ignoreCase = true) || currentStop.latitude == null) {
+                        repository.updateStop(
+                            currentStop.copy(
+                                latitude = loc.first,
+                                longitude = loc.second,
+                                isAddressFound = true
+                            )
                         )
-                    )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Background rough geocode failed for $address", e)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Background rough geocode failed for $address", e)
             }
         }
     }
@@ -1221,12 +1250,269 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun processBatchCaptures(bitmaps: List<Bitmap>, addDirectlyToRoute: Boolean) {
-        if (bitmaps.isEmpty()) return
-        viewModelScope.launch {
+    fun cancelBatchScan() {
+        batchScanJob?.cancel()
+        batchScanJob = null
+        val progress = _batchProgress.value
+        _batchQueueCount.value = 0
+        _batchProgress.value = null
+        if (progress != null && progress.processed > 0) {
+            _actionState.value = AsyncActionState.Success(
+                "Scansione interrotta: ${progress.processed} etichette già salvate nei Codici di oggi."
+            )
+        } else {
+            _actionState.value = AsyncActionState.Idle
+        }
+    }
+
+    fun processBatchUris(
+        uris: List<Uri>,
+        cropSpecs: Map<Int, BatchCropSpec>,
+        addDirectlyToRoute: Boolean
+    ) {
+        val boundedUris = uris.take(200)
+        if (boundedUris.isEmpty()) return
+        batchScanJob?.cancel()
+        batchScanJob = viewModelScope.launch {
             val isOnline = preferences.value.isOnlineMode
             if (isOnline && !isUserSignedIn.value) {
                 _batchQueueCount.value = 0
+                _batchProgress.value = null
+                _showLoginRequiredDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    "Il login è richiesto per utilizzare le funzioni AI ma puoi comunque tastare l'app senza effettuare alcun login"
+                )
+                return@launch
+            }
+            val apiKey = effectivePersonalApiKey()
+            if (isOnline && apiKey.isBlank()) {
+                _batchQueueCount.value = 0
+                _batchProgress.value = null
+                _showPersonalKeyDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    "Configura la tua chiave Google AI Studio nel menu (o usa Offline)."
+                )
+                return@launch
+            }
+
+            val route = currentRoute.value ?: repository.ensureInitialRoute()
+            val total = boundedUris.size
+            _batchQueueCount.value = total
+            _batchProgress.value = BatchScanProgress(processed = 0, total = total, failed = 0)
+            _actionState.value = AsyncActionState.Loading("Scansione multipla in corso (0/$total)...")
+
+            var processed = 0
+            var failed = 0
+            var firstPhoneSuggestion: PendingContactSuggestion? = null
+            var lastResult: LabelScanResult? = null
+            var lastSavedId: Long? = null
+            val appContext = getApplication<Application>()
+
+            try {
+                boundedUris.forEachIndexed { index, uri ->
+                    if (!isActive) return@forEachIndexed
+                    var bmp: Bitmap? = null
+                    try {
+                        bmp = withContext(Dispatchers.IO) {
+                            decodeBoundedBitmapForBatch(appContext, uri, cropSpecs[index], maxDim = 1280)
+                        }
+                        if (bmp == null) {
+                            failed++
+                        } else {
+                            val res = aiService.analyzeLabelImage(bmp, isOnline, apiKey)
+                            lastResult = res
+                            val addressName = res.address.ifBlank { res.recipientName.ifBlank { "Senza indirizzo" } }
+                            val cleanCode = res.code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
+
+                            if (addDirectlyToRoute && res.address.isNotBlank()) {
+                                val stopId = repository.addOrMergeStopWithParcel(
+                                    routeId = route.id,
+                                    address = res.address,
+                                    recipientName = res.recipientName,
+                                    phoneNumber = res.phoneNumber,
+                                    code39 = "",
+                                    parcelType = res.parcelType,
+                                    inTrunk = false,
+                                    details = res.details,
+                                    ambiguousPositions = res.encodeAmbiguous(),
+                                    latitude = null,
+                                    longitude = null
+                                )
+                                geocodeAndPinStopInBackground(stopId, res.address)
+                                lastSavedId = repository.insertStandaloneParcel(
+                                    ScannedParcelEntity(
+                                        routeId = route.id,
+                                        stopId = stopId,
+                                        code39 = cleanCode,
+                                        parcelName = addressName,
+                                        parcelType = res.parcelType,
+                                        inTrunk = false,
+                                        recipientName = res.recipientName.trim(),
+                                        phoneNumber = res.phoneNumber.trim(),
+                                        details = res.details.trim(),
+                                        ambiguousPositions = res.encodeAmbiguous(),
+                                        dayKey = WayStoneRepository.todayKey()
+                                    )
+                                )
+                            } else {
+                                lastSavedId = repository.insertStandaloneParcel(
+                                    ScannedParcelEntity(
+                                        routeId = null,
+                                        code39 = cleanCode,
+                                        parcelName = addressName,
+                                        parcelType = res.parcelType,
+                                        inTrunk = false,
+                                        recipientName = res.recipientName.trim(),
+                                        phoneNumber = res.phoneNumber.trim(),
+                                        details = res.details.trim(),
+                                        ambiguousPositions = res.encodeAmbiguous(),
+                                        dayKey = WayStoneRepository.todayKey()
+                                    )
+                                )
+                            }
+
+                            if (firstPhoneSuggestion == null && res.phoneNumber.isNotBlank()) {
+                                firstPhoneSuggestion = PendingContactSuggestion(
+                                    name = res.recipientName.ifBlank { addressName },
+                                    phoneNumber = res.phoneNumber,
+                                    address = res.address,
+                                    details = res.details
+                                )
+                            }
+                            processed++
+                        }
+                    } catch (e: MissingPersonalAiKeyException) {
+                        throw e
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = e.localizedMessage.orEmpty()
+                        if (msg.contains("Chiave Google AI Studio non valida", ignoreCase = true) ||
+                            msg.contains("Richiesta AI rifiutata (401)", ignoreCase = true) ||
+                            msg.contains("Richiesta AI rifiutata (403)", ignoreCase = true)
+                        ) {
+                            throw e
+                        }
+                        Log.w(TAG, "Skipping failed image #${index + 1} in batch scan", e)
+                        failed++
+                    } finally {
+                        if (bmp != null && !bmp.isRecycled) {
+                            bmp.recycle()
+                        }
+                    }
+
+                    val doneCount = processed + failed
+                    _batchQueueCount.value = (total - doneCount).coerceAtLeast(0)
+                    _batchProgress.value = BatchScanProgress(processed = processed, total = total, failed = failed)
+                    _actionState.value = AsyncActionState.Loading("Scansione multipla: $doneCount/$total...")
+                }
+
+                if (total == 1 && lastResult != null && lastSavedId != null) {
+                    _activeScanResult.value = lastResult
+                    _scannerDraft.value = ScannerDraftState(
+                        savedParcelId = lastSavedId,
+                        isEditorOpen = true,
+                        code39 = lastResult.code39,
+                        addressName = lastResult.address.ifBlank { lastResult.recipientName },
+                        parcelType = lastResult.parcelType,
+                        inTrunk = false,
+                        recipientName = lastResult.recipientName,
+                        phoneNumber = lastResult.phoneNumber,
+                        details = lastResult.details,
+                        ambiguousChars = lastResult.ambiguousChars,
+                        addToActiveRoute = addDirectlyToRoute
+                    )
+                } else {
+                    _activeScanResult.value = null
+                }
+
+                if (firstPhoneSuggestion != null) {
+                    _pendingContactSuggestion.value = firstPhoneSuggestion
+                }
+                _batchQueueCount.value = 0
+                _batchProgress.value = null
+                _actionState.value = if (failed > 0) {
+                    AsyncActionState.Success("Scansione completata: $processed salvate nei Codici di oggi ($failed non leggibili).")
+                } else {
+                    AsyncActionState.Success("Scansione completata: $processed etichette salvate nei Codici di oggi.")
+                }
+            } catch (e: MissingPersonalAiKeyException) {
+                _batchQueueCount.value = 0
+                _batchProgress.value = null
+                _showPersonalKeyDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    e.message ?: "Configura la tua chiave Google AI Studio nel menu (o usa Offline)."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Batch URI scan error", e)
+                _batchQueueCount.value = 0
+                _batchProgress.value = null
+                _actionState.value = AsyncActionState.Error(
+                    e.localizedMessage ?: "Errore durante la scansione multipla."
+                )
+            }
+        }
+    }
+
+    private fun decodeBoundedBitmapForBatch(
+        context: Context,
+        uri: Uri,
+        cropSpec: BatchCropSpec?,
+        maxDim: Int
+    ): Bitmap? {
+        val raw = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(context.contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val maxSide = maxOf(info.size.width, info.size.height)
+                    if (maxSide > maxDim) {
+                        val scale = maxDim.toFloat() / maxSide.toFloat()
+                        decoder.setTargetSize(
+                            (info.size.width * scale).toInt().coerceAtLeast(1),
+                            (info.size.height * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            } else {
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, boundsOpts)
+                }
+                var sampleSize = 1
+                val maxSide = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+                while (maxSide / sampleSize > maxDim * 2) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize.coerceAtLeast(1) }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
+                }
+            }
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        if (cropSpec == null) return raw
+        val x = (cropSpec.xFrac * raw.width).toInt().coerceIn(0, (raw.width - 1).coerceAtLeast(0))
+        val y = (cropSpec.yFrac * raw.height).toInt().coerceIn(0, (raw.height - 1).coerceAtLeast(0))
+        val w = (cropSpec.wFrac * raw.width).toInt().coerceIn(1, (raw.width - x).coerceAtLeast(1))
+        val h = (cropSpec.hFrac * raw.height).toInt().coerceIn(1, (raw.height - y).coerceAtLeast(1))
+        val cropped = Bitmap.createBitmap(raw, x, y, w, h)
+        if (cropped !== raw && !raw.isRecycled) raw.recycle()
+        return cropped
+    }
+
+    fun processBatchCaptures(bitmaps: List<Bitmap>, addDirectlyToRoute: Boolean) {
+        if (bitmaps.isEmpty()) return
+        batchScanJob?.cancel()
+        batchScanJob = viewModelScope.launch {
+            val isOnline = preferences.value.isOnlineMode
+            if (isOnline && !isUserSignedIn.value) {
+                _batchQueueCount.value = 0
+                _batchProgress.value = null
                 _showLoginRequiredDialog.value = true
                 _actionState.value = AsyncActionState.Error(
                     "Il login è richiesto per utilizzare le funzioni AI ma puoi comunque tastare l'app senza effettuare alcun login"
@@ -1234,8 +1520,10 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
             val route = currentRoute.value ?: repository.ensureInitialRoute()
-            _batchQueueCount.value = bitmaps.size
-            _actionState.value = AsyncActionState.Loading("Scansione multipla in corso (${bitmaps.size} etichette)...")
+            val total = bitmaps.size
+            _batchQueueCount.value = total
+            _batchProgress.value = BatchScanProgress(processed = 0, total = total)
+            _actionState.value = AsyncActionState.Loading("Scansione multipla in corso ($total etichette)...")
             var processed = 0
             var firstPhoneSuggestion: PendingContactSuggestion? = null
             var lastResult: LabelScanResult? = null
@@ -1243,6 +1531,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
             try {
                 for (bmp in bitmaps) {
+                    if (!isActive) break
                     val res = aiService.analyzeLabelImage(bmp, isOnline, effectivePersonalApiKey())
                     lastResult = res
                     val addressName = res.address.ifBlank { res.recipientName.ifBlank { "Senza indirizzo" } }
@@ -1304,10 +1593,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     processed++
-                    _batchQueueCount.value = (bitmaps.size - processed).coerceAtLeast(0)
+                    _batchQueueCount.value = (total - processed).coerceAtLeast(0)
+                    _batchProgress.value = BatchScanProgress(processed = processed, total = total)
+                    _actionState.value = AsyncActionState.Loading("Scansione multipla: $processed/$total...")
                 }
 
-                if (bitmaps.size == 1 && lastResult != null && lastSavedId != null) {
+                if (total == 1 && lastResult != null && lastSavedId != null) {
                     _activeScanResult.value = lastResult
                     _scannerDraft.value = ScannerDraftState(
                         savedParcelId = lastSavedId,
@@ -1329,11 +1620,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 if (firstPhoneSuggestion != null) {
                     _pendingContactSuggestion.value = firstPhoneSuggestion
                 }
+                _batchQueueCount.value = 0
+                _batchProgress.value = null
                 _actionState.value = AsyncActionState.Success(
                     "Scansione completata: $processed etichette salvate nei Codici di oggi."
                 )
             } catch (e: MissingPersonalAiKeyException) {
                 _batchQueueCount.value = 0
+                _batchProgress.value = null
                 _showPersonalKeyDialog.value = true
                 _actionState.value = AsyncActionState.Error(
                     e.message ?: "Configura la tua chiave Google AI Studio nel menu (o usa Offline)."
@@ -1343,6 +1637,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             } catch (e: Exception) {
                 Log.e(TAG, "Batch scan error", e)
                 _batchQueueCount.value = 0
+                _batchProgress.value = null
                 _actionState.value = AsyncActionState.Error(
                     e.localizedMessage ?: "Errore durante la scansione multipla."
                 )

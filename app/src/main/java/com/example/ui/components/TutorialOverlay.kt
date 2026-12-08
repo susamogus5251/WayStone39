@@ -106,7 +106,7 @@ enum class AppTutorial(
             TutorialSlide(
                 artIcon = WayStoneIcon.SCANSIONE,
                 title = "Scatto, Galleria multipla & Mappa live",
-                description = "Scatta o scegli più foto dalla galleria, ritaglia ogni etichetta trascinando e ridimensionando il riquadro sugli angoli: i codici vengono salvati subito nei Codici di oggi e posizionati sulla mappa in tempo reale.",
+                description = "Scatta o scegli fino a 200 foto dalla galleria, ritaglia ogni etichetta trascinando e ridimensionando il riquadro sugli angoli: i codici vengono salvati subito nei Codici di oggi e posizionati sulla mappa in tempo reale.",
                 highlightChips = listOf("Galleria multipla", "Riquadro trascinabile", "Auto-salvataggio")
             )
         )
