@@ -2,34 +2,36 @@ package com.example.util
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.SoundPool
+import android.media.AudioFormat
+import android.media.AudioTrack
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
-import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
 
 enum class WayStoneSfx(
-    val fileName: String,
     val volume: Float
 ) {
-    PEBBLE_TAP("ws_pebble_tap.wav", 0.34f),
-    MENU_OPEN("ws_menu_open.wav", 0.35f),
-    MENU_CLOSE("ws_menu_close.wav", 0.30f),
-    NAV_SELECT("ws_nav_select.wav", 0.34f),
-    SWITCH_FLIP("ws_switch_flip.wav", 0.32f),
-    ROUTE_SPARK("ws_route_spark.wav", 0.36f),
-    SCAN_SHUTTER("ws_scan_shutter.wav", 0.34f),
-    DELIVERY_DING("ws_delivery_ding.wav", 0.40f),
-    DESTINATION_REACHED("ws_destination_reached.wav", 0.45f),
-    SOFT_POP("ws_soft_pop.wav", 0.34f)
+    PEBBLE_TAP(0.34f),
+    MENU_OPEN(0.35f),
+    MENU_CLOSE(0.30f),
+    NAV_SELECT(0.34f),
+    SWITCH_FLIP(0.32f),
+    ROUTE_SPARK(0.36f),
+    SCAN_SHUTTER(0.34f),
+    DELIVERY_DING(0.40f),
+    DESTINATION_REACHED(0.45f),
+    SOFT_POP(0.34f)
 }
 
 val LocalWayStoneSound = staticCompositionLocalOf<WayStoneSoundController?> { null }
@@ -38,6 +40,10 @@ fun WayStoneSoundController?.playSfx(sfx: WayStoneSfx) {
     this?.play(sfx)
 }
 
+/**
+ * Plays synthesized short PCM UI sound effects directly through [AudioTrack] in memory
+ * so no temporary WAV files or MediaCodec/Codec2 decoder queries are triggered.
+ */
 class WayStoneSoundController(context: Context) {
 
     @Volatile
@@ -45,28 +51,25 @@ class WayStoneSoundController(context: Context) {
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val soundIds = ConcurrentHashMap<WayStoneSfx, Int>()
-    private val loadedSet = ConcurrentHashMap.newKeySet<Int>()
+    private val pcmCache = ConcurrentHashMap<WayStoneSfx, PcmClip>()
+    private val activeTracks = ConcurrentHashMap.newKeySet<AudioTrack>()
+    private val activeStreams = AtomicInteger(0)
+    private val released = AtomicBoolean(false)
 
-    private val soundPool: SoundPool? = try {
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
-        SoundPool.Builder()
-            .setMaxStreams(4)
-            .setAudioAttributes(attrs)
-            .build()
-            .apply {
-                setOnLoadCompleteListener { _, sampleId, status ->
-                    if (status == 0) {
-                        loadedSet.add(sampleId)
-                    }
-                }
-            }
+    private val minBufferBytes: Int = try {
+        AudioTrack.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).takeIf { it > 0 } ?: 0
     } catch (_: Throwable) {
-        null
+        0
     }
+
+    private data class PcmClip(
+        val samples: ShortArray,
+        val durationMs: Long
+    )
 
     init {
         scope.launch {
@@ -75,52 +78,112 @@ class WayStoneSoundController(context: Context) {
     }
 
     private fun prepareSounds() {
-        val pool = soundPool ?: return
         try {
-            val sfxDir = File(appContext.cacheDir, "ws_sfx_v2")
-            if (!sfxDir.exists()) {
-                sfxDir.mkdirs()
+            // Remove legacy WAV cache folder if present from earlier app versions
+            val legacyDir = File(appContext.cacheDir, "ws_sfx_v2")
+            if (legacyDir.exists()) {
+                legacyDir.deleteRecursively()
             }
-
+            val minSamples = ((minBufferBytes + 1) / 2).coerceAtLeast(1)
             WayStoneSfx.entries.forEach { sfx ->
-                val wavFile = File(sfxDir, sfx.fileName)
-                if (!wavFile.exists() || wavFile.length() < 44L) {
-                    val samples = synthesizeSamples(sfx)
-                    writeWavFile(wavFile, samples, SAMPLE_RATE)
+                val raw = synthesizeSamples(sfx)
+                val durationMs = ((raw.size * 1000L) / SAMPLE_RATE).coerceAtLeast(30L)
+                val padded = if (raw.size >= minSamples) {
+                    raw
+                } else {
+                    raw.copyOf(minSamples)
                 }
-                val id = pool.load(wavFile.absolutePath, 1)
-                if (id > 0) {
-                    soundIds[sfx] = id
-                }
+                pcmCache[sfx] = PcmClip(samples = padded, durationMs = durationMs)
             }
         } catch (_: Throwable) {
-            // Safe fallback if audio subsystem is unavailable (e.g. unit tests)
+            // Safe fallback if audio synthesis is unavailable
         }
     }
 
     fun play(sfx: WayStoneSfx) {
-        if (!enabled) return
-        val pool = soundPool ?: return
-        val id = soundIds[sfx] ?: return
-        if (id !in loadedSet) return
-        try {
-            pool.play(id, sfx.volume, sfx.volume, 1, 0, 1.0f)
-        } catch (_: Throwable) {
+        if (!enabled || released.get() || minBufferBytes <= 0) return
+        val clip = pcmCache[sfx] ?: return
+        if (activeStreams.get() >= MAX_CONCURRENT_STREAMS) return
+
+        activeStreams.incrementAndGet()
+        scope.launch {
+            var track: AudioTrack? = null
+            try {
+                if (released.get() || !enabled) return@launch
+                val bufferBytes = clip.samples.size * 2
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val format = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+
+                val created = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(bufferBytes)
+                    .build()
+
+                if (created.state != AudioTrack.STATE_INITIALIZED) {
+                    created.release()
+                    return@launch
+                }
+
+                track = created
+                activeTracks.add(created)
+                created.setVolume(sfx.volume.coerceIn(0f, 1f))
+                val written = created.write(clip.samples, 0, clip.samples.size)
+                if (written > 0 && !released.get()) {
+                    created.play()
+                    delay(clip.durationMs + 60L)
+                }
+            } catch (_: Throwable) {
+                // Safe fallback if audio subsystem is unavailable
+            } finally {
+                track?.let { t ->
+                    activeTracks.remove(t)
+                    try {
+                        if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                            t.stop()
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        t.release()
+                    } catch (_: Throwable) {
+                    }
+                }
+                activeStreams.decrementAndGet()
+            }
         }
     }
 
     fun release() {
+        if (!released.compareAndSet(false, true)) return
         scope.cancel()
-        try {
-            soundPool?.release()
-        } catch (_: Throwable) {
+        activeTracks.toList().forEach { track ->
+            activeTracks.remove(track)
+            try {
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    track.stop()
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                track.release()
+            } catch (_: Throwable) {
+            }
         }
-        soundIds.clear()
-        loadedSet.clear()
+        pcmCache.clear()
     }
 
     companion object {
         private const val SAMPLE_RATE = 22050
+        private const val MAX_CONCURRENT_STREAMS = 4
 
         private fun synthesizeSamples(sfx: WayStoneSfx): ShortArray {
             return when (sfx) {
@@ -246,55 +309,6 @@ class WayStoneSoundController(context: Context) {
             return ShortArray(totalSamples) { idx ->
                 (buffer[idx].coerceIn(-0.95f, 0.95f) * Short.MAX_VALUE).toInt().toShort()
             }
-        }
-
-        private fun writeWavFile(file: File, samples: ShortArray, sampleRate: Int) {
-            val dataByteLen = samples.size * 2
-            val header = ByteArray(44 + dataByteLen)
-
-            // RIFF header
-            header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte()
-            header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
-            writeIntLE(header, 4, 36 + dataByteLen)
-            header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte()
-            header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
-
-            // fmt chunk
-            header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte()
-            header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
-            writeIntLE(header, 16, 16)
-            writeShortLE(header, 20, 1) // PCM
-            writeShortLE(header, 22, 1) // Mono
-            writeIntLE(header, 24, sampleRate)
-            writeIntLE(header, 28, sampleRate * 2)
-            writeShortLE(header, 32, 2)
-            writeShortLE(header, 34, 16)
-
-            // data chunk
-            header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte()
-            header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
-            writeIntLE(header, 40, dataByteLen)
-
-            var offset = 44
-            for (s in samples) {
-                val v = s.toInt()
-                header[offset++] = (v and 0xFF).toByte()
-                header[offset++] = ((v ushr 8) and 0xFF).toByte()
-            }
-
-            FileOutputStream(file).use { it.write(header) }
-        }
-
-        private fun writeIntLE(buf: ByteArray, offset: Int, value: Int) {
-            buf[offset] = (value and 0xFF).toByte()
-            buf[offset + 1] = ((value ushr 8) and 0xFF).toByte()
-            buf[offset + 2] = ((value ushr 16) and 0xFF).toByte()
-            buf[offset + 3] = ((value ushr 24) and 0xFF).toByte()
-        }
-
-        private fun writeShortLE(buf: ByteArray, offset: Int, value: Int) {
-            buf[offset] = (value and 0xFF).toByte()
-            buf[offset + 1] = ((value ushr 8) and 0xFF).toByte()
         }
     }
 }
