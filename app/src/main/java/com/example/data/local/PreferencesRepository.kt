@@ -28,7 +28,9 @@ data class UserPreferences(
     val seenTutorials: Set<String> = emptySet(),
     val soundEffectsEnabled: Boolean = true,
     val persistentNotificationEnabled: Boolean = true,
-    val preferredNavEngine: String = "IN_APP", // "IN_APP" or "GOOGLE_MAPS"
+    val preferredNavEngine: String = "GOOGLE_MAPS", // "GOOGLE_MAPS" or "IN_APP" (solo lista)
+    val floatingOverlayEnabled: Boolean = true,
+    val useAiScan: Boolean = true,
     val autoUpdateEnabled: Boolean = true,
     val updateFrequencyHours: Int = 24,
     val updateCheckHour: Int = 8,
@@ -53,6 +55,8 @@ class PreferencesRepository(private val context: Context) {
         val SOUND_EFFECTS_ENABLED = booleanPreferencesKey("sound_effects_enabled")
         val PERSISTENT_NOTIFICATION_ENABLED = booleanPreferencesKey("persistent_notification_enabled")
         val PREFERRED_NAV_ENGINE = stringPreferencesKey("preferred_nav_engine")
+        val FLOATING_OVERLAY_ENABLED = booleanPreferencesKey("floating_overlay_enabled")
+        val USE_AI_SCAN = booleanPreferencesKey("use_ai_scan")
         val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
         val UPDATE_FREQUENCY_HOURS = intPreferencesKey("update_frequency_hours")
         val UPDATE_CHECK_HOUR = intPreferencesKey("update_check_hour")
@@ -78,7 +82,9 @@ class PreferencesRepository(private val context: Context) {
             seenTutorials = prefs[Keys.SEEN_TUTORIALS] ?: emptySet(),
             soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS_ENABLED] ?: true,
             persistentNotificationEnabled = prefs[Keys.PERSISTENT_NOTIFICATION_ENABLED] ?: true,
-            preferredNavEngine = prefs[Keys.PREFERRED_NAV_ENGINE] ?: "IN_APP",
+            preferredNavEngine = prefs[Keys.PREFERRED_NAV_ENGINE] ?: "GOOGLE_MAPS",
+            floatingOverlayEnabled = prefs[Keys.FLOATING_OVERLAY_ENABLED] ?: true,
+            useAiScan = prefs[Keys.USE_AI_SCAN] ?: true,
             autoUpdateEnabled = prefs[Keys.AUTO_UPDATE_ENABLED] ?: true,
             updateFrequencyHours = prefs[Keys.UPDATE_FREQUENCY_HOURS] ?: 24,
             updateCheckHour = prefs[Keys.UPDATE_CHECK_HOUR] ?: 8,
@@ -103,8 +109,16 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setPreferredNavEngine(engine: String) {
-        val normalized = if (engine == "GOOGLE_MAPS") "GOOGLE_MAPS" else "IN_APP"
+        val normalized = if (engine == "IN_APP") "IN_APP" else "GOOGLE_MAPS"
         context.dataStore.edit { it[Keys.PREFERRED_NAV_ENGINE] = normalized }
+    }
+
+    suspend fun setFloatingOverlayEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.FLOATING_OVERLAY_ENABLED] = enabled }
+    }
+
+    suspend fun setUseAiScan(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.USE_AI_SCAN] = enabled }
     }
 
     suspend fun setDarkMode(enabled: Boolean) {

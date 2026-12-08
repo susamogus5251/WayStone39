@@ -179,6 +179,15 @@ class WayStoneAiService {
         }
     }
 
+    fun rememberManualCoordinates(context: Context?, address: String, lat: Double, lng: Double) {
+        if (!lat.isFinite() || !lng.isFinite()) return
+        val key = geocodeCacheKey(address)
+        if (key.length < 4) return
+        val pair = lat to lng
+        geocodeCache.put(key, pair)
+        saveGeocodeToDisk(context, key, pair)
+    }
+
     private val labelResponseSchemaJson: JSONObject by lazy {
         JSONObject().apply {
             put("type", "OBJECT")

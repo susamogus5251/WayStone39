@@ -82,6 +82,36 @@ object AppIcons {
         }
     }
 
+    val ArrowNext: ImageVector by lazy {
+        icon("ArrowNext") {
+            moveTo(9.3f, 5.3f)
+            lineTo(11f, 3.6f)
+            lineTo(19.4f, 12f)
+            lineTo(11f, 20.4f)
+            lineTo(9.3f, 18.7f)
+            lineTo(14.8f, 13.2f)
+            horizontalLineTo(4.6f)
+            verticalLineTo(10.8f)
+            horizontalLineTo(14.8f)
+            close()
+        }
+    }
+
+    val ArrowPrev: ImageVector by lazy {
+        icon("ArrowPrev") {
+            moveTo(14.7f, 5.3f)
+            lineTo(13f, 3.6f)
+            lineTo(4.6f, 12f)
+            lineTo(13f, 20.4f)
+            lineTo(14.7f, 18.7f)
+            lineTo(9.2f, 13.2f)
+            horizontalLineTo(19.4f)
+            verticalLineTo(10.8f)
+            horizontalLineTo(9.2f)
+            close()
+        }
+    }
+
     val AutoAwesome: ImageVector by lazy {
         icon("AutoAwesome") {
             moveTo(19f, 9f); lineTo(20.25f, 6.25f); lineTo(23f, 5f); lineTo(20.25f, 3.75f)
@@ -246,6 +276,18 @@ object AppIcons {
         }
     }
 
+    val FolderOpen: ImageVector by lazy {
+        icon("FolderOpen") {
+            moveTo(20f, 6f); horizontalLineTo(12f); lineTo(10f, 4f); horizontalLineTo(4f)
+            curveTo(2.9f, 4f, 2.01f, 4.9f, 2.01f, 6f); verticalLineTo(18f)
+            curveTo(2.01f, 19.1f, 2.9f, 20f, 4f, 20f); horizontalLineTo(20f)
+            curveTo(21.1f, 20f, 22f, 19.1f, 22f, 18f); verticalLineTo(8f)
+            curveTo(22f, 6.9f, 21.1f, 6f, 20f, 6f); close()
+            moveTo(20f, 18f); horizontalLineTo(4f); verticalLineTo(8f)
+            horizontalLineTo(20f); verticalLineTo(18f); close()
+        }
+    }
+
     val History: ImageVector by lazy {
         icon("History") {
             moveTo(13f, 3f); curveTo(8.03f, 3f, 4f, 7.03f, 4f, 12f); horizontalLineTo(1f)
@@ -269,6 +311,34 @@ object AppIcons {
             moveTo(7f, 14f); curveTo(5.9f, 14f, 5f, 13.1f, 5f, 12f)
             curveTo(5f, 10.9f, 5.9f, 10f, 7f, 10f); curveTo(8.1f, 10f, 9f, 10.9f, 9f, 12f)
             curveTo(9f, 13.1f, 8.1f, 14f, 7f, 14f); close()
+        }
+    }
+
+    val Layers: ImageVector by lazy {
+        icon("Layers") {
+            moveTo(11.99f, 18.54f); lineTo(4.62f, 12.81f); lineTo(3f, 14.07f)
+            lineTo(12f, 21.07f); lineTo(21f, 14.07f); lineTo(19.37f, 12.8f)
+            lineTo(11.99f, 18.54f); close()
+            moveTo(12f, 16f); lineTo(19.36f, 10.27f); lineTo(21f, 9f)
+            lineTo(12f, 2f); lineTo(3f, 9f); lineTo(4.63f, 10.27f)
+            lineTo(12f, 16f); close()
+        }
+    }
+
+    val Lock: ImageVector by lazy {
+        icon("Lock") {
+            moveTo(18f, 8f); horizontalLineTo(17f); verticalLineTo(6f)
+            curveTo(17f, 3.24f, 14.76f, 1f, 12f, 1f); curveTo(9.24f, 1f, 7f, 3.24f, 7f, 6f)
+            verticalLineTo(8f); horizontalLineTo(6f); curveTo(4.9f, 8f, 4f, 8.9f, 4f, 10f)
+            verticalLineTo(20f); curveTo(4f, 21.1f, 4.9f, 22f, 6f, 22f); horizontalLineTo(18f)
+            curveTo(19.1f, 22f, 20f, 21.1f, 20f, 20f); verticalLineTo(10f)
+            curveTo(20f, 8.9f, 19.1f, 8f, 18f, 8f); close()
+            moveTo(12f, 17f); curveTo(10.9f, 17f, 10f, 16.1f, 10f, 15f)
+            curveTo(10f, 13.9f, 10.9f, 13f, 12f, 13f); curveTo(13.1f, 13f, 14f, 13.9f, 14f, 15f)
+            curveTo(14f, 16.1f, 13.1f, 17f, 12f, 17f); close()
+            moveTo(15.1f, 8f); horizontalLineTo(8.9f); verticalLineTo(6f)
+            curveTo(8.9f, 4.29f, 10.29f, 2.9f, 12f, 2.9f); curveTo(13.71f, 2.9f, 15.1f, 4.29f, 15.1f, 6f)
+            verticalLineTo(8f); close()
         }
     }
 
@@ -513,6 +583,14 @@ object AppIcons {
             moveTo(21f, 13f); verticalLineTo(11f); horizontalLineTo(11f); verticalLineTo(13f); horizontalLineTo(21f); close()
             moveTo(15f, 9f); horizontalLineTo(17f); verticalLineTo(7f); horizontalLineTo(21f); verticalLineTo(5f)
             horizontalLineTo(17f); verticalLineTo(3f); horizontalLineTo(15f); verticalLineTo(9f); close()
+        }
+    }
+
+    val Upload: ImageVector by lazy {
+        icon("Upload") {
+            moveTo(5f, 20f); horizontalLineTo(19f); verticalLineTo(18f); horizontalLineTo(5f); close()
+            moveTo(5f, 10f); horizontalLineTo(9f); verticalLineTo(16f); horizontalLineTo(15f)
+            verticalLineTo(10f); horizontalLineTo(19f); lineTo(12f, 3f); lineTo(5f, 10f); close()
         }
     }
 

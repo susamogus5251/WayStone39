@@ -37,8 +37,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.example.data.local.AddressNormalizer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -817,7 +819,7 @@ fun MapPinPickerDialog(
     isOnline: Boolean,
     isDarkTheme: Boolean,
     onCenterOnUserRequest: () -> Unit,
-    onConfirmCoordinates: (Double, Double) -> Unit,
+    onConfirmCoordinates: (Double, Double, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var pickedLat by remember {
@@ -825,6 +827,9 @@ fun MapPinPickerDialog(
     }
     var pickedLng by remember {
         mutableDoubleStateOf(stop.longitude ?: userLocation?.longitude ?: 7.6869)
+    }
+    var addressInput by remember(stop.id, stop.address) {
+        mutableStateOf(if (AddressNormalizer.isPlaceholderAddress(stop.address)) "" else stop.address)
     }
 
     Dialog(
@@ -851,8 +856,12 @@ fun MapPinPickerDialog(
                         )
                         Text(
                             text = stop.address,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (stop.isAddressFound) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -861,6 +870,19 @@ fun MapPinPickerDialog(
                         Icon(Icons.Filled.Close, contentDescription = "Chiudi")
                     }
                 }
+
+                Spacer(Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = addressInput,
+                    onValueChange = { addressInput = it },
+                    label = { Text("Indirizzo (salvato per consegne future)") },
+                    placeholder = { Text("Es. Via Roma 12, Torino") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("map_pin_address_input")
+                )
 
                 Spacer(Modifier.height(10.dp))
 
@@ -884,13 +906,13 @@ fun MapPinPickerDialog(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(360.dp)
+                        .height(330.dp)
                 )
 
                 Spacer(Modifier.height(10.dp))
 
                 Text(
-                    text = "Coordinate selezionate: ${String.format(Locale.US, "%.5f, %.5f", pickedLat, pickedLng)}",
+                    text = "Coordinate selezionate: ${String.format(Locale.US, "%.5f, %.5f", pickedLat, pickedLng)} • Salvate automaticamente nell'archivio locale.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -909,7 +931,10 @@ fun MapPinPickerDialog(
                         Text("Annulla")
                     }
                     Button(
-                        onClick = { onConfirmCoordinates(pickedLat, pickedLng) },
+                        onClick = {
+                            val finalAddress = addressInput.trim().ifBlank { stop.address }
+                            onConfirmCoordinates(pickedLat, pickedLng, finalAddress)
+                        },
                         modifier = Modifier
                             .weight(1.4f)
                             .testTag("confirm_map_pin_button")

@@ -320,15 +320,18 @@ fun WayStoneDrawerContent(
     userDisplayName: String,
     hasPersonalApiKey: Boolean,
     updateCheckState: UpdateCheckState,
+    learnedCoordinatesCount: Int = 0,
     onSelectSection: (NavSection) -> Unit,
     onCloseDrawer: () -> Unit,
     onToggleDarkMode: () -> Unit,
     onToggleOnline: () -> Unit,
     onToggleSoundEffects: () -> Unit,
+    onToggleFloatingOverlay: () -> Unit = {},
     onSetDrawerSide: (Boolean) -> Unit,
     onSignInGoogle: () -> Unit,
     onOpenPersonalApiKeyDialog: () -> Unit,
     onSignOutGoogle: () -> Unit,
+    onOpenLearnedArchive: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
     onCheckUpdatesNow: () -> Unit,
     onDismissDrawerTutorial: () -> Unit,
@@ -589,8 +592,8 @@ fun WayStoneDrawerContent(
                         Text(
                             text = when {
                                 !prefs.isOnlineMode -> "Offline (Locale)"
-                                isUserSignedIn -> "Online (AI + Maps)"
-                                else -> "Online (Maps, senza AI)"
+                                isUserSignedIn -> "Online (Maps + AI)"
+                                else -> "Online (Maps & Routing)"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
@@ -683,6 +686,43 @@ fun WayStoneDrawerContent(
                                 }
                                 onToggleSoundEffects()
                             }
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                                onToggleFloatingOverlay()
+                            }
+                            .padding(vertical = 4.dp)
+                            .testTag("drawer_floating_overlay_row")
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Layers,
+                            contentDescription = null,
+                            tint = if (prefs.floatingOverlayEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "Widget flottante su Maps",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = prefs.floatingOverlayEnabled,
+                            onCheckedChange = {
+                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                                onToggleFloatingOverlay()
+                            },
+                            modifier = Modifier.testTag("drawer_floating_overlay_switch")
                         )
                     }
                 }
@@ -802,7 +842,7 @@ fun WayStoneDrawerContent(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Funzioni AI bloccate fino al login con Google",
+                                    text = "Maps & Routing attivi • Login richiesto solo per AI",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -825,6 +865,63 @@ fun WayStoneDrawerContent(
                             Text(stringResource(R.string.google_sign_in_button), softWrap = false, maxLines = 1)
                         }
                     }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Text(
+                text = "PRECISIONE & ARCHIVIO",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                letterSpacing = 0.8.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                        onOpenLearnedArchive()
+                    }
+                    .testTag("drawer_learned_archive_button")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.EditLocationAlt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.learned_archive_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (learnedCoordinatesCount > 0) {
+                                "$learnedCoordinatesCount fermate salvate • Importa / Esporta"
+                            } else {
+                                "Salva pin corretti • Importa / Esporta"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

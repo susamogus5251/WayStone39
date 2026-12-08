@@ -1,0 +1,603 @@
+package com.example.overlay
+
+import android.annotation.SuppressLint
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.os.Build
+import android.os.IBinder
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.ServiceCompat
+import androidx.core.content.edit
+import com.example.MainActivity
+import com.example.R
+import com.example.data.local.DeliveryStopEntity
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.ScannedParcelEntity
+import com.example.data.local.WayStoneDatabase
+import com.example.navigation.WayStoneOverlayCoordinator
+import com.example.notifications.WayStoneNotificationHelper
+import com.example.util.DeviceHelpers
+import com.example.util.WayStoneSfx
+import com.example.util.WayStoneSoundController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class FloatingNavOverlayService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var windowManager: WindowManager? = null
+    private var overlayView: View? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+    private var observeJob: Job? = null
+    private var soundController: WayStoneSoundController? = null
+
+    private var currentPendingStops: List<DeliveryStopEntity> = emptyList()
+    private var currentActiveStop: DeliveryStopEntity? = null
+    private var currentIsDarkMode: Boolean = false
+    private var lastForegroundAddress: String = ""
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        WayStoneOverlayCoordinator.setOverlayServiceRunning(true)
+        soundController = WayStoneSoundController(this)
+        startOverlayForeground(activeAddress = lastForegroundAddress, pendingCount = 0)
+
+        if (!DeviceHelpers.hasOverlayPermission(this)) {
+            WayStoneOverlayCoordinator.stopTandemNav()
+            stopSelf()
+            return
+        }
+
+        attachOverlayWindow()
+        startObservingRouteAndPreferences()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == WayStoneNotificationHelper.ACTION_STOP_OVERLAY) {
+            WayStoneOverlayCoordinator.stopTandemNav()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        startOverlayForeground(activeAddress = lastForegroundAddress, pendingCount = currentPendingStops.size)
+
+        if (!DeviceHelpers.hasOverlayPermission(this)) {
+            WayStoneOverlayCoordinator.stopTandemNav()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (overlayView == null) {
+            attachOverlayWindow()
+        }
+        if (observeJob == null || observeJob?.isActive != true) {
+            startObservingRouteAndPreferences()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val wm = windowManager ?: return
+        val view = overlayView ?: return
+        val params = layoutParams ?: return
+        try {
+            params.width = computeOverlayWidthPx()
+            clampPositionToScreen(params)
+            wm.updateViewLayout(view, params)
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onDestroy() {
+        observeJob?.cancel()
+        observeJob = null
+        detachOverlayWindow()
+        soundController?.release()
+        soundController = null
+        serviceScope.cancel()
+        WayStoneOverlayCoordinator.setOverlayServiceRunning(false)
+        super.onDestroy()
+    }
+
+    private fun startOverlayForeground(activeAddress: String, pendingCount: Int) {
+        val notification = WayStoneNotificationHelper.buildOverlayForegroundNotification(
+            context = this,
+            activeAddress = activeAddress,
+            pendingCount = pendingCount
+        )
+        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        try {
+            ServiceCompat.startForeground(
+                this,
+                WayStoneNotificationHelper.OVERLAY_NOTIFICATION_ID,
+                notification,
+                fgType
+            )
+        } catch (_: Exception) {
+            // Safely handle unexpected startForeground edge cases on restricted background states
+            stopSelf()
+        }
+    }
+
+    @SuppressLint("InflateParams", "ClickableViewAccessibility")
+    private fun attachOverlayWindow() {
+        if (overlayView != null) return
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: run {
+            stopSelf()
+            return
+        }
+        windowManager = wm
+
+        val view = LayoutInflater.from(this).inflate(R.layout.overlay_navigation_widget, null)
+        val prefs = getSharedPreferences(PREFS_OVERLAY_POS, Context.MODE_PRIVATE)
+        val widthPx = computeOverlayWidthPx()
+        val screenWidth = resources.displayMetrics.widthPixels
+        val defaultX = ((screenWidth - widthPx) / 2).coerceAtLeast(dpToPx(8))
+        val defaultY = dpToPx(84)
+
+        val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            widthPx,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            windowType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = prefs.getInt(KEY_POS_X, defaultX)
+            y = prefs.getInt(KEY_POS_Y, defaultY)
+            clampPositionToScreen(this)
+        }
+
+        setupClicksAndDrag(view, params, wm)
+
+        try {
+            wm.addView(view, params)
+            overlayView = view
+            layoutParams = params
+        } catch (_: Exception) {
+            overlayView = null
+            layoutParams = null
+            stopSelf()
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupClicksAndDrag(
+        view: View,
+        params: WindowManager.LayoutParams,
+        wm: WindowManager
+    ) {
+        val prevButton = view.findViewById<ImageButton>(R.id.overlay_prev_button)
+        val nextButton = view.findViewById<ImageButton>(R.id.overlay_next_button)
+        val doneButton = view.findViewById<ImageButton>(R.id.overlay_done_button)
+        val closeButton = view.findViewById<ImageButton>(R.id.overlay_close_button)
+        val dragHeader = view.findViewById<View>(R.id.overlay_drag_header)
+        val destContainer = view.findViewById<View>(R.id.overlay_destination_container)
+
+        prevButton.setOnClickListener {
+            handleStepStop(forward = false)
+        }
+
+        nextButton.setOnClickListener {
+            handleStepStop(forward = true)
+        }
+
+        doneButton.setOnClickListener {
+            handleMarkDelivered()
+        }
+
+        closeButton.setOnClickListener {
+            soundController?.play(WayStoneSfx.MENU_CLOSE)
+            WayStoneOverlayCoordinator.stopTandemNav()
+            stopSelf()
+        }
+
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        fun attachDragListener(target: View, onSingleTap: (() -> Unit)? = null) {
+            var startX = 0
+            var startY = 0
+            var initialTouchX = 0f
+            var initialTouchY = 0f
+            var isDragging = false
+
+            target.setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        startX = params.x
+                        startY = params.y
+                        initialTouchX = event.rawX
+                        initialTouchY = event.rawY
+                        isDragging = false
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = (event.rawX - initialTouchX).toInt()
+                        val dy = (event.rawY - initialTouchY).toInt()
+                        if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                            isDragging = true
+                        }
+                        if (isDragging) {
+                            params.x = startX + dx
+                            params.y = startY + dy
+                            clampPositionToScreen(params)
+                            try {
+                                wm.updateViewLayout(view, params)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (isDragging) {
+                            saveOverlayPosition(params.x, params.y)
+                        } else {
+                            onSingleTap?.invoke()
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        attachDragListener(dragHeader)
+        attachDragListener(destContainer) {
+            openWayStoneRouteScreen()
+        }
+    }
+
+    private fun handleStepStop(forward: Boolean) {
+        val pending = currentPendingStops
+        if (pending.isEmpty()) {
+            Toast.makeText(this, "Nessuna fermata rimasta nel giro.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val currentId = currentActiveStop?.id ?: WayStoneOverlayCoordinator.activeStopId.value
+        val target = if (forward) {
+            WayStoneOverlayCoordinator.resolveNextPendingStop(pending, currentId)
+        } else {
+            WayStoneOverlayCoordinator.resolvePreviousPendingStop(pending, currentId)
+        } ?: return
+
+        soundController?.play(if (forward) WayStoneSfx.NAV_SELECT else WayStoneSfx.PEBBLE_TAP)
+        WayStoneOverlayCoordinator.startTandemNav(target.id)
+        DeviceHelpers.openInGoogleMaps(
+            context = this,
+            latitude = target.latitude,
+            longitude = target.longitude,
+            address = target.address,
+            navigationMode = true
+        )
+    }
+
+    private fun handleMarkDelivered() {
+        val active = currentActiveStop ?: return
+        val db = WayStoneDatabase.getInstance(applicationContext)
+        serviceScope.launch {
+            soundController?.play(WayStoneSfx.DELIVERY_DING)
+            val remainingAfter = withContext(Dispatchers.IO) {
+                db.deliveryStopDao().updateStop(
+                    active.copy(
+                        isDelivered = true,
+                        deliveredAt = System.currentTimeMillis()
+                    )
+                )
+                val allStops = db.deliveryStopDao().getStopsForRouteOnce(active.routeId)
+                WayStoneOverlayCoordinator.pendingStops(allStops)
+            }
+            val next = remainingAfter.firstOrNull()
+            if (next != null) {
+                WayStoneOverlayCoordinator.startTandemNav(next.id)
+                DeviceHelpers.openInGoogleMaps(
+                    context = this@FloatingNavOverlayService,
+                    latitude = next.latitude,
+                    longitude = next.longitude,
+                    address = next.address,
+                    navigationMode = true
+                )
+            } else {
+                soundController?.play(WayStoneSfx.DESTINATION_REACHED)
+                Toast.makeText(
+                    this@FloatingNavOverlayService,
+                    "Ultima fermata consegnata! Giro completato.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                WayStoneOverlayCoordinator.stopTandemNav()
+                stopSelf()
+            }
+        }
+    }
+
+    private fun openWayStoneRouteScreen() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION, WayStoneNotificationHelper.SECTION_ROUTE)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private data class RouteOverlayData(
+        val pendingStops: List<DeliveryStopEntity>,
+        val parcelsByStopId: Map<Long?, List<ScannedParcelEntity>>
+    )
+
+    private data class OverlayRenderState(
+        val data: RouteOverlayData,
+        val activeStopId: Long?,
+        val isDarkMode: Boolean,
+        val soundEnabled: Boolean
+    )
+
+    private fun startObservingRouteAndPreferences() {
+        observeJob?.cancel()
+        val db = WayStoneDatabase.getInstance(applicationContext)
+        val prefsRepo = PreferencesRepository(applicationContext)
+
+        val routeDataFlow = db.courierRouteDao().observeCurrentRoute().flatMapLatest { route ->
+            if (route == null) {
+                flowOf(RouteOverlayData(emptyList(), emptyMap()))
+            } else {
+                combine(
+                    db.deliveryStopDao().observeStopsForRoute(route.id),
+                    db.scannedParcelDao().observeParcelsForRoute(route.id)
+                ) { stops, parcels ->
+                    RouteOverlayData(
+                        pendingStops = WayStoneOverlayCoordinator.pendingStops(stops),
+                        parcelsByStopId = parcels.groupBy { it.stopId }
+                    )
+                }
+            }
+        }
+
+        observeJob = serviceScope.launch {
+            combine(
+                routeDataFlow,
+                WayStoneOverlayCoordinator.activeStopId,
+                prefsRepo.preferencesFlow
+            ) { routeData, activeId, prefs ->
+                OverlayRenderState(
+                    data = routeData,
+                    activeStopId = activeId,
+                    isDarkMode = prefs.isDarkMode,
+                    soundEnabled = prefs.soundEffectsEnabled
+                )
+            }.collectLatest { state ->
+                soundController?.enabled = state.soundEnabled
+                currentPendingStops = state.data.pendingStops
+                currentIsDarkMode = state.isDarkMode
+
+                val activeStop = WayStoneOverlayCoordinator.resolveActiveStop(
+                    pending = state.data.pendingStops,
+                    currentStopId = state.activeStopId
+                )
+                currentActiveStop = activeStop
+                if (activeStop != null && state.activeStopId != activeStop.id) {
+                    WayStoneOverlayCoordinator.setActiveStopId(activeStop.id)
+                }
+
+                renderOverlay(
+                    pendingStops = state.data.pendingStops,
+                    activeStop = activeStop,
+                    parcels = activeStop?.let { state.data.parcelsByStopId[it.id].orEmpty() }.orEmpty(),
+                    isDarkMode = state.isDarkMode
+                )
+
+                val addr = activeStop?.address.orEmpty()
+                if (addr != lastForegroundAddress) {
+                    lastForegroundAddress = addr
+                    startOverlayForeground(
+                        activeAddress = addr,
+                        pendingCount = state.data.pendingStops.size
+                    )
+                }
+            }
+        }
+    }
+
+    private fun renderOverlay(
+        pendingStops: List<DeliveryStopEntity>,
+        activeStop: DeliveryStopEntity?,
+        parcels: List<ScannedParcelEntity>,
+        isDarkMode: Boolean
+    ) {
+        val view = overlayView ?: return
+        val root = view.findViewById<LinearLayout>(R.id.overlay_root)
+        val badgeText = view.findViewById<TextView>(R.id.overlay_badge_text)
+        val addressText = view.findViewById<TextView>(R.id.overlay_destination_address)
+        val subtitleText = view.findViewById<TextView>(R.id.overlay_destination_subtitle)
+        val prevBtn = view.findViewById<ImageButton>(R.id.overlay_prev_button)
+        val nextBtn = view.findViewById<ImageButton>(R.id.overlay_next_button)
+        val doneBtn = view.findViewById<ImageButton>(R.id.overlay_done_button)
+        val closeBtn = view.findViewById<ImageButton>(R.id.overlay_close_button)
+
+        root.setBackgroundResource(
+            if (isDarkMode) R.drawable.bg_overlay_widget_dark else R.drawable.bg_overlay_widget_light
+        )
+        prevBtn.setBackgroundResource(
+            if (isDarkMode) R.drawable.bg_overlay_arrow_dark else R.drawable.bg_overlay_arrow_light
+        )
+        nextBtn.setBackgroundResource(
+            if (isDarkMode) R.drawable.bg_overlay_arrow_dark else R.drawable.bg_overlay_arrow_light
+        )
+        doneBtn.setBackgroundResource(
+            if (isDarkMode) R.drawable.bg_overlay_check_dark else R.drawable.bg_overlay_check_light
+        )
+        closeBtn.setBackgroundResource(
+            if (isDarkMode) R.drawable.bg_notif_secondary_dark else R.drawable.bg_notif_secondary_light
+        )
+
+        val emeraldColor = if (isDarkMode) COLOR_DARK_EMERALD else COLOR_LIGHT_EMERALD
+        val primaryTextColor = if (isDarkMode) COLOR_DARK_TEXT else COLOR_LIGHT_TEXT
+        val subTextColor = if (isDarkMode) COLOR_DARK_SUBTEXT else COLOR_LIGHT_SUBTEXT
+        val onEmeraldColor = if (isDarkMode) COLOR_DARK_ON_EMERALD else COLOR_LIGHT_ON_EMERALD
+
+        badgeText.setTextColor(emeraldColor)
+        addressText.setTextColor(primaryTextColor)
+        subtitleText.setTextColor(subTextColor)
+
+        prevBtn.setColorFilter(emeraldColor, PorterDuff.Mode.SRC_IN)
+        nextBtn.setColorFilter(emeraldColor, PorterDuff.Mode.SRC_IN)
+        doneBtn.setColorFilter(onEmeraldColor, PorterDuff.Mode.SRC_IN)
+        closeBtn.setColorFilter(primaryTextColor, PorterDuff.Mode.SRC_IN)
+
+        if (activeStop == null) {
+            badgeText.text = "WAYSTONE39 • GIRO COMPLETATO"
+            addressText.text = "Nessuna fermata rimasta"
+            subtitleText.visibility = View.GONE
+            prevBtn.isEnabled = false
+            nextBtn.isEnabled = false
+            doneBtn.visibility = View.GONE
+            prevBtn.alpha = 0.4f
+            nextBtn.alpha = 0.4f
+        } else {
+            val idx = pendingStops.indexOfFirst { it.id == activeStop.id }.let { if (it < 0) 0 else it }
+            val pacchi = parcels.count { it.parcelType == "PACCO" }.let { if (parcels.isEmpty()) 1 else it }
+            val racc = parcels.count { it.parcelType == "RACCOMANDATA" }
+            val trunk = parcels.count { it.inTrunk }
+            val trunkTag = if (trunk > 0) " • ${trunk}B" else ""
+            val pinFlag = if (!activeStop.isAddressFound) " • PIN?" else ""
+            badgeText.text = "${idx + 1}/${pendingStops.size} • ${pacchi}P ${racc}R$trunkTag$pinFlag"
+
+            addressText.text = activeStop.address.ifBlank { "Fermata #${idx + 1}" }
+
+            val recipient = activeStop.recipientName.trim()
+            if (recipient.isNotBlank()) {
+                subtitleText.text = recipient
+                subtitleText.visibility = View.VISIBLE
+            } else {
+                subtitleText.visibility = View.GONE
+            }
+
+            prevBtn.isEnabled = true
+            nextBtn.isEnabled = true
+            prevBtn.alpha = 1f
+            nextBtn.alpha = 1f
+            doneBtn.visibility = View.VISIBLE
+        }
+    }
+
+    private fun detachOverlayWindow() {
+        val wm = windowManager
+        val view = overlayView
+        if (wm != null && view != null) {
+            try {
+                wm.removeViewImmediate(view)
+            } catch (_: Exception) {
+                try {
+                    wm.removeView(view)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        overlayView = null
+        layoutParams = null
+    }
+
+    private fun computeOverlayWidthPx(): Int {
+        val screenWidth = resources.displayMetrics.widthPixels
+        return minOf(screenWidth - dpToPx(20), dpToPx(368)).coerceAtLeast(dpToPx(240))
+    }
+
+    private fun clampPositionToScreen(params: WindowManager.LayoutParams) {
+        val dm = resources.displayMetrics
+        val maxX = (dm.widthPixels - params.width).coerceAtLeast(0)
+        val maxY = (dm.heightPixels - dpToPx(120)).coerceAtLeast(0)
+        params.x = params.x.coerceIn(0, maxX)
+        params.y = params.y.coerceIn(dpToPx(24), maxY.coerceAtLeast(dpToPx(24)))
+    }
+
+    private fun saveOverlayPosition(x: Int, y: Int) {
+        getSharedPreferences(PREFS_OVERLAY_POS, Context.MODE_PRIVATE).edit {
+            putInt(KEY_POS_X, x)
+            putInt(KEY_POS_Y, y)
+        }
+    }
+
+    private fun dpToPx(dp: Int): Int {
+        return (dp * resources.displayMetrics.density).toInt()
+    }
+
+    companion object {
+        private const val PREFS_OVERLAY_POS = "waystone_overlay_pos"
+        private const val KEY_POS_X = "pos_x"
+        private const val KEY_POS_Y = "pos_y"
+
+        private const val COLOR_DARK_EMERALD = 0xFF3AD992.toInt()
+        private const val COLOR_DARK_TEXT = 0xFFF2F6F4.toInt()
+        private const val COLOR_DARK_SUBTEXT = 0xFFB0BCB7.toInt()
+        private const val COLOR_DARK_ON_EMERALD = 0xFF07291B.toInt()
+
+        private const val COLOR_LIGHT_EMERALD = 0xFF0E9462.toInt()
+        private const val COLOR_LIGHT_TEXT = 0xFF151E1B.toInt()
+        private const val COLOR_LIGHT_SUBTEXT = 0xFF51635D.toInt()
+        private const val COLOR_LIGHT_ON_EMERALD = 0xFFFFFFFF.toInt()
+
+        fun start(context: Context) {
+            if (!DeviceHelpers.hasOverlayPermission(context)) return
+            val intent = Intent(context, FloatingNavOverlayService::class.java)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        fun stop(context: Context) {
+            try {
+                context.stopService(Intent(context, FloatingNavOverlayService::class.java))
+            } catch (_: Exception) {
+            }
+        }
+    }
+}

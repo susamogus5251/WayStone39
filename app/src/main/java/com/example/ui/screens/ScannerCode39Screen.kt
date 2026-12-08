@@ -238,15 +238,11 @@ fun ScannerCode39Screen(
                         Button(
                             onClick = {
                                 sfx.playSfx(WayStoneSfx.SCAN_SHUTTER)
-                                if (prefs.isOnlineMode && !isUserSignedIn) {
-                                    viewModel.openLoginRequiredDialog()
-                                } else {
-                                    val granted = ContextCompat.checkSelfPermission(
-                                        context, Manifest.permission.CAMERA
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (granted) showCameraBatch = true
-                                    else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                }
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.CAMERA
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) showCameraBatch = true
+                                else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                             },
                             shape = RoundedCornerShape(14.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
@@ -262,13 +258,9 @@ fun ScannerCode39Screen(
                         OutlinedButton(
                             onClick = {
                                 sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
-                                if (prefs.isOnlineMode && !isUserSignedIn) {
-                                    viewModel.openLoginRequiredDialog()
-                                } else {
-                                    multiPhotoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                }
+                                multiPhotoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
                             },
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -298,7 +290,56 @@ fun ScannerCode39Screen(
                         Text("Inserisci a mano", softWrap = false)
                     }
 
-                    if (prefs.isOnlineMode && !isUserSignedIn) {
+                    val aiScanActive = isUserSignedIn && prefs.isOnlineMode && prefs.useAiScan
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("scanner_engine_selector")
+                    ) {
+                        SegmentedButton(
+                            selected = !aiScanActive,
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                                viewModel.setUseAiScan(false)
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(0, 2),
+                            modifier = Modifier.testTag("scanner_engine_ocr_button")
+                        ) {
+                            Text("OCR Locale", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                        }
+                        SegmentedButton(
+                            selected = aiScanActive,
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                                if (!isUserSignedIn) {
+                                    viewModel.openLoginRequiredDialog()
+                                } else {
+                                    if (!prefs.isOnlineMode) {
+                                        viewModel.toggleOnlineMode()
+                                    }
+                                    viewModel.setUseAiScan(true)
+                                }
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(1, 2),
+                            modifier = Modifier.testTag("scanner_engine_ai_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (!isUserSignedIn) {
+                                    Icon(
+                                        imageVector = AppIcons.Lock,
+                                        contentDescription = "Login richiesto per AI Gemini",
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                Text("AI Gemini", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    if (!isUserSignedIn) {
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(12.dp),
@@ -307,28 +348,22 @@ fun ScannerCode39Screen(
                                 .fillMaxWidth()
                                 .testTag("scanner_login_required_notice")
                         ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(10.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             ) {
                                 Text(
-                                    text = "Login richiesto per l'AI online — usa Offline o accedi con Google.",
+                                    text = "Senza login: scansione OCR, mappe online e routing funzionano liberamente. Accedi con Google solo per l'AI Gemini.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(
-                                        onClick = { viewModel.openLoginRequiredDialog() },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text("Accedi", softWrap = false)
-                                    }
-                                    TextButton(
-                                        onClick = { viewModel.toggleOnlineMode() },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text("Passa a Offline", softWrap = false)
-                                    }
+                                TextButton(
+                                    onClick = { viewModel.openLoginRequiredDialog() },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Accedi", softWrap = false)
                                 }
                             }
                         }

@@ -1,6 +1,7 @@
 package com.example.notifications
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,18 +17,22 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import com.example.MainActivity
 import com.example.R
+import com.example.overlay.FloatingNavOverlayService
 import com.example.ui.StopWithParcels
 import com.example.update.GitHubUpdateManager
 
 object WayStoneNotificationHelper {
     const val CHANNEL_ID = "waystone_persistent_status"
     const val NOTIFICATION_ID = 3901
+    const val OVERLAY_CHANNEL_ID = "waystone_floating_overlay"
+    const val OVERLAY_NOTIFICATION_ID = 3905
     const val UPDATE_CHANNEL_ID = "waystone_app_updates"
     const val UPDATE_NOTIFICATION_ID = 3903
     const val EXTRA_OPEN_SECTION = "extra_open_section"
     const val SECTION_SCANNER = "SCANNER"
     const val SECTION_ROUTE = "ROUTE"
     const val ACTION_DISABLE_NOTIFICATION = "com.example.notifications.ACTION_DISABLE_NOTIFICATION"
+    const val ACTION_STOP_OVERLAY = "com.example.overlay.ACTION_STOP_OVERLAY"
 
     private const val COLOR_DARK_BADGE = 0xFF3AD992.toInt()
     private const val COLOR_DARK_TEXT = 0xFFF2F6F4.toInt()
@@ -68,6 +73,69 @@ object WayStoneNotificationHelper {
                 manager.createNotificationChannel(channel)
             }
         }
+    }
+
+    fun ensureOverlayChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (manager.getNotificationChannel(OVERLAY_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    OVERLAY_CHANNEL_ID,
+                    context.getString(R.string.overlay_channel_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = context.getString(R.string.overlay_channel_desc)
+                    setShowBadge(false)
+                    enableVibration(false)
+                    setSound(null, null)
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    fun buildOverlayForegroundNotification(
+        context: Context,
+        activeAddress: String,
+        pendingCount: Int
+    ): Notification {
+        ensureOverlayChannel(context)
+        val openRoutePendingIntent = buildMainActivityPendingIntent(
+            context = context,
+            requestCode = OVERLAY_NOTIFICATION_ID,
+            section = SECTION_ROUTE
+        )
+        val stopIntent = Intent(context, FloatingNavOverlayService::class.java).apply {
+            action = ACTION_STOP_OVERLAY
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            context,
+            OVERLAY_NOTIFICATION_ID + 1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = if (pendingCount > 0) {
+            "Widget Maps attivo ($pendingCount fermate)"
+        } else {
+            "Widget Maps attivo"
+        }
+        val body = activeAddress.ifBlank { "Tocca per aprire il giro su WayStone39" }
+
+        return NotificationCompat.Builder(context, OVERLAY_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_ws_notif_stone)
+            .setColor(COLOR_LIGHT_BADGE)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(openRoutePendingIntent)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(0, context.getString(R.string.overlay_close_cd), stopPendingIntent)
+            .build()
     }
 
     fun cancelNotification(context: Context) {

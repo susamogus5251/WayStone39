@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="shared_barcodes" path="barcodes/" />
+    <cache-path name="shared_archives" path="archives/" />
     <files-path name="saved_barcodes" path="barcodes/" />
 </paths>

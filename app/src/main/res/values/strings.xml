@@ -25,10 +25,19 @@
     <string name="google_sign_in_message">Il login è richiesto per utilizzare le funzioni AI ma puoi comunque tastare l\'app senza effettuare alcun login</string>
     <string name="google_sign_in_button">Accedi con Google</string>
     <string name="skip_login_button">Continua senza login</string>
-    <string name="nav_mode_in_app">In-App</string>
+    <string name="nav_mode_in_app">Solo lista</string>
     <string name="nav_mode_google_maps">Google Maps</string>
     <string name="update_notif_channel_name">Aggiornamenti WayStone39</string>
     <string name="update_notif_channel_desc">Avvisi sulle nuove release pubblicate su GitHub</string>
     <string name="notif_action_scan">Scansiona</string>
     <string name="notif_action_disable">Disattiva</string>
+    <string name="learned_archive_title">Archivio coordinate</string>
+    <string name="learned_archive_subtitle">Fermate corrette salvate localmente</string>
+    <string name="overlay_channel_name">Widget su Google Maps</string>
+    <string name="overlay_channel_desc">Controllo flottante sopra Google Maps per passare rapidamente tra le fermate</string>
+    <string name="overlay_prev_cd">Fermata precedente su Google Maps</string>
+    <string name="overlay_next_cd">Fermata successiva su Google Maps</string>
+    <string name="overlay_done_cd">Segna fermata consegnata e passa alla successiva</string>
+    <string name="overlay_close_cd">Chiudi widget flottante</string>
+    <string name="overlay_drag_handle_cd">Trascina o tocca per aprire WayStone39</string>
 </resources>

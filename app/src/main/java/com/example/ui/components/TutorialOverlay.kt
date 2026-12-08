@@ -63,9 +63,9 @@ enum class AppTutorial(
             ),
             TutorialSlide(
                 artIcon = WayStoneIcon.ONLINE,
-                title = "Ottimizzazione AI su Google Maps",
-                description = "Tocca il banner in alto per calcolare l'ordine migliore delle fermate ed evitare in automatico tutte le strade bloccate/da evitare in blacklist (anche offline!).",
-                highlightChips = listOf("AI Maps", "Evita blocchi", "Stima ETA")
+                title = "Ottimizzazione stradale veloce",
+                description = "Tocca il banner in alto per calcolare l'ordine migliore delle fermate su strade reali ed evitare in automatico tutte le tratte in blacklist (funziona anche senza login).",
+                highlightChips = listOf("Strade reali", "Evita blocchi", "Stima ETA")
             )
         )
     ),
@@ -75,14 +75,14 @@ enum class AppTutorial(
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.PACCO,
-                title = "Checklist fermate & Widget rapido",
-                description = "Durante \"Avvia giro\", il widget flottante mostra la fermata attiva con \"Precedente\" e \"Prossima\" per rimediare subito a un tocco errato. Un suono dedicato ti avvisa all'arrivo a destinazione.",
-                highlightChips = listOf("Precedente / Prossima", "Suono all'arrivo", "Nel baule")
+                title = "Widget su Google Maps & Frecce",
+                description = "Durante \"Avvia con Maps\", il widget flottante rimane sopra Google Maps con la fermata attuale tra le frecce ◀ e ▶: tocca una freccia per interrompere subito il percorso attuale e riavviare Maps verso la nuova destinazione.",
+                highlightChips = listOf("Frecce ◀ / ▶", "Tandem Google Maps", "Suono all'arrivo")
             ),
             TutorialSlide(
                 artIcon = WayStoneIcon.VOCE,
                 title = "Guida a mani libere con la voce",
-                description = "Attiva il microfono sul widget o nella barra comandi: pronuncia \"Prossima fermata\", \"Consegna fatta\" o \"Baule\" mentre guidi senza distrazioni.",
+                description = "Attiva il microfono nella barra comandi: pronuncia \"Prossima fermata\", \"Consegna fatta\" o \"Baule\" mentre guidi senza distrazioni.",
                 highlightChips = listOf("Prossima fermata", "Consegna fatta", "Consegnato")
             )
         )
@@ -94,8 +94,8 @@ enum class AppTutorial(
             TutorialSlide(
                 artIcon = WayStoneIcon.FERMATA_PIN,
                 title = "Indirizzi non trovati in cima",
-                description = "Le fermate evidenziate in alto non sono state trovate automaticamente. Tocca \"Posiziona su mappa\" per piazzare il segnaposto manuale, poi ricalcola il giro con l'AI.",
-                highlightChips = listOf("Pin manuale", "Ri-ottimizza AI")
+                description = "Le fermate evidenziate in alto non sono state trovate automaticamente. Tocca \"Posiziona su mappa\" per piazzare il segnaposto manuale (salvato in locale per i prossimi giri), poi ricalcola il percorso.",
+                highlightChips = listOf("Pin manuale", "Archivio locale")
             )
         )
     ),
@@ -142,8 +142,8 @@ enum class AppTutorial(
             TutorialSlide(
                 artIcon = WayStoneIcon.GHIACCIO,
                 title = "Blacklist Strade bloccate/da evitare",
-                description = "Aggiungi tratti bloccati o da evitare da Punto A a Punto B. L'AI li ricorda ad ogni preparazione del giro; puoi attivarli o disattivarli in qualsiasi momento.",
-                highlightChips = listOf("Da A → B", "Ricordato dall'AI", "Switch rapido")
+                description = "Aggiungi tratti bloccati o da evitare da Punto A a Punto B. Il motore stradale li aggira ad ogni preparazione del giro; puoi attivarli o disattivarli in qualsiasi momento.",
+                highlightChips = listOf("Da A → B", "Aggirati su strada", "Switch rapido")
             )
         )
     ),

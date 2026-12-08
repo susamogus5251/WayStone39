@@ -37,6 +37,7 @@ import com.example.ui.components.AppTutorial
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.CreditsDisclaimerDialog
 import com.example.ui.components.FloatingContextualTutorialCard
+import com.example.ui.components.LearnedArchiveDialog
 import com.example.ui.components.PersonalAiKeyDialog
 import com.example.ui.components.WayStoneDrawerContent
 import com.example.ui.components.WayStoneTopBar
@@ -205,6 +206,9 @@ fun WayStoneApp(
     val showLoginRequiredDialog by viewModel.showLoginRequiredDialog.collectAsStateWithLifecycle()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
+    val learnedAddresses by viewModel.learnedAddresses.collectAsStateWithLifecycle()
+    val showLearnedArchiveDialog by viewModel.showLearnedArchiveDialog.collectAsStateWithLifecycle()
+    val lastArchiveMergeResult by viewModel.lastArchiveMergeResult.collectAsStateWithLifecycle()
 
     var scannerEditorOpen by remember { mutableStateOf(false) }
     var showCreditsDisclaimer by remember { mutableStateOf(false) }
@@ -339,6 +343,7 @@ fun WayStoneApp(
                         userDisplayName = currentUserDisplayName,
                         hasPersonalApiKey = hasPersonalApiKey,
                         updateCheckState = updateCheckState,
+                        learnedCoordinatesCount = learnedAddresses.size,
                         onSelectSection = { section ->
                             viewModel.selectSection(section)
                             scope.launch { drawerState.close() }
@@ -349,6 +354,9 @@ fun WayStoneApp(
                         onToggleDarkMode = { viewModel.toggleDarkMode() },
                         onToggleOnline = { viewModel.toggleOnlineMode() },
                         onToggleSoundEffects = { viewModel.toggleSoundEffects() },
+                        onToggleFloatingOverlay = {
+                            viewModel.setFloatingOverlayEnabled(!prefs.floatingOverlayEnabled)
+                        },
                         onSetDrawerSide = { onRight -> viewModel.setDrawerOnRight(onRight) },
                         onOpenPersonalApiKeyDialog = {
                             scope.launch { drawerState.close() }
@@ -365,6 +373,10 @@ fun WayStoneApp(
                                 credentialManager = credentialManager,
                                 scope = scope
                             )
+                        },
+                        onOpenLearnedArchive = {
+                            scope.launch { drawerState.close() }
+                            viewModel.openLearnedArchiveDialog()
                         },
                         onOpenUpdateDialog = {
                             scope.launch { drawerState.close() }
@@ -530,6 +542,22 @@ fun WayStoneApp(
                     viewModel.setUpdateSchedule(enabled, frequencyHours, hour, minute)
                 },
                 onDismiss = { viewModel.dismissUpdateDialog() }
+            )
+        }
+    }
+
+    if (showLearnedArchiveDialog) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            LearnedArchiveDialog(
+                entries = learnedAddresses,
+                lastMergeResult = lastArchiveMergeResult,
+                onExportArchive = { uri -> viewModel.exportLearnedArchiveToUri(uri) },
+                onShareArchive = { onReady -> viewModel.shareLearnedArchiveFile(onReady) },
+                onImportArchives = { uris, strategy -> viewModel.importAndIntegrateArchiveUris(uris, strategy) },
+                onDeleteEntry = { key -> viewModel.deleteLearnedAddress(key) },
+                onClearAll = { viewModel.clearLearnedAddresses() },
+                onDismissMergeBanner = { viewModel.clearLastArchiveMergeResult() },
+                onDismiss = { viewModel.dismissLearnedArchiveDialog() }
             )
         }
     }

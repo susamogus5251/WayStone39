@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/overlay_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_overlay_widget_dark"
+    android:elevation="10dp"
+    android:orientation="vertical"
+    android:paddingStart="10dp"
+    android:paddingTop="6dp"
+    android:paddingEnd="10dp"
+    android:paddingBottom="10dp">
+
+    <!-- Top drag bar & compact stop metadata / quick mark-delivered / close -->
+    <LinearLayout
+        android:id="@+id/overlay_drag_header"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="36dp"
+        android:orientation="horizontal"
+        android:paddingBottom="4dp">
+
+        <ImageView
+            android:id="@+id/overlay_mascot_icon"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:contentDescription="@string/overlay_drag_handle_cd"
+            android:scaleType="fitCenter"
+            android:src="@drawable/waystone_mascot_credits" />
+
+        <TextView
+            android:id="@+id/overlay_badge_text"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="#3AD992"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <View
+            android:id="@+id/overlay_drag_pill"
+            android:layout_width="26dp"
+            android:layout_height="4dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_overlay_drag_pill" />
+
+        <ImageButton
+            android:id="@+id/overlay_done_button"
+            android:layout_width="36dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_overlay_check_dark"
+            android:contentDescription="@string/overlay_done_cd"
+            android:padding="7dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_ws_overlay_check" />
+
+        <ImageButton
+            android:id="@+id/overlay_close_button"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_notif_secondary_dark"
+            android:contentDescription="@string/overlay_close_cd"
+            android:padding="8dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_ws_overlay_close" />
+    </LinearLayout>
+
+    <!-- Main Destination Row: [ < Arrow ]  [ Current Destination ]  [ > Arrow ] -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/overlay_prev_button"
+            android:layout_width="50dp"
+            android:layout_height="50dp"
+            android:background="@drawable/bg_overlay_arrow_dark"
+            android:contentDescription="@string/overlay_prev_cd"
+            android:padding="12dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_ws_arrow_prev" />
+
+        <LinearLayout
+            android:id="@+id/overlay_destination_container"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_marginEnd="10dp"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:focusable="false"
+            android:gravity="center_vertical"
+            android:minHeight="48dp"
+            android:orientation="vertical"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp">
+
+            <TextView
+                android:id="@+id/overlay_destination_address"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:gravity="center"
+                android:maxLines="2"
+                android:textColor="#F2F6F4"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/overlay_destination_subtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:gravity="center"
+                android:maxLines="1"
+                android:textColor="#B0BCB7"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/overlay_next_button"
+            android:layout_width="50dp"
+            android:layout_height="50dp"
+            android:background="@drawable/bg_overlay_arrow_dark"
+            android:contentDescription="@string/overlay_next_cd"
+            android:padding="12dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_ws_arrow_next" />
+    </LinearLayout>
+</LinearLayout>

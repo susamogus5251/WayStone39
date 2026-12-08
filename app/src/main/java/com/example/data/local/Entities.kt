@@ -124,3 +124,23 @@ data class DeliveryHistoryEntity(
     val completedAt: Long = System.currentTimeMillis(),
     val dayKey: String
 )
+
+@Entity(
+    tableName = "learned_addresses",
+    indices = [
+        Index(value = ["updatedAt"], name = "idx_learned_addresses_updated")
+    ]
+)
+data class LearnedAddressEntity(
+    @PrimaryKey val normalizedKey: String,
+    val displayAddress: String,
+    val latitude: Double,
+    val longitude: Double,
+    val recipientHint: String = "",
+    val source: String = "MANUAL", // "MANUAL" or "IMPORTED"
+    val correctionCount: Int = 1,
+    val usageCount: Int = 0,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+

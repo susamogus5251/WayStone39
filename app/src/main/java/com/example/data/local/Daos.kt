@@ -154,3 +154,31 @@ interface DeliveryHistoryDao {
     @Delete
     suspend fun deleteHistoryEntry(entry: DeliveryHistoryEntity)
 }
+
+@Dao
+interface LearnedAddressDao {
+    @Query("SELECT * FROM learned_addresses ORDER BY updatedAt DESC")
+    fun observeAllLearned(): Flow<List<LearnedAddressEntity>>
+
+    @Query("SELECT * FROM learned_addresses ORDER BY updatedAt DESC")
+    suspend fun getAllLearnedOnce(): List<LearnedAddressEntity>
+
+    @Query("SELECT * FROM learned_addresses WHERE normalizedKey = :key LIMIT 1")
+    suspend fun getByKey(key: String): LearnedAddressEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entries: List<LearnedAddressEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: LearnedAddressEntity)
+
+    @Query("UPDATE learned_addresses SET usageCount = usageCount + 1 WHERE normalizedKey = :key")
+    suspend fun incrementUsage(key: String)
+
+    @Query("DELETE FROM learned_addresses WHERE normalizedKey = :key")
+    suspend fun deleteByKey(key: String)
+
+    @Query("DELETE FROM learned_addresses")
+    suspend fun clearAll()
+}
+

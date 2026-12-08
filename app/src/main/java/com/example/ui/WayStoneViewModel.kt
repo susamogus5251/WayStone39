@@ -11,26 +11,35 @@ import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.ai.AmbiguousChar
 import com.example.ai.LabelScanResult
 import com.example.ai.MapsSourceLink
 import com.example.ai.MissingPersonalAiKeyException
 import com.example.ai.RoadRoutingEngine
 import com.example.ai.WayStoneAiService
+import com.example.data.local.AddressNormalizer
+import com.example.data.local.ArchiveMergeResult
+import com.example.data.local.ArchiveMergeStrategy
 import com.example.data.local.CourierRouteEntity
 import com.example.data.local.DeliveryHistoryEntity
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.DuplicateContactPair
 import com.example.data.local.IcyRoadEntity
+import com.example.data.local.LearnedAddressArchiveCodec
+import com.example.data.local.LearnedAddressEntity
 import com.example.data.local.PhoneContactEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.ScannedParcelEntity
 import com.example.data.local.UserPreferences
 import com.example.data.local.WayStoneDatabase
 import com.example.data.local.WayStoneRepository
+import com.example.navigation.WayStoneOverlayCoordinator
 import com.example.notifications.WayStoneNotificationHelper
+import com.example.overlay.FloatingNavOverlayService
 import com.example.update.GitHubUpdateManager
 import com.example.update.UpdateCheckState
 import com.example.update.UpdateSchedulerHelper
@@ -70,6 +79,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import java.io.File
 import java.util.Calendar
 import java.util.Locale
 
@@ -249,6 +259,15 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     val allHistory: StateFlow<List<DeliveryHistoryEntity>> = repository.allHistory
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val learnedAddresses: StateFlow<List<LearnedAddressEntity>> = repository.allLearnedAddresses
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _showLearnedArchiveDialog = MutableStateFlow(false)
+    val showLearnedArchiveDialog: StateFlow<Boolean> = _showLearnedArchiveDialog.asStateFlow()
+
+    private val _lastArchiveMergeResult = MutableStateFlow<ArchiveMergeResult?>(null)
+    val lastArchiveMergeResult: StateFlow<ArchiveMergeResult?> = _lastArchiveMergeResult.asStateFlow()
+
     private val _selectedSection = MutableStateFlow(NavSection.ROUTE)
     val selectedSection: StateFlow<NavSection> = _selectedSection.asStateFlow()
 
@@ -330,6 +349,41 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
         observePersistentNotificationState()
         observeArrivalProximity()
+        observeOverlayCoordinator()
+    }
+
+    private fun observeOverlayCoordinator() {
+        viewModelScope.launch {
+            combine(
+                WayStoneOverlayCoordinator.activeStopId,
+                stopsWithParcels,
+                isNavigatingRoute
+            ) { overlayStopId, stops, navigating ->
+                if (navigating && overlayStopId != null) {
+                    stops.firstOrNull { it.stop.id == overlayStopId && !it.stop.isDelivered }
+                } else null
+            }.collectLatest { matched ->
+                if (matched != null && _showDeliveryPopupForStop.value?.stop?.id != matched.stop.id) {
+                    _showDeliveryPopupForStop.value = matched
+                }
+            }
+        }
+        viewModelScope.launch {
+            var wasTandemActive = WayStoneOverlayCoordinator.isTandemNavActive.value
+            WayStoneOverlayCoordinator.isTandemNavActive.collect { isActive ->
+                if (wasTandemActive && !isActive &&
+                    _isNavigatingRoute.value &&
+                    preferences.value.preferredNavEngine == "GOOGLE_MAPS"
+                ) {
+                    _isNavigatingRoute.value = false
+                    _showDeliveryPopupForStop.value = null
+                    _arrivedAtStopId.value = null
+                    arrivedChimeStopIds.clear()
+                    voiceHelper.stopListening()
+                }
+                wasTandemActive = isActive
+            }
+        }
     }
 
     private data class NotificationSyncSnapshot(
@@ -521,6 +575,45 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     fun setPreferredNavEngine(engine: String) {
         viewModelScope.launch {
             prefsRepo.setPreferredNavEngine(engine)
+            if (engine != "GOOGLE_MAPS") {
+                WayStoneOverlayCoordinator.stopTandemNav()
+                FloatingNavOverlayService.stop(getApplication())
+            } else if (_isNavigatingRoute.value && preferences.value.floatingOverlayEnabled) {
+                ensureOverlayRunningIfEligible()
+            }
+        }
+    }
+
+    fun setFloatingOverlayEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setFloatingOverlayEnabled(enabled)
+            if (!enabled) {
+                WayStoneOverlayCoordinator.stopTandemNav()
+                FloatingNavOverlayService.stop(getApplication())
+            } else if (_isNavigatingRoute.value && preferences.value.preferredNavEngine == "GOOGLE_MAPS") {
+                ensureOverlayRunningIfEligible()
+            }
+        }
+    }
+
+    fun ensureOverlayRunningIfEligible() {
+        val prefs = preferences.value
+        val app = getApplication<Application>()
+        if (prefs.preferredNavEngine == "GOOGLE_MAPS" &&
+            prefs.floatingOverlayEnabled &&
+            _isNavigatingRoute.value &&
+            DeviceHelpers.hasOverlayPermission(app)
+        ) {
+            val activeId = _showDeliveryPopupForStop.value?.stop?.id
+                ?: stopsWithParcels.value.firstOrNull { !it.stop.isDelivered }?.stop?.id
+            WayStoneOverlayCoordinator.startTandemNav(activeId)
+            FloatingNavOverlayService.start(app)
+        }
+    }
+
+    fun setUseAiScan(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setUseAiScan(enabled)
         }
     }
 
@@ -746,7 +839,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     fun switchRoute(routeId: Long) {
         viewModelScope.launch {
             repository.switchActiveRoute(routeId)
-            _isNavigatingRoute.value = false
+            stopInAppNavigation()
             _mapsSources.value = emptyList()
         }
     }
@@ -782,12 +875,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             val isDeletingActive = currentRoute.value?.id == route.id
             repository.deleteRoute(route)
             if (isDeletingActive) {
-                _isNavigatingRoute.value = false
-                _showDeliveryPopupForStop.value = null
-                _arrivedAtStopId.value = null
-                arrivedChimeStopIds.clear()
+                stopInAppNavigation()
                 _mapsSources.value = emptyList()
-                voiceHelper.stopListening()
             }
             _actionState.value = AsyncActionState.Success("Giro '${route.name}' eliminato.")
         }
@@ -797,8 +886,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val route = currentRoute.value ?: return@launch
             repository.archiveRouteToHistory(route)
-            _isNavigatingRoute.value = false
-            voiceHelper.stopListening()
+            stopInAppNavigation()
             _actionState.value = AsyncActionState.Success("Giro '${route.name}' salvato nello storico.")
         }
     }
@@ -819,25 +907,34 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             val isOnline = preferences.value.isOnlineMode
             var lat: Double? = null
             var lng: Double? = null
-            if (isOnline && address.isNotBlank()) {
-                try {
-                    _actionState.value = AsyncActionState.Loading("Verifica posizione indirizzo...")
-                    val loc = aiService.geocodeRoughCoordinates(
-                        context = getApplication(),
-                        address = address,
-                        isOnline = true,
-                        nearLat = _userLocation.value?.latitude,
-                        nearLng = _userLocation.value?.longitude,
-                        personalApiKey = effectivePersonalApiKey()
-                    )
-                    if (loc != null) {
-                        lat = loc.first
-                        lng = loc.second
+            var sourceTitle = ""
+
+            if (address.isNotBlank()) {
+                val learned = repository.findLearnedCoordinate(address)
+                if (learned != null) {
+                    lat = learned.latitude
+                    lng = learned.longitude
+                    sourceTitle = "LEARNED"
+                } else if (isOnline) {
+                    try {
+                        _actionState.value = AsyncActionState.Loading("Verifica posizione indirizzo...")
+                        val loc = aiService.geocodeRoughCoordinates(
+                            context = getApplication(),
+                            address = address,
+                            isOnline = true,
+                            nearLat = _userLocation.value?.latitude,
+                            nearLng = _userLocation.value?.longitude,
+                            personalApiKey = effectivePersonalApiKey()
+                        )
+                        if (loc != null) {
+                            lat = loc.first
+                            lng = loc.second
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Geocode fallback to unfound for manual pin", e)
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(TAG, "Geocode fallback to unfound for manual pin", e)
                 }
             }
             repository.addOrMergeStopWithParcel(
@@ -851,28 +948,55 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 details = details,
                 ambiguousPositions = "",
                 latitude = lat,
-                longitude = lng
+                longitude = lng,
+                mapsSourceTitle = sourceTitle
             )
-            _actionState.value = if (lat == null) {
-                AsyncActionState.Success("Fermata aggiunta in cima per posizionamento manuale su mappa.")
-            } else {
-                AsyncActionState.Success("Fermata aggiunta e localizzata.")
+            _actionState.value = when {
+                lat == null -> AsyncActionState.Success("Fermata aggiunta in cima per posizionamento manuale su mappa.")
+                sourceTitle == "LEARNED" -> AsyncActionState.Success("Fermata aggiunta usando le coordinate salvate in archivio.")
+                else -> AsyncActionState.Success("Fermata aggiunta e localizzata.")
             }
         }
     }
 
-    fun fixStopCoordinatesOnMap(stop: DeliveryStopEntity, lat: Double, lng: Double) {
+    fun fixStopCoordinatesOnMap(
+        stop: DeliveryStopEntity,
+        lat: Double,
+        lng: Double,
+        editedAddress: String? = null
+    ) {
         viewModelScope.launch {
-            repository.updateStop(
-                stop.copy(
+            val finalAddress = editedAddress?.trim()?.takeIf { it.isNotBlank() } ?: stop.address.trim()
+            val savedEntry = if (!AddressNormalizer.isPlaceholderAddress(finalAddress)) {
+                repository.saveLearnedCoordinate(
+                    address = finalAddress,
                     latitude = lat,
                     longitude = lng,
-                    isAddressFound = true
+                    recipientHint = stop.recipientName,
+                    source = "MANUAL"
+                )
+            } else null
+
+            if (savedEntry != null) {
+                aiService.rememberManualCoordinates(getApplication(), finalAddress, lat, lng)
+            }
+
+            repository.updateStop(
+                stop.copy(
+                    address = finalAddress,
+                    latitude = lat,
+                    longitude = lng,
+                    isAddressFound = true,
+                    mapsSourceTitle = "MANUAL_PIN"
                 )
             )
             _needsReoptimizeAfterFix.value = true
             _actionState.value = AsyncActionState.Success(
-                "Posizione confermata per '${stop.address}'. Premi 'Ottimizza Giro' per integrarla."
+                if (savedEntry != null) {
+                    "Coordinate salvate per '$finalAddress' e memorizzate per i prossimi giri."
+                } else {
+                    "Posizione confermata per '$finalAddress'. Premi 'Ottimizza Giro' per integrarla."
+                }
             )
         }
     }
@@ -880,8 +1004,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     fun optimizeCurrentRoute() {
         viewModelScope.launch {
             val route = currentRoute.value ?: return@launch
-            val stops = repository.getStopsForRouteOnce(route.id)
-            if (stops.isEmpty()) {
+            val rawStops = repository.getStopsForRouteOnce(route.id)
+            if (rawStops.isEmpty()) {
                 _actionState.value = AsyncActionState.Error("Aggiungi almeno una fermata prima di ottimizzare.")
                 return@launch
             }
@@ -892,6 +1016,32 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 else "Ottimizzazione percorso stradale offline..."
             )
             try {
+                // Prioritize learned/imported local coordinates before invoking geocoder/routing
+                val enrichedStops = rawStops.map { s ->
+                    if (s.mapsSourceTitle == "MANUAL_PIN" || AddressNormalizer.isPlaceholderAddress(s.address)) {
+                        s
+                    } else {
+                        val learned = repository.findLearnedCoordinate(s.address, incrementUsage = false)
+                        if (learned != null) {
+                            val needsApply = !s.isAddressFound ||
+                                s.latitude == null ||
+                                s.longitude == null ||
+                                kotlin.math.abs(s.latitude - learned.latitude) > 1e-5 ||
+                                kotlin.math.abs(s.longitude - learned.longitude) > 1e-5
+                            if (needsApply) {
+                                repository.findLearnedCoordinate(s.address, incrementUsage = true)
+                                s.copy(
+                                    latitude = learned.latitude,
+                                    longitude = learned.longitude,
+                                    isAddressFound = true,
+                                    mapsSourceTitle = "LEARNED"
+                                )
+                            } else s
+                        } else s
+                    }
+                }
+                val enrichedById = enrichedStops.associateBy { it.id }
+
                 val result = aiService.optimizeRoute(
                     context = getApplication(),
                     startAddress = route.startAddress,
@@ -900,7 +1050,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     endAddress = route.endAddress,
                     endLat = route.endLat,
                     endLng = route.endLng,
-                    stops = stops,
+                    stops = enrichedStops,
                     icyRoads = icyRoads,
                     isOnline = isOnline,
                     userLat = _userLocation.value?.latitude,
@@ -909,18 +1059,19 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 )
 
                 val byId = result.orderedStops.associateBy { it.stopId }
-                val updatedStops = stops.map { s ->
-                    val out = byId[s.id]
+                val updatedStops = rawStops.map { orig ->
+                    val base = enrichedById[orig.id] ?: orig
+                    val out = byId[orig.id]
                     if (out != null) {
-                        s.copy(
+                        base.copy(
                             orderIndex = out.orderIndex,
                             latitude = out.latitude,
                             longitude = out.longitude,
                             isAddressFound = out.isAddressFound,
                             iceWarning = out.iceWarning,
-                            address = out.normalizedAddress ?: s.address
+                            address = out.normalizedAddress ?: base.address
                         )
-                    } else s
+                    } else base
                 }
                 repository.updateStops(updatedStops)
 
@@ -987,8 +1138,17 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             if (nowDelivered && _isNavigatingRoute.value) {
                 val nextPending = stopsWithParcels.value.firstOrNull {
                     it.stop.id != stop.id && !it.stop.isDelivered && it.stop.isAddressFound
+                } ?: stopsWithParcels.value.firstOrNull {
+                    it.stop.id != stop.id && !it.stop.isDelivered
                 }
                 _showDeliveryPopupForStop.value = nextPending
+                if (nextPending != null) {
+                    if (preferences.value.preferredNavEngine == "GOOGLE_MAPS") {
+                        WayStoneOverlayCoordinator.startTandemNav(nextPending.stop.id)
+                    }
+                } else {
+                    stopInAppNavigation()
+                }
             }
         }
     }
@@ -1010,15 +1170,18 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 val nextPending = stopsWithParcels.value
                     .firstOrNull { it.stop.id != stop.id && !it.stop.isDelivered }
                 _showDeliveryPopupForStop.value = nextPending
-                if (nextPending == null) {
-                    _isNavigatingRoute.value = false
-                    voiceHelper.stopListening()
+                if (nextPending != null) {
+                    if (preferences.value.preferredNavEngine == "GOOGLE_MAPS") {
+                        WayStoneOverlayCoordinator.startTandemNav(nextPending.stop.id)
+                    }
+                } else {
+                    stopInAppNavigation()
                 }
             }
         }
     }
 
-    // --- Active Navigation & Voice Helper ---
+    // --- Active Navigation & Tandem Google Maps Widget ---
 
     fun startInAppNavigation(announce: Boolean = true) {
         val stops = stopsWithParcels.value
@@ -1029,9 +1192,10 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
         _isNavigatingRoute.value = true
         _showDeliveryPopupForStop.value = firstPending
-        if (announce) {
-            announceStop(firstPending)
-        }
+        launchStopTarget(
+            target = firstPending,
+            announceInApp = announce && preferences.value.preferredNavEngine != "GOOGLE_MAPS"
+        )
     }
 
     fun stopInAppNavigation() {
@@ -1040,12 +1204,15 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         _arrivedAtStopId.value = null
         arrivedChimeStopIds.clear()
         voiceHelper.stopListening()
+        WayStoneOverlayCoordinator.stopTandemNav()
+        FloatingNavOverlayService.stop(getApplication())
     }
 
     fun selectActiveStop(item: StopWithParcels) {
         if (item.stop.isDelivered) return
         _isNavigatingRoute.value = true
         _showDeliveryPopupForStop.value = item
+        launchStopTarget(target = item, announceInApp = false)
     }
 
     fun confirmActiveStopDelivery() {
@@ -1064,16 +1231,17 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             val next = remaining.firstOrNull()
             _showDeliveryPopupForStop.value = next
             if (next != null) {
-                voiceHelper.speak(
-                    "Consegna effettuata. Prossima fermata: ${next.stop.address}. " +
-                        "${next.pacchiCount} pacchi, ${next.raccomandateCount} raccomandate."
-                )
+                launchStopTarget(target = next, announceInApp = false)
+                if (preferences.value.preferredNavEngine != "GOOGLE_MAPS" || voiceHelper.isListening.value) {
+                    voiceHelper.speak(
+                        "Consegna effettuata. Prossima fermata: ${next.stop.address}. " +
+                            "${next.pacchiCount} pacchi, ${next.raccomandateCount} raccomandate."
+                    )
+                }
             } else {
                 _destinationReachedEvent.tryEmit(active)
                 voiceHelper.speak("Ultima consegna completata! Giro terminato.")
-                _isNavigatingRoute.value = false
-                arrivedChimeStopIds.clear()
-                voiceHelper.stopListening()
+                stopInAppNavigation()
             }
         }
     }
@@ -1087,8 +1255,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
         val currentIdx = pending.indexOfFirst { it.stop.id == current?.stop?.id }
         val next = pending[(currentIdx + 1) % pending.size]
+        _isNavigatingRoute.value = true
         _showDeliveryPopupForStop.value = next
-        announceStop(next)
+        launchStopTarget(
+            target = next,
+            announceInApp = preferences.value.preferredNavEngine != "GOOGLE_MAPS" || voiceHelper.isListening.value
+        )
     }
 
     fun goToPreviousStop() {
@@ -1102,8 +1274,33 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             if (it < 0) 0 else it
         }
         val prev = pending[(currentIdx - 1 + pending.size) % pending.size]
+        _isNavigatingRoute.value = true
         _showDeliveryPopupForStop.value = prev
-        announceStop(prev)
+        launchStopTarget(
+            target = prev,
+            announceInApp = preferences.value.preferredNavEngine != "GOOGLE_MAPS" || voiceHelper.isListening.value
+        )
+    }
+
+    private fun launchStopTarget(target: StopWithParcels, announceInApp: Boolean) {
+        val prefs = preferences.value
+        val app = getApplication<Application>()
+        if (prefs.preferredNavEngine == "GOOGLE_MAPS") {
+            WayStoneOverlayCoordinator.startTandemNav(target.stop.id)
+            if (prefs.floatingOverlayEnabled && DeviceHelpers.hasOverlayPermission(app)) {
+                FloatingNavOverlayService.start(app)
+            }
+            DeviceHelpers.openInGoogleMaps(
+                context = app,
+                latitude = target.stop.latitude,
+                longitude = target.stop.longitude,
+                address = target.stop.address,
+                navigationMode = true
+            )
+        }
+        if (announceInApp) {
+            announceStop(target)
+        }
     }
 
     private fun announceStop(item: StopWithParcels) {
@@ -1135,13 +1332,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             VoiceCommand.OpenMaps -> {
                 val active = _showDeliveryPopupForStop.value ?: stopsWithParcels.value.firstOrNull { !it.stop.isDelivered }
                 if (active != null) {
-                    DeviceHelpers.openInGoogleMaps(
-                        getApplication(),
-                        active.stop.latitude,
-                        active.stop.longitude,
-                        active.stop.address,
-                        navigationMode = true
-                    )
+                    selectActiveStop(active)
                 }
             }
             VoiceCommand.PauseVoice -> {
@@ -1179,20 +1370,41 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun geocodeAndPinStopInBackground(stopId: Long, address: String) {
-        if (address.isBlank() || !preferences.value.isOnlineMode) return
+        if (AddressNormalizer.isPlaceholderAddress(address)) return
         viewModelScope.launch {
             backgroundGeocodeSemaphore.withPermit {
                 try {
+                    val learned = repository.findLearnedCoordinate(address)
+                    if (learned != null) {
+                        val currentStop = repository.getStopById(stopId) ?: return@withPermit
+                        if (currentStop.mapsSourceTitle != "MANUAL_PIN" &&
+                            (currentStop.address.equals(address.trim(), ignoreCase = true) || currentStop.latitude == null)
+                        ) {
+                            repository.updateStop(
+                                currentStop.copy(
+                                    latitude = learned.latitude,
+                                    longitude = learned.longitude,
+                                    isAddressFound = true,
+                                    mapsSourceTitle = "LEARNED"
+                                )
+                            )
+                        }
+                        return@withPermit
+                    }
+
+                    if (!preferences.value.isOnlineMode) return@withPermit
                     val loc = aiService.geocodeRoughCoordinates(
                         context = getApplication(),
                         address = address,
-                        isOnline = preferences.value.isOnlineMode,
+                        isOnline = true,
                         nearLat = _userLocation.value?.latitude,
                         nearLng = _userLocation.value?.longitude,
                         personalApiKey = effectivePersonalApiKey()
                     ) ?: return@withPermit
                     val currentStop = repository.getStopById(stopId) ?: return@withPermit
-                    if (currentStop.address.equals(address.trim(), ignoreCase = true) || currentStop.latitude == null) {
+                    if (currentStop.mapsSourceTitle != "MANUAL_PIN" &&
+                        (currentStop.address.equals(address.trim(), ignoreCase = true) || currentStop.latitude == null)
+                    ) {
                         repository.updateStop(
                             currentStop.copy(
                                 latitude = loc.first,
@@ -1278,22 +1490,37 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun analyzeSingleCroppedBitmap(bitmap: Bitmap) {
+    fun analyzeSingleCroppedBitmap(bitmap: Bitmap, forceCloudAi: Boolean? = null) {
         viewModelScope.launch {
-            val isOnline = preferences.value.isOnlineMode
-            if (isOnline && !isUserSignedIn.value) {
+            val prefs = preferences.value
+            val useCloudAi = forceCloudAi ?: (isUserSignedIn.value && prefs.isOnlineMode && prefs.useAiScan)
+            if (useCloudAi && !isUserSignedIn.value) {
                 _showLoginRequiredDialog.value = true
                 _actionState.value = AsyncActionState.Error(
-                    "Il login è richiesto per utilizzare le funzioni AI ma puoi comunque tastare l'app senza effettuare alcun login"
+                    getApplication<Application>().getString(R.string.google_sign_in_message)
+                )
+                return@launch
+            }
+            if (useCloudAi && !prefs.isOnlineMode) {
+                _actionState.value = AsyncActionState.Error(
+                    "Attiva la modalità Online nel menu per l'AI Gemini, oppure scegli OCR Locale."
+                )
+                return@launch
+            }
+            val apiKey = if (useCloudAi) effectivePersonalApiKey() else ""
+            if (useCloudAi && apiKey.isBlank()) {
+                _showPersonalKeyDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    "Configura la tua chiave Google AI Studio nel menu (o seleziona OCR Locale)."
                 )
                 return@launch
             }
             _actionState.value = AsyncActionState.Loading(
-                if (isOnline) "Analisi AI etichetta e ricostruzione CODE39..."
-                else "Lettura OCR offline in corso..."
+                if (useCloudAi) "Analisi AI Gemini etichetta e ricostruzione CODE39..."
+                else "Lettura OCR locale in corso..."
             )
             try {
-                val result = aiService.analyzeLabelImage(bitmap, isOnline, effectivePersonalApiKey())
+                val result = aiService.analyzeLabelImage(bitmap, useCloudAi, apiKey)
                 val cleanCode = result.code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
                 val cleanAddress = result.address.trim()
                 val addressOrName = cleanAddress.ifBlank { result.recipientName.trim() }
@@ -1394,29 +1621,39 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     fun processBatchUris(
         uris: List<Uri>,
         cropSpecs: Map<Int, BatchCropSpec>,
-        addDirectlyToRoute: Boolean
+        addDirectlyToRoute: Boolean,
+        forceCloudAi: Boolean? = null
     ) {
         val boundedUris = uris.take(200)
         if (boundedUris.isEmpty()) return
         batchScanJob?.cancel()
         batchScanJob = viewModelScope.launch {
-            val isOnline = preferences.value.isOnlineMode
-            if (isOnline && !isUserSignedIn.value) {
+            val prefs = preferences.value
+            val useCloudAi = forceCloudAi ?: (isUserSignedIn.value && prefs.isOnlineMode && prefs.useAiScan)
+            if (useCloudAi && !isUserSignedIn.value) {
                 _batchQueueCount.value = 0
                 _batchProgress.value = null
                 _showLoginRequiredDialog.value = true
                 _actionState.value = AsyncActionState.Error(
-                    "Il login è richiesto per utilizzare le funzioni AI ma puoi comunque tastare l'app senza effettuare alcun login"
+                    getApplication<Application>().getString(R.string.google_sign_in_message)
                 )
                 return@launch
             }
-            val apiKey = effectivePersonalApiKey()
-            if (isOnline && apiKey.isBlank()) {
+            if (useCloudAi && !prefs.isOnlineMode) {
+                _batchQueueCount.value = 0
+                _batchProgress.value = null
+                _actionState.value = AsyncActionState.Error(
+                    "Attiva la modalità Online nel menu per l'AI Gemini, oppure scegli OCR Locale."
+                )
+                return@launch
+            }
+            val apiKey = if (useCloudAi) effectivePersonalApiKey() else ""
+            if (useCloudAi && apiKey.isBlank()) {
                 _batchQueueCount.value = 0
                 _batchProgress.value = null
                 _showPersonalKeyDialog.value = true
                 _actionState.value = AsyncActionState.Error(
-                    "Configura la tua chiave Google AI Studio nel menu (o usa Offline)."
+                    "Configura la tua chiave Google AI Studio nel menu (o seleziona OCR Locale)."
                 )
                 return@launch
             }
@@ -1445,7 +1682,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         if (bmp == null) {
                             failed++
                         } else {
-                            val res = aiService.analyzeLabelImage(bmp, isOnline, apiKey)
+                            val res = aiService.analyzeLabelImage(bmp, useCloudAi, apiKey)
                             lastResult = res
                             val addressName = res.address.ifBlank { res.recipientName.ifBlank { "Senza indirizzo" } }
                             val cleanCode = res.code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
@@ -1630,27 +1867,40 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         return cropped
     }
 
-    fun processBatchCaptures(bitmaps: List<Bitmap>, addDirectlyToRoute: Boolean) {
+    fun processBatchCaptures(
+        bitmaps: List<Bitmap>,
+        addDirectlyToRoute: Boolean,
+        forceCloudAi: Boolean? = null
+    ) {
         if (bitmaps.isEmpty()) return
         batchScanJob?.cancel()
         batchScanJob = viewModelScope.launch {
-            val isOnline = preferences.value.isOnlineMode
-            if (isOnline && !isUserSignedIn.value) {
+            val prefs = preferences.value
+            val useCloudAi = forceCloudAi ?: (isUserSignedIn.value && prefs.isOnlineMode && prefs.useAiScan)
+            if (useCloudAi && !isUserSignedIn.value) {
                 _batchQueueCount.value = 0
                 _batchProgress.value = null
                 _showLoginRequiredDialog.value = true
                 _actionState.value = AsyncActionState.Error(
-                    "Il login è richiesto per utilizzare le funzioni AI ma puoi comunque tastare l'app senza effettuare alcun login"
+                    getApplication<Application>().getString(R.string.google_sign_in_message)
                 )
                 return@launch
             }
-            val apiKey = effectivePersonalApiKey()
-            if (isOnline && apiKey.isBlank()) {
+            if (useCloudAi && !prefs.isOnlineMode) {
+                _batchQueueCount.value = 0
+                _batchProgress.value = null
+                _actionState.value = AsyncActionState.Error(
+                    "Attiva la modalità Online nel menu per l'AI Gemini, oppure scegli OCR Locale."
+                )
+                return@launch
+            }
+            val apiKey = if (useCloudAi) effectivePersonalApiKey() else ""
+            if (useCloudAi && apiKey.isBlank()) {
                 _batchQueueCount.value = 0
                 _batchProgress.value = null
                 _showPersonalKeyDialog.value = true
                 _actionState.value = AsyncActionState.Error(
-                    "Configura la tua chiave Google AI Studio nel menu (o usa Offline)."
+                    "Configura la tua chiave Google AI Studio nel menu (o seleziona OCR Locale)."
                 )
                 return@launch
             }
@@ -1670,7 +1920,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 for ((index, bmp) in bitmaps.withIndex()) {
                     if (!isActive) break
                     try {
-                        val res = aiService.analyzeLabelImage(bmp, isOnline, apiKey)
+                        val res = aiService.analyzeLabelImage(bmp, useCloudAi, apiKey)
                         lastResult = res
                         val addressName = res.address.ifBlank { res.recipientName.ifBlank { "Senza indirizzo" } }
                         val cleanCode = res.code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
@@ -1872,7 +2122,13 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     val route = currentRoute.value ?: repository.ensureInitialRoute()
                     var lat: Double? = null
                     var lng: Double? = null
-                    if (preferences.value.isOnlineMode) {
+                    var sourceTitle = ""
+                    val learned = repository.findLearnedCoordinate(cleanAddress)
+                    if (learned != null) {
+                        lat = learned.latitude
+                        lng = learned.longitude
+                        sourceTitle = "LEARNED"
+                    } else if (preferences.value.isOnlineMode) {
                         try {
                             val loc = aiService.geocodeRoughCoordinates(
                                 getApplication(),
@@ -1900,7 +2156,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         details = details,
                         ambiguousPositions = ambiguousPositions,
                         latitude = lat,
-                        longitude = lng
+                        longitude = lng,
+                        mapsSourceTitle = sourceTitle
                     )
                     targetRouteId = route.id
                 }
@@ -1923,7 +2180,13 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 val route = currentRoute.value ?: repository.ensureInitialRoute()
                 var lat: Double? = null
                 var lng: Double? = null
-                if (preferences.value.isOnlineMode) {
+                var sourceTitle = ""
+                val learned = repository.findLearnedCoordinate(cleanAddress)
+                if (learned != null) {
+                    lat = learned.latitude
+                    lng = learned.longitude
+                    sourceTitle = "LEARNED"
+                } else if (preferences.value.isOnlineMode) {
                     try {
                         val loc = aiService.geocodeRoughCoordinates(
                             getApplication(),
@@ -1951,7 +2214,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     details = details,
                     ambiguousPositions = ambiguousPositions,
                     latitude = lat,
-                    longitude = lng
+                    longitude = lng,
+                    mapsSourceTitle = sourceTitle
                 )
             } else {
                 repository.insertStandaloneParcel(
@@ -1999,7 +2263,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     fun addSelectedParcelsToActiveRoute(parcels: List<ScannedParcelEntity>) {
         viewModelScope.launch {
             val route = currentRoute.value ?: repository.ensureInitialRoute()
-            val isOnline = preferences.value.isOnlineMode
             parcels.forEach { p ->
                 repository.addOrMergeStopWithParcel(
                     routeId = route.id,
@@ -2013,7 +2276,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     ambiguousPositions = p.ambiguousPositions
                 ).also { stopId ->
                     repository.updateParcel(p.copy(routeId = route.id, stopId = stopId))
-                    if (isOnline && p.parcelName.isNotBlank()) {
+                    if (p.parcelName.isNotBlank()) {
                         geocodeAndPinStopInBackground(stopId, p.parcelName)
                     }
                 }
@@ -2132,6 +2395,180 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.clearHistory()
             _actionState.value = AsyncActionState.Success("Storico consegne ripulito.")
+        }
+    }
+
+    // --- Learned Coordinates Archive (Export / Import / Merge) ---
+
+    fun openLearnedArchiveDialog() {
+        _lastArchiveMergeResult.value = null
+        _showLearnedArchiveDialog.value = true
+    }
+
+    fun dismissLearnedArchiveDialog() {
+        _showLearnedArchiveDialog.value = false
+    }
+
+    fun clearLastArchiveMergeResult() {
+        _lastArchiveMergeResult.value = null
+    }
+
+    fun exportLearnedArchiveToUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val entries = repository.getAllLearnedAddressesOnce()
+                if (entries.isEmpty()) {
+                    _actionState.value = AsyncActionState.Error("L'archivio coordinate è vuoto: correggi almeno una fermata sulla mappa.")
+                    return@launch
+                }
+                val jsonPayload = LearnedAddressArchiveCodec.exportToJson(entries)
+                withContext(Dispatchers.IO) {
+                    val out = getApplication<Application>().contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Impossibile aprire il file di destinazione.")
+                    out.use { stream ->
+                        stream.write(jsonPayload.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    }
+                }
+                _actionState.value = AsyncActionState.Success(
+                    "Archivio esportato (${entries.size} fermate salvate)."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Archive export failed", e)
+                _actionState.value = AsyncActionState.Error(
+                    e.localizedMessage ?: "Errore durante l'esportazione dell'archivio."
+                )
+            }
+        }
+    }
+
+    fun shareLearnedArchiveFile(onReadyUri: (Uri) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val entries = repository.getAllLearnedAddressesOnce()
+                if (entries.isEmpty()) {
+                    _actionState.value = AsyncActionState.Error("L'archivio coordinate è vuoto: correggi almeno una fermata sulla mappa.")
+                    return@launch
+                }
+                val app = getApplication<Application>()
+                val jsonPayload = LearnedAddressArchiveCodec.exportToJson(entries)
+                val shareUri = withContext(Dispatchers.IO) {
+                    val dir = File(app.cacheDir, "archives").apply { mkdirs() }
+                    val file = File(dir, "waystone39_coordinate_${WayStoneRepository.todayKey()}.json")
+                    file.writeText(jsonPayload, Charsets.UTF_8)
+                    FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
+                }
+                onReadyUri(shareUri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Archive share failed", e)
+                _actionState.value = AsyncActionState.Error(
+                    e.localizedMessage ?: "Errore nella condivisione dell'archivio."
+                )
+            }
+        }
+    }
+
+    fun importAndIntegrateArchiveUris(
+        uris: List<Uri>,
+        strategy: ArchiveMergeStrategy
+    ) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _actionState.value = AsyncActionState.Loading("Lettura e integrazione archivio coordinate...")
+            try {
+                val app = getApplication<Application>()
+                val accumulatedEntries = mutableListOf<LearnedAddressEntity>()
+                var skippedTotal = 0
+                var filesParsed = 0
+
+                withContext(Dispatchers.IO) {
+                    uris.forEach { uri ->
+                        val rawJson = app.contentResolver.openInputStream(uri)?.use { stream ->
+                            stream.bufferedReader(Charsets.UTF_8).readText()
+                        } ?: throw IllegalStateException("Impossibile leggere uno dei file selezionati.")
+                        val parsed = LearnedAddressArchiveCodec.parseFromJson(rawJson)
+                        accumulatedEntries.addAll(parsed.entries)
+                        skippedTotal += parsed.skippedInvalidCount
+                        filesParsed++
+                    }
+                }
+
+                if (accumulatedEntries.isEmpty()) {
+                    _actionState.value = AsyncActionState.Error("Nessuna coordinata valida trovata nei file selezionati.")
+                    return@launch
+                }
+
+                val mergeResult = repository.importAndMergeLearnedAddresses(
+                    incoming = accumulatedEntries,
+                    strategy = strategy,
+                    skippedInvalidCount = skippedTotal
+                )
+                mergeResult.mergedEntries.forEach { entry ->
+                    aiService.rememberManualCoordinates(app, entry.displayAddress, entry.latitude, entry.longitude)
+                }
+                _lastArchiveMergeResult.value = mergeResult
+
+                val activeRoute = currentRoute.value
+                var updatedActiveStops = 0
+                if (activeRoute != null) {
+                    val stops = repository.getStopsForRouteOnce(activeRoute.id)
+                    val updatedList = stops.mapNotNull { stop ->
+                        if (stop.isAddressFound && stop.mapsSourceTitle == "MANUAL_PIN") return@mapNotNull null
+                        val matched = repository.findLearnedCoordinate(stop.address, incrementUsage = false)
+                        if (matched != null &&
+                            (!stop.isAddressFound ||
+                                stop.latitude == null ||
+                                stop.longitude == null ||
+                                kotlin.math.abs(stop.latitude - matched.latitude) > 1e-5 ||
+                                kotlin.math.abs(stop.longitude - matched.longitude) > 1e-5)
+                        ) {
+                            updatedActiveStops++
+                            stop.copy(
+                                latitude = matched.latitude,
+                                longitude = matched.longitude,
+                                isAddressFound = true,
+                                mapsSourceTitle = "LEARNED"
+                            )
+                        } else null
+                    }
+                    if (updatedList.isNotEmpty()) {
+                        repository.updateStops(updatedList)
+                        _needsReoptimizeAfterFix.value = true
+                    }
+                }
+
+                val activeNote = if (updatedActiveStops > 0) {
+                    " ($updatedActiveStops fermate del giro attivo aggiornate)"
+                } else ""
+                _actionState.value = AsyncActionState.Success(
+                    "Integrati $filesParsed archivi: +${mergeResult.addedCount} nuovi, ${mergeResult.updatedCount} aggiornati, ${mergeResult.combinedCount} uniti$activeNote."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Archive import failed", e)
+                _actionState.value = AsyncActionState.Error(
+                    e.localizedMessage ?: "File archivio non valido o danneggiato."
+                )
+            }
+        }
+    }
+
+    fun deleteLearnedAddress(normalizedKey: String) {
+        viewModelScope.launch {
+            repository.deleteLearnedAddress(normalizedKey)
+        }
+    }
+
+    fun clearLearnedAddresses() {
+        viewModelScope.launch {
+            repository.clearLearnedAddresses()
+            _lastArchiveMergeResult.value = null
+            _actionState.value = AsyncActionState.Success("Archivio coordinate locali svuotato.")
         }
     }
 

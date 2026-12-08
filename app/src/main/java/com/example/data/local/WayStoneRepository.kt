@@ -19,6 +19,7 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
     private val contactDao = db.phoneContactDao()
     private val icyRoadDao = db.icyRoadDao()
     private val historyDao = db.deliveryHistoryDao()
+    private val learnedDao = db.learnedAddressDao()
 
     val activeRoutes: Flow<List<CourierRouteEntity>> = routeDao.observeActiveRoutes()
     val currentRoute: Flow<CourierRouteEntity?> = routeDao.observeCurrentRoute()
@@ -26,6 +27,7 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
     val allContacts: Flow<List<PhoneContactEntity>> = contactDao.observeAllContacts()
     val allIcyRoads: Flow<List<IcyRoadEntity>> = icyRoadDao.observeAllIcyRoads()
     val allHistory: Flow<List<DeliveryHistoryEntity>> = historyDao.observeAllHistory()
+    val allLearnedAddresses: Flow<List<LearnedAddressEntity>> = learnedDao.observeAllLearned()
 
     fun observeStopsForRoute(routeId: Long): Flow<List<DeliveryStopEntity>> =
         stopDao.observeStopsForRoute(routeId)
@@ -283,6 +285,102 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
     }
 
     suspend fun clearHistory() = historyDao.clearAllHistory()
+
+    // --- Learned Address Coordinates Archive ---
+
+    suspend fun saveLearnedCoordinate(
+        address: String,
+        latitude: Double,
+        longitude: Double,
+        recipientHint: String = "",
+        source: String = "MANUAL"
+    ): LearnedAddressEntity? {
+        if (!AddressNormalizer.isValidCoordinatePair(latitude, longitude)) return null
+        val key = AddressNormalizer.normalizeKey(address)
+        if (key.isBlank()) return null
+        val now = System.currentTimeMillis()
+        val display = AddressNormalizer.cleanDisplayAddress(address)
+        return db.withTransaction {
+            val existing = learnedDao.getByKey(key)
+            val entry = if (existing != null) {
+                existing.copy(
+                    displayAddress = display.ifBlank { existing.displayAddress },
+                    latitude = latitude,
+                    longitude = longitude,
+                    recipientHint = recipientHint.trim().ifBlank { existing.recipientHint },
+                    source = source,
+                    correctionCount = existing.correctionCount + 1,
+                    updatedAt = now
+                )
+            } else {
+                LearnedAddressEntity(
+                    normalizedKey = key,
+                    displayAddress = display,
+                    latitude = latitude,
+                    longitude = longitude,
+                    recipientHint = recipientHint.trim(),
+                    source = source,
+                    correctionCount = 1,
+                    usageCount = 0,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            }
+            learnedDao.upsert(entry)
+            entry
+        }
+    }
+
+    suspend fun findLearnedCoordinate(
+        address: String,
+        incrementUsage: Boolean = true
+    ): LearnedAddressEntity? {
+        val key = AddressNormalizer.normalizeKey(address)
+        if (key.isBlank()) return null
+
+        val exact = learnedDao.getByKey(key)
+        val matched = exact ?: run {
+            val strippedQuery = AddressNormalizer.stripCapFromKey(key)
+            if (strippedQuery.length < 4) null
+            else {
+                val all = learnedDao.getAllLearnedOnce()
+                val candidates = all.filter { entry ->
+                    AddressNormalizer.stripCapFromKey(entry.normalizedKey) == strippedQuery
+                }
+                if (candidates.size == 1) candidates.first() else null
+            }
+        }
+
+        if (matched != null && incrementUsage) {
+            learnedDao.incrementUsage(matched.normalizedKey)
+        }
+        return matched
+    }
+
+    suspend fun getAllLearnedAddressesOnce(): List<LearnedAddressEntity> =
+        learnedDao.getAllLearnedOnce()
+
+    suspend fun importAndMergeLearnedAddresses(
+        incoming: List<LearnedAddressEntity>,
+        strategy: ArchiveMergeStrategy,
+        skippedInvalidCount: Int = 0
+    ): ArchiveMergeResult = db.withTransaction {
+        val existing = learnedDao.getAllLearnedOnce()
+        val mergeResult = LearnedAddressArchiveCodec.mergeEntries(
+            existing = existing,
+            incoming = incoming,
+            strategy = strategy,
+            skippedInvalidCount = skippedInvalidCount
+        )
+        learnedDao.upsertAll(mergeResult.mergedEntries)
+        mergeResult
+    }
+
+    suspend fun deleteLearnedAddress(normalizedKey: String) =
+        learnedDao.deleteByKey(normalizedKey)
+
+    suspend fun clearLearnedAddresses() =
+        learnedDao.clearAll()
 
     companion object {
         fun todayKey(): String =

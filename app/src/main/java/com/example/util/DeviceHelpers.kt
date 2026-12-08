@@ -91,6 +91,89 @@ object DeviceHelpers {
         }
     }
 
+    fun hasOverlayPermission(context: Context): Boolean {
+        return android.provider.Settings.canDrawOverlays(context)
+    }
+
+    fun buildOverlayPermissionIntent(context: Context): Intent {
+        return Intent(
+            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            "package:${context.packageName}".toUri()
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun openOverlayPermissionSettings(context: Context): Boolean {
+        return try {
+            context.startActivity(buildOverlayPermissionIntent(context))
+            true
+        } catch (_: Exception) {
+            try {
+                context.startActivity(
+                    Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+                true
+            } catch (_: Exception) {
+                Toast.makeText(
+                    context,
+                    "Apri Impostazioni > App > WayStone39 > Mostra sopra altre app.",
+                    Toast.LENGTH_LONG
+                ).show()
+                false
+            }
+        }
+    }
+
+    fun buildGoogleMapsNavigationUri(
+        latitude: Double?,
+        longitude: Double?,
+        address: String,
+        navigationMode: Boolean
+    ): Uri {
+        val cleanAddress = address.trim()
+        return if (latitude != null && longitude != null) {
+            if (navigationMode) {
+                "google.navigation:q=$latitude,$longitude&mode=d".toUri()
+            } else {
+                "geo:$latitude,$longitude?q=$latitude,$longitude(${Uri.encode(cleanAddress)})".toUri()
+            }
+        } else {
+            if (navigationMode) {
+                "google.navigation:q=${Uri.encode(cleanAddress)}&mode=d".toUri()
+            } else {
+                "geo:0,0?q=${Uri.encode(cleanAddress)}".toUri()
+            }
+        }
+    }
+
+    fun buildGoogleMapsIntent(
+        latitude: Double?,
+        longitude: Double?,
+        address: String,
+        navigationMode: Boolean = false
+    ): Intent {
+        val uri = buildGoogleMapsNavigationUri(
+            latitude = latitude,
+            longitude = longitude,
+            address = address,
+            navigationMode = navigationMode
+        )
+        return Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage("com.google.android.apps.maps")
+            val flags = if (navigationMode) {
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            } else {
+                Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            addFlags(flags)
+        }
+    }
+
     fun openInGoogleMaps(
         context: Context,
         latitude: Double?,
@@ -98,31 +181,27 @@ object DeviceHelpers {
         address: String,
         navigationMode: Boolean = false
     ) {
-        val uri = if (latitude != null && longitude != null) {
-            if (navigationMode) {
-                "google.navigation:q=$latitude,$longitude&mode=d".toUri()
-            } else {
-                "geo:$latitude,$longitude?q=$latitude,$longitude(${Uri.encode(address)})".toUri()
-            }
-        } else {
-            if (navigationMode) {
-                "google.navigation:q=${Uri.encode(address)}&mode=d".toUri()
-            } else {
-                "geo:0,0?q=${Uri.encode(address)}".toUri()
-            }
-        }
-
-        val mapsIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-            setPackage("com.google.android.apps.maps")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+        val mapsIntent = buildGoogleMapsIntent(
+            latitude = latitude,
+            longitude = longitude,
+            address = address,
+            navigationMode = navigationMode
+        )
         try {
             context.startActivity(mapsIntent)
         } catch (_: Exception) {
             val webUrl = if (latitude != null && longitude != null) {
-                "https://www.google.com/maps/search/?api=1&query=$latitude,$longitude"
+                if (navigationMode) {
+                    "https://www.google.com/maps/dir/?api=1&destination=$latitude,$longitude&travelmode=driving"
+                } else {
+                    "https://www.google.com/maps/search/?api=1&query=$latitude,$longitude"
+                }
             } else {
-                "https://www.google.com/maps/search/?api=1&query=${Uri.encode(address)}"
+                if (navigationMode) {
+                    "https://www.google.com/maps/dir/?api=1&destination=${Uri.encode(address.trim())}&travelmode=driving"
+                } else {
+                    "https://www.google.com/maps/search/?api=1&query=${Uri.encode(address.trim())}"
+                }
             }
             val fallbackIntent = Intent(Intent.ACTION_VIEW, webUrl.toUri()).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

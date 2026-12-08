@@ -14,9 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ScannedParcelEntity::class,
         PhoneContactEntity::class,
         IcyRoadEntity::class,
-        DeliveryHistoryEntity::class
+        DeliveryHistoryEntity::class,
+        LearnedAddressEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class WayStoneDatabase : RoomDatabase() {
@@ -26,6 +27,7 @@ abstract class WayStoneDatabase : RoomDatabase() {
     abstract fun phoneContactDao(): PhoneContactDao
     abstract fun icyRoadDao(): IcyRoadDao
     abstract fun deliveryHistoryDao(): DeliveryHistoryDao
+    abstract fun learnedAddressDao(): LearnedAddressDao
 
     companion object {
         @Volatile
@@ -51,6 +53,31 @@ abstract class WayStoneDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `learned_addresses` (
+                        `normalizedKey` TEXT NOT NULL,
+                        `displayAddress` TEXT NOT NULL,
+                        `latitude` REAL NOT NULL,
+                        `longitude` REAL NOT NULL,
+                        `recipientHint` TEXT NOT NULL DEFAULT '',
+                        `source` TEXT NOT NULL DEFAULT 'MANUAL',
+                        `correctionCount` INTEGER NOT NULL DEFAULT 1,
+                        `usageCount` INTEGER NOT NULL DEFAULT 0,
+                        `createdAt` INTEGER NOT NULL DEFAULT 0,
+                        `updatedAt` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`normalizedKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `idx_learned_addresses_updated` ON `learned_addresses` (`updatedAt`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): WayStoneDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -59,7 +86,7 @@ abstract class WayStoneDatabase : RoomDatabase() {
                     "waystone39.db"
                 )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }
