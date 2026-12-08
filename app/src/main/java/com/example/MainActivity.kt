@@ -21,9 +21,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
+import com.example.auth.GoogleAuthGateScreen
+import com.example.auth.LoginRequiredForAiDialog
+import com.example.auth.attemptAutoSignIn
+import com.example.auth.signOutGoogleAccount
 import com.example.notifications.WayStoneNotificationHelper
 import com.example.ui.AsyncActionState
 import com.example.ui.NavSection
@@ -31,6 +36,7 @@ import com.example.ui.WayStoneViewModel
 import com.example.ui.components.AppTutorial
 import com.example.ui.components.CreditsDisclaimerDialog
 import com.example.ui.components.FloatingContextualTutorialCard
+import com.example.ui.components.PersonalAiKeyDialog
 import com.example.ui.components.WayStoneDrawerContent
 import com.example.ui.components.WayStoneTopBar
 import com.example.ui.components.shouldShowTutorial
@@ -44,6 +50,9 @@ import com.example.ui.theme.WayStoneTheme
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
 import com.example.util.WayStoneSoundController
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -83,6 +92,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.key
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -100,25 +110,69 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
         setContent {
-            val vm: WayStoneViewModel = viewModel()
-            val prefs by vm.preferences.collectAsStateWithLifecycle()
+            val auth = remember { Firebase.auth }
+            var currentUser by remember { mutableStateOf(auth.currentUser) }
+            val scope = rememberCoroutineScope()
+            val activityContext = this@MainActivity
+            val credentialManager = remember(activityContext) { CredentialManager.create(activityContext) }
 
-            LaunchedEffect(intentDispatchNonce) {
-                val targetSection = latestIntentState?.getStringExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
-                when (targetSection) {
-                    WayStoneNotificationHelper.SECTION_SCANNER -> {
-                        vm.selectSection(NavSection.SCANNER)
-                        latestIntentState?.removeExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
-                    }
-                    WayStoneNotificationHelper.SECTION_ROUTE -> {
-                        vm.selectSection(NavSection.ROUTE)
-                        latestIntentState?.removeExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
-                    }
+            DisposableEffect(auth) {
+                val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+                    currentUser = firebaseAuth.currentUser
+                }
+                auth.addAuthStateListener(listener)
+                onDispose { auth.removeAuthStateListener(listener) }
+            }
+
+            LaunchedEffect(Unit) {
+                if (auth.currentUser == null) {
+                    attemptAutoSignIn(
+                        context = activityContext,
+                        credentialManager = credentialManager,
+                        onAuthSuccess = { currentUser = auth.currentUser },
+                        onUnauthenticated = { currentUser = null },
+                        scope = scope
+                    )
                 }
             }
 
-            WayStoneTheme(darkTheme = prefs.isDarkMode) {
-                WayStoneApp(viewModel = vm)
+            var skippedLogin by rememberSaveable { mutableStateOf(false) }
+
+            val signedInUid = currentUser?.uid
+            if (signedInUid == null && !skippedLogin) {
+                WayStoneTheme(darkTheme = false) {
+                    GoogleAuthGateScreen(
+                        onAuthSuccess = { currentUser = auth.currentUser },
+                        onSkipLogin = { skippedLogin = true }
+                    )
+                }
+            } else {
+                val vmKey = signedInUid ?: "guest"
+                key(vmKey) {
+                    val vm: WayStoneViewModel = viewModel(key = vmKey)
+                    val prefs by vm.preferences.collectAsStateWithLifecycle()
+
+                    LaunchedEffect(intentDispatchNonce) {
+                        val targetSection = latestIntentState?.getStringExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
+                        when (targetSection) {
+                            WayStoneNotificationHelper.SECTION_SCANNER -> {
+                                vm.selectSection(NavSection.SCANNER)
+                                latestIntentState?.removeExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
+                            }
+                            WayStoneNotificationHelper.SECTION_ROUTE -> {
+                                vm.selectSection(NavSection.ROUTE)
+                                latestIntentState?.removeExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
+                            }
+                        }
+                    }
+
+                    WayStoneTheme(darkTheme = prefs.isDarkMode) {
+                        WayStoneApp(
+                            viewModel = vm,
+                            onResetSkipLogin = { skippedLogin = false }
+                        )
+                    }
+                }
             }
         }
     }
@@ -132,18 +186,29 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun WayStoneApp(viewModel: WayStoneViewModel) {
+fun WayStoneApp(
+    viewModel: WayStoneViewModel,
+    onResetSkipLogin: () -> Unit = {}
+) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val selectedSection by viewModel.selectedSection.collectAsStateWithLifecycle()
     val actionState by viewModel.actionState.collectAsStateWithLifecycle()
     val stopsWithParcels by viewModel.stopsWithParcels.collectAsStateWithLifecycle()
     val activeScanResult by viewModel.activeScanResult.collectAsStateWithLifecycle()
+    val isUserSignedIn by viewModel.isUserSignedIn.collectAsStateWithLifecycle()
+    val currentUserEmail by viewModel.currentUserEmail.collectAsStateWithLifecycle()
+    val currentUserDisplayName by viewModel.currentUserDisplayName.collectAsStateWithLifecycle()
+    val personalApiKey by viewModel.personalApiKey.collectAsStateWithLifecycle()
+    val hasPersonalApiKey by viewModel.hasPersonalApiKey.collectAsStateWithLifecycle()
+    val showPersonalKeyDialog by viewModel.showPersonalKeyDialog.collectAsStateWithLifecycle()
+    val showLoginRequiredDialog by viewModel.showLoginRequiredDialog.collectAsStateWithLifecycle()
 
     var scannerEditorOpen by remember { mutableStateOf(false) }
     var showCreditsDisclaimer by remember { mutableStateOf(false) }
     var requestedInitialNotifPermission by rememberSaveable { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     val soundController = remember(context) { WayStoneSoundController(context) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -266,6 +331,10 @@ fun WayStoneApp(viewModel: WayStoneViewModel) {
                     WayStoneDrawerContent(
                         selectedSection = selectedSection,
                         prefs = prefs,
+                        isUserSignedIn = isUserSignedIn,
+                        userEmail = currentUserEmail,
+                        userDisplayName = currentUserDisplayName,
+                        hasPersonalApiKey = hasPersonalApiKey,
                         onSelectSection = { section ->
                             viewModel.selectSection(section)
                             scope.launch { drawerState.close() }
@@ -277,6 +346,22 @@ fun WayStoneApp(viewModel: WayStoneViewModel) {
                         onToggleOnline = { viewModel.toggleOnlineMode() },
                         onToggleSoundEffects = { viewModel.toggleSoundEffects() },
                         onSetDrawerSide = { onRight -> viewModel.setDrawerOnRight(onRight) },
+                        onOpenPersonalApiKeyDialog = {
+                            scope.launch { drawerState.close() }
+                            viewModel.openPersonalKeyDialog()
+                        },
+                        onSignInGoogle = {
+                            scope.launch { drawerState.close() }
+                            viewModel.openLoginRequiredDialog()
+                        },
+                        onSignOutGoogle = {
+                            scope.launch { drawerState.close() }
+                            onResetSkipLogin()
+                            signOutGoogleAccount(
+                                credentialManager = credentialManager,
+                                scope = scope
+                            )
+                        },
                         onDismissDrawerTutorial = { viewModel.markTutorialSeen(AppTutorial.DRAWER_INTRO.id) },
                         onSkipAllTutorials = { viewModel.skipAllTutorials() },
                         onResetTutorials = {
@@ -401,6 +486,26 @@ fun WayStoneApp(viewModel: WayStoneViewModel) {
     if (showCreditsDisclaimer) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             CreditsDisclaimerDialog(onDismiss = { showCreditsDisclaimer = false })
+        }
+    }
+
+    if (showPersonalKeyDialog) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            PersonalAiKeyDialog(
+                userEmail = currentUserEmail,
+                currentApiKey = personalApiKey,
+                onSave = { key -> viewModel.savePersonalApiKey(key) },
+                onDismiss = { viewModel.dismissPersonalKeyDialog() }
+            )
+        }
+    }
+
+    if (showLoginRequiredDialog) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            LoginRequiredForAiDialog(
+                onAuthSuccess = { viewModel.dismissLoginRequiredDialog() },
+                onDismiss = { viewModel.dismissLoginRequiredDialog() }
+            )
         }
     }
 }

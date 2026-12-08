@@ -134,6 +134,8 @@ fun ScannerCode39Screen(
     val draft by viewModel.scannerDraft.collectAsStateWithLifecycle()
     val batchQueueCount by viewModel.batchQueueCount.collectAsStateWithLifecycle()
     val pendingContact by viewModel.pendingContactSuggestion.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val isUserSignedIn by viewModel.isUserSignedIn.collectAsStateWithLifecycle()
 
     var showCameraBatch by remember { mutableStateOf(false) }
     var galleryCropQueue by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
@@ -212,11 +214,15 @@ fun ScannerCode39Screen(
                         Button(
                             onClick = {
                                 sfx.playSfx(WayStoneSfx.SCAN_SHUTTER)
-                                val granted = ContextCompat.checkSelfPermission(
-                                    context, Manifest.permission.CAMERA
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (granted) showCameraBatch = true
-                                else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                if (prefs.isOnlineMode && !isUserSignedIn) {
+                                    viewModel.openLoginRequiredDialog()
+                                } else {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context, Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) showCameraBatch = true
+                                    else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
                             },
                             shape = RoundedCornerShape(14.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
@@ -232,9 +238,13 @@ fun ScannerCode39Screen(
                         OutlinedButton(
                             onClick = {
                                 sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
-                                multiPhotoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                if (prefs.isOnlineMode && !isUserSignedIn) {
+                                    viewModel.openLoginRequiredDialog()
+                                } else {
+                                    multiPhotoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
                             },
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -262,6 +272,42 @@ fun ScannerCode39Screen(
                         Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Inserisci a mano", softWrap = false)
+                    }
+
+                    if (prefs.isOnlineMode && !isUserSignedIn) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("scanner_login_required_notice")
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Text(
+                                    text = "Login richiesto per l'AI online — usa Offline o accedi con Google.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(
+                                        onClick = { viewModel.openLoginRequiredDialog() },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Accedi", softWrap = false)
+                                    }
+                                    TextButton(
+                                        onClick = { viewModel.toggleOnlineMode() },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Passa a Offline", softWrap = false)
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (batchQueueCount > 0) {

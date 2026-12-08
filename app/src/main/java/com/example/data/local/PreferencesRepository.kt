@@ -26,7 +26,8 @@ data class UserPreferences(
     val tutorialsDisabledAll: Boolean = false,
     val seenTutorials: Set<String> = emptySet(),
     val soundEffectsEnabled: Boolean = true,
-    val persistentNotificationEnabled: Boolean = true
+    val persistentNotificationEnabled: Boolean = true,
+    val preferredNavEngine: String = "IN_APP" // "IN_APP" or "GOOGLE_MAPS"
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -43,6 +44,9 @@ class PreferencesRepository(private val context: Context) {
         val SEEN_TUTORIALS = stringSetPreferencesKey("seen_tutorials")
         val SOUND_EFFECTS_ENABLED = booleanPreferencesKey("sound_effects_enabled")
         val PERSISTENT_NOTIFICATION_ENABLED = booleanPreferencesKey("persistent_notification_enabled")
+        val PREFERRED_NAV_ENGINE = stringPreferencesKey("preferred_nav_engine")
+
+        fun personalAiKeyForUser(uid: String) = stringPreferencesKey("personal_ai_key_$uid")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -58,8 +62,27 @@ class PreferencesRepository(private val context: Context) {
             tutorialsDisabledAll = prefs[Keys.TUTORIALS_DISABLED_ALL] ?: false,
             seenTutorials = prefs[Keys.SEEN_TUTORIALS] ?: emptySet(),
             soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS_ENABLED] ?: true,
-            persistentNotificationEnabled = prefs[Keys.PERSISTENT_NOTIFICATION_ENABLED] ?: true
+            persistentNotificationEnabled = prefs[Keys.PERSISTENT_NOTIFICATION_ENABLED] ?: true,
+            preferredNavEngine = prefs[Keys.PREFERRED_NAV_ENGINE] ?: "IN_APP"
         )
+    }
+
+    fun observePersonalApiKey(uid: String): Flow<String> = context.dataStore.data.map { prefs ->
+        if (uid.isBlank()) "" else prefs[Keys.personalAiKeyForUser(uid)].orEmpty()
+    }
+
+    suspend fun setPersonalApiKey(uid: String, apiKey: String) {
+        if (uid.isBlank()) return
+        val cleaned = apiKey.trim()
+        context.dataStore.edit { prefs ->
+            val key = Keys.personalAiKeyForUser(uid)
+            if (cleaned.isEmpty()) prefs.remove(key) else prefs[key] = cleaned
+        }
+    }
+
+    suspend fun setPreferredNavEngine(engine: String) {
+        val normalized = if (engine == "GOOGLE_MAPS") "GOOGLE_MAPS" else "IN_APP"
+        context.dataStore.edit { it[Keys.PREFERRED_NAV_ENGINE] = normalized }
     }
 
     suspend fun setDarkMode(enabled: Boolean) {

@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -89,6 +90,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.MapsSourceLink
+import com.example.ai.RoadRoutingEngine
 import com.example.data.local.CourierRouteEntity
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.UserPreferences
@@ -104,6 +106,7 @@ import com.example.util.DeviceHelpers
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
 import com.example.util.playSfx
+import androidx.compose.material.icons.filled.Key
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -128,10 +131,16 @@ fun RouteScreen(
     val arrivedAtStopId by viewModel.arrivedAtStopId.collectAsStateWithLifecycle()
     val mapsSources by viewModel.mapsSources.collectAsStateWithLifecycle()
     val needsReoptimize by viewModel.needsReoptimizeAfterFix.collectAsStateWithLifecycle()
+    val isUserSignedIn by viewModel.isUserSignedIn.collectAsStateWithLifecycle()
+    val hasPersonalApiKey by viewModel.hasPersonalApiKey.collectAsStateWithLifecycle()
 
     val isVoiceListening by viewModel.voiceHelper.isListening.collectAsStateWithLifecycle()
     val lastHeardSpeech by viewModel.voiceHelper.lastHeardText.collectAsStateWithLifecycle()
     val voiceError by viewModel.voiceHelper.voiceError.collectAsStateWithLifecycle()
+
+    val routePolyline = remember(currentRoute?.routePolylineJson) {
+        RoadRoutingEngine.decodeRoutePolyline(currentRoute?.routePolylineJson.orEmpty())
+    }
 
     var showRoutesList by remember { mutableStateOf(false) }
     var showConfigPanel by remember { mutableStateOf(false) }
@@ -219,6 +228,9 @@ fun RouteScreen(
                     isOnline = prefs.isOnlineMode,
                     isDarkTheme = prefs.isDarkMode,
                     onCenterOnUserRequest = { requestCenterOnUser() },
+                    routePolyline = routePolyline,
+                    routeVersion = currentRoute?.lastOptimizedAt ?: 0L,
+                    activeStopId = if (isNavigating) activePopupStop?.stop?.id else null,
                     cornerRadius = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -277,13 +289,79 @@ fun RouteScreen(
                                 Spacer(Modifier.width(12.dp))
                                 Text(
                                     text = if (needsReoptimize) {
-                                        "Fermate corrette! Tocca qui per ricalcolare il giro con l'AI."
+                                        "Fermate corrette! Tocca qui per ricalcolare strada più veloce e breve."
                                     } else {
-                                        "Ottimizza l'ordine ed evita le strade bloccate."
+                                        "Ottimizza su strade più veloci e brevi (aggira strade bloccate)."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
+                            }
+                        }
+
+                        if (prefs.isOnlineMode && !isUserSignedIn) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { viewModel.openLoginRequiredDialog() }
+                                    .testTag("login_required_banner")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AccountCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = "Modalità senza login: funzioni AI bloccate. Tocca per accedere con Google.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { viewModel.openLoginRequiredDialog() }) {
+                                        Text("Accedi", softWrap = false)
+                                    }
+                                }
+                            }
+                        } else if (prefs.isOnlineMode && !hasPersonalApiKey) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { viewModel.openPersonalKeyDialog() }
+                                    .testTag("personal_ai_key_prompt_banner")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Key,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = "Collega la tua chiave Google AI Studio per scansioni AI con il tuo account (il percorso usa 0 token AI).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { viewModel.openPersonalKeyDialog() }) {
+                                        Text("Imposta", softWrap = false)
+                                    }
+                                }
                             }
                         }
 
@@ -421,12 +499,39 @@ fun RouteScreen(
                         // Navigation + Voice Helper card
                         NavigationAndVoiceControlBar(
                             isNavigating = isNavigating,
+                            preferredNavEngine = prefs.preferredNavEngine,
                             isVoiceListening = isVoiceListening,
                             lastHeardSpeech = lastHeardSpeech,
                             voiceError = voiceError,
                             activeStop = activePopupStop,
                             hasPendingStops = pendingStops.isNotEmpty(),
-                            onStartNavigation = { viewModel.startInAppNavigation() },
+                            onSelectNavEngine = { engine -> viewModel.setPreferredNavEngine(engine) },
+                            onStartNavigation = {
+                                val firstPending = pendingStops.firstOrNull()
+                                if (prefs.preferredNavEngine == "GOOGLE_MAPS" && firstPending != null) {
+                                    viewModel.startInAppNavigation(announce = false)
+                                    DeviceHelpers.openInGoogleMaps(
+                                        context = context,
+                                        latitude = firstPending.stop.latitude,
+                                        longitude = firstPending.stop.longitude,
+                                        address = firstPending.stop.address,
+                                        navigationMode = true
+                                    )
+                                } else {
+                                    viewModel.startInAppNavigation(announce = true)
+                                }
+                            },
+                            onOpenMultiStopGoogleMaps = {
+                                val waypoints = pendingStops
+                                    .filter { it.stop.latitude != null && it.stop.longitude != null }
+                                    .map { it.stop.latitude!! to it.stop.longitude!! }
+                                val fallbackAddr = pendingStops.firstOrNull()?.stop?.address.orEmpty()
+                                DeviceHelpers.openMultiStopRouteInGoogleMaps(
+                                    context = context,
+                                    waypoints = waypoints,
+                                    destinationAddressFallback = fallbackAddr
+                                )
+                            },
                             onStopNavigation = { viewModel.stopInAppNavigation() },
                             onToggleVoice = { toggleVoiceAssistant() },
                             onConfirmDelivery = { viewModel.confirmActiveStopDelivery() },
@@ -512,15 +617,20 @@ fun RouteScreen(
                                     navigationMode = false
                                 )
                             },
-                            onNavigateGoogleMaps = {
-                                DeviceHelpers.openInGoogleMaps(
-                                    context = context,
-                                    latitude = item.stop.latitude,
-                                    longitude = item.stop.longitude,
-                                    address = item.stop.address,
-                                    navigationMode = true
-                                )
+                            onNavigatePreferred = {
+                                if (prefs.preferredNavEngine == "GOOGLE_MAPS") {
+                                    DeviceHelpers.openInGoogleMaps(
+                                        context = context,
+                                        latitude = item.stop.latitude,
+                                        longitude = item.stop.longitude,
+                                        address = item.stop.address,
+                                        navigationMode = true
+                                    )
+                                } else {
+                                    viewModel.selectActiveStop(item)
+                                }
                             },
+                            preferredNavEngine = prefs.preferredNavEngine,
                             onFixOnMap = { stopToPickOnMap = item.stop },
                             onDeleteStop = { viewModel.deleteStop(item.stop) }
                         )
@@ -880,15 +990,19 @@ private fun GoogleMapsAttributionCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NavigationAndVoiceControlBar(
     isNavigating: Boolean,
+    preferredNavEngine: String,
     isVoiceListening: Boolean,
     lastHeardSpeech: String,
     voiceError: String?,
     activeStop: StopWithParcels?,
     hasPendingStops: Boolean,
+    onSelectNavEngine: (String) -> Unit,
     onStartNavigation: () -> Unit,
+    onOpenMultiStopGoogleMaps: () -> Unit,
     onStopNavigation: () -> Unit,
     onToggleVoice: () -> Unit,
     onConfirmDelivery: () -> Unit,
@@ -906,6 +1020,37 @@ private fun NavigationAndVoiceControlBar(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("nav_engine_selector")
+            ) {
+                SegmentedButton(
+                    selected = preferredNavEngine != "GOOGLE_MAPS",
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                        onSelectNavEngine("IN_APP")
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    modifier = Modifier.testTag("nav_mode_in_app_button")
+                ) {
+                    Text("Guida In-App", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                }
+                SegmentedButton(
+                    selected = preferredNavEngine == "GOOGLE_MAPS",
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                        onSelectNavEngine("GOOGLE_MAPS")
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    modifier = Modifier.testTag("nav_mode_google_maps_button")
+                ) {
+                    Text("Google Maps", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -935,7 +1080,15 @@ private fun NavigationAndVoiceControlBar(
                         )
                     }
                     Spacer(Modifier.width(6.dp))
-                    Text(if (isNavigating) "Termina giro" else "Avvia giro", softWrap = false, maxLines = 1)
+                    Text(
+                        text = when {
+                            isNavigating -> "Termina giro"
+                            preferredNavEngine == "GOOGLE_MAPS" -> "Avvia con Maps"
+                            else -> "Avvia giro"
+                        },
+                        softWrap = false,
+                        maxLines = 1
+                    )
                 }
 
                 FilledTonalButton(
@@ -970,6 +1123,25 @@ private fun NavigationAndVoiceControlBar(
                     }
                     Spacer(Modifier.width(6.dp))
                     Text(if (isVoiceListening) "Voce attiva" else "Voce guida", softWrap = false, maxLines = 1)
+                }
+            }
+
+            if (preferredNavEngine == "GOOGLE_MAPS" && hasPendingStops) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                        onOpenMultiStopGoogleMaps()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_multistop_gmaps_button")
+                ) {
+                    Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Apri giro multi-tappa su Google Maps", softWrap = false, maxLines = 1)
                 }
             }
 
@@ -1041,11 +1213,12 @@ private fun StopChecklistCard(
     displayIndex: Int,
     item: StopWithParcels,
     isSelectedStop: Boolean,
+    preferredNavEngine: String,
     onSelectStop: (() -> Unit)?,
     onToggleDelivered: () -> Unit,
     onToggleParcelTrunk: (com.example.data.local.ScannedParcelEntity) -> Unit,
     onOpenGoogleMaps: () -> Unit,
-    onNavigateGoogleMaps: () -> Unit,
+    onNavigatePreferred: () -> Unit,
     onFixOnMap: () -> Unit,
     onDeleteStop: () -> Unit
 ) {
@@ -1238,13 +1411,17 @@ private fun StopChecklistCard(
                         Text("Maps", softWrap = false)
                     }
                     FilledTonalButton(
-                        onClick = onNavigateGoogleMaps,
+                        onClick = onNavigatePreferred,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Filled.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Naviga", softWrap = false)
+                        Text(
+                            text = if (preferredNavEngine == "GOOGLE_MAPS") "Naviga Maps" else "In-App",
+                            softWrap = false,
+                            maxLines = 1
+                        )
                     }
                 }
                 IconButton(onClick = onFixOnMap) {

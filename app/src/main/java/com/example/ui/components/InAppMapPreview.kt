@@ -7,7 +7,12 @@ import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,7 +26,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -39,10 +43,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +61,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -93,10 +98,14 @@ import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sinh
 import kotlin.math.tan
 
@@ -106,7 +115,7 @@ private object OsmTileLoader {
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()
-    private val memCache = LruCache<String, ImageBitmap>(72)
+    private val memCache = LruCache<String, ImageBitmap>(84)
     private val failedTiles = Collections.synchronizedSet(mutableSetOf<String>())
     private val netSemaphore = Semaphore(4)
     @Volatile
@@ -203,20 +212,50 @@ private object OsmTileLoader {
     }
 }
 
-private fun lonToWorldX(lon: Double, zoom: Int, tilePx: Double): Double =
-    ((lon + 180.0) / 360.0) * (1 shl zoom) * tilePx
+private const val MIN_ZOOM_LEVEL = 5.0
+private const val MAX_ZOOM_LEVEL = 18.5
 
-private fun latToWorldY(lat: Double, zoom: Int, tilePx: Double): Double {
+private fun lonToWorldX(lon: Double, zoom: Double, tilePx: Double): Double =
+    ((lon + 180.0) / 360.0) * 2.0.pow(zoom) * tilePx
+
+private fun latToWorldY(lat: Double, zoom: Double, tilePx: Double): Double {
     val rad = Math.toRadians(lat.coerceIn(-85.0511, 85.0511))
-    return (1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0 * (1 shl zoom) * tilePx
+    return (1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0 * 2.0.pow(zoom) * tilePx
 }
 
-private fun worldXToLon(worldX: Double, zoom: Int, tilePx: Double): Double =
-    (worldX / ((1 shl zoom) * tilePx)) * 360.0 - 180.0
+private fun worldXToLon(worldX: Double, zoom: Double, tilePx: Double): Double =
+    (worldX / (2.0.pow(zoom) * tilePx)) * 360.0 - 180.0
 
-private fun worldYToLat(worldY: Double, zoom: Int, tilePx: Double): Double {
-    val n = PI - 2.0 * PI * (worldY / ((1 shl zoom) * tilePx))
+private fun worldYToLat(worldY: Double, zoom: Double, tilePx: Double): Double {
+    val n = PI - 2.0 * PI * (worldY / (2.0.pow(zoom) * tilePx))
     return Math.toDegrees(atan(sinh(n)))
+}
+
+private fun fitBoundsZoom(
+    points: List<Pair<Double, Double>>,
+    viewWidthPx: Int,
+    viewHeightPx: Int,
+    tilePx: Double
+): Triple<Double, Double, Double>? {
+    if (points.isEmpty()) return null
+    val minLat = points.minOf { it.first }
+    val maxLat = points.maxOf { it.first }
+    val minLng = points.minOf { it.second }
+    val maxLng = points.maxOf { it.second }
+    val centerLat = (minLat + maxLat) / 2.0
+    val centerLng = (minLng + maxLng) / 2.0
+    if (points.size == 1 || (abs(maxLat - minLat) < 1e-4 && abs(maxLng - minLng) < 1e-4)) {
+        return Triple(centerLat, centerLng, 15.0)
+    }
+
+    val targetW = (viewWidthPx * 0.78).coerceAtLeast(80.0)
+    val targetH = (viewHeightPx * 0.72).coerceAtLeast(80.0)
+    val baseSpanX = (lonToWorldX(maxLng, 0.0, tilePx) - lonToWorldX(minLng, 0.0, tilePx)).coerceAtLeast(1e-7)
+    val baseSpanY = (latToWorldY(minLat, 0.0, tilePx) - latToWorldY(maxLat, 0.0, tilePx)).coerceAtLeast(1e-7)
+    val zoomX = ln(targetW / baseSpanX) / ln(2.0)
+    val zoomY = ln(targetH / baseSpanY) / ln(2.0)
+    val fitZoom = minOf(zoomX, zoomY).coerceIn(7.5, 16.0)
+    return Triple(centerLat, centerLng, fitZoom)
 }
 
 @Composable
@@ -232,6 +271,9 @@ fun InAppMapPreview(
     isDarkTheme: Boolean,
     onCenterOnUserRequest: () -> Unit,
     modifier: Modifier = Modifier,
+    routePolyline: List<Pair<Double, Double>> = emptyList(),
+    routeVersion: Long = 0L,
+    activeStopId: Long? = null,
     cornerRadius: Dp = 18.dp,
     pickerMode: Boolean = false,
     pickedLat: Double? = null,
@@ -255,7 +297,7 @@ fun InAppMapPreview(
 
     var centerLat by remember { mutableDoubleStateOf(initialLat) }
     var centerLng by remember { mutableDoubleStateOf(initialLng) }
-    var zoom by remember { mutableIntStateOf(13) }
+    var zoomLevel by remember { mutableDoubleStateOf(13.0) }
     var userHasPanned by remember { mutableStateOf(false) }
 
     val firstGeoStop = stops.firstOrNull { it.stop.latitude != null && it.stop.longitude != null }
@@ -267,14 +309,14 @@ fun InAppMapPreview(
     ) {
         val lat = firstGeoStop?.stop?.latitude
         val lng = firstGeoStop?.stop?.longitude
-        if (!pickerMode && !userHasPanned && lat != null && lng != null) {
+        if (!pickerMode && !userHasPanned && routeVersion == 0L && lat != null && lng != null) {
             centerLat = lat
             centerLng = lng
         }
     }
 
     LaunchedEffect(userLocation) {
-        if (!userHasPanned && userLocation != null && pickedLat == null && firstGeoStop == null) {
+        if (!userHasPanned && userLocation != null && pickedLat == null && firstGeoStop == null && routeVersion == 0L) {
             centerLat = userLocation.latitude
             centerLng = userLocation.longitude
         }
@@ -293,6 +335,8 @@ fun InAppMapPreview(
     val labelBgColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
     val clipShape = RoundedCornerShape(cornerRadius)
 
+    val currentPickerCallback by rememberUpdatedState(onMapTapCoordinates)
+
     BoxWithConstraints(
         modifier = modifier
             .clip(clipShape)
@@ -307,21 +351,44 @@ fun InAppMapPreview(
     ) {
         val viewWidthPx = constraints.maxWidth.coerceAtLeast(1)
         val viewHeightPx = constraints.maxHeight.coerceAtLeast(1)
-        val centerWXBounds = lonToWorldX(centerLng, zoom, tilePxDouble)
-        val centerWYBounds = latToWorldY(centerLat, zoom, tilePxDouble)
-        val minTileX = floor((centerWXBounds - viewWidthPx / 2.0) / tilePxDouble).toInt()
-        val maxTileX = floor((centerWXBounds + viewWidthPx / 2.0) / tilePxDouble).toInt()
-        val minTileY = floor((centerWYBounds - viewHeightPx / 2.0) / tilePxDouble).toInt()
-        val maxTileY = floor((centerWYBounds + viewHeightPx / 2.0) / tilePxDouble).toInt()
 
-        // 1. Immediate disk & memory hydration for all visible viewport tiles without waiting
-        LaunchedEffect(zoom, minTileX, maxTileX, minTileY, maxTileY) {
+        // Auto-fit entire route bounding box whenever a route optimization completes
+        LaunchedEffect(routeVersion, viewWidthPx, viewHeightPx) {
+            if (!pickerMode && routeVersion > 0L) {
+                val pointsToFit = buildList {
+                    if (startLat != null && startLng != null) add(startLat to startLng)
+                    stops.filter { it.stop.isAddressFound && it.stop.latitude != null && it.stop.longitude != null }
+                        .forEach { add(it.stop.latitude!! to it.stop.longitude!!) }
+                    if (endLat != null && endLng != null) add(endLat to endLng)
+                    routePolyline.forEach { add(it) }
+                }
+                fitBoundsZoom(pointsToFit, viewWidthPx, viewHeightPx, tilePxDouble)?.let { (fLat, fLng, fZoom) ->
+                    centerLat = fLat
+                    centerLng = fLng
+                    zoomLevel = fZoom
+                    userHasPanned = false
+                }
+            }
+        }
+
+        val tileZoom = floor(zoomLevel).toInt().coerceIn(5, 18)
+        val tileScaleFactor = 2.0.pow(zoomLevel - tileZoom)
+        val renderedTilePx = tilePxDouble * tileScaleFactor
+        val centerWXBounds = lonToWorldX(centerLng, zoomLevel, tilePxDouble)
+        val centerWYBounds = latToWorldY(centerLat, zoomLevel, tilePxDouble)
+        val minTileX = floor((centerWXBounds - viewWidthPx / 2.0) / renderedTilePx).toInt()
+        val maxTileX = floor((centerWXBounds + viewWidthPx / 2.0) / renderedTilePx).toInt()
+        val minTileY = floor((centerWYBounds - viewHeightPx / 2.0) / renderedTilePx).toInt()
+        val maxTileY = floor((centerWYBounds + viewHeightPx / 2.0) / renderedTilePx).toInt()
+
+        // 1. Immediate disk & memory hydration for all visible viewport tiles
+        LaunchedEffect(tileZoom, minTileX, maxTileX, minTileY, maxTileY) {
             val missing = mutableListOf<Pair<Int, Int>>()
             for (tx in minTileX..maxTileX) {
                 for (ty in minTileY..maxTileY) {
-                    val key = "$zoom/$tx/$ty"
+                    val key = "$tileZoom/$tx/$ty"
                     if (!tileCache.containsKey(key)) {
-                        val mem = OsmTileLoader.getMemCached(zoom, tx, ty)
+                        val mem = OsmTileLoader.getMemCached(tileZoom, tx, ty)
                         if (mem != null) {
                             tileCache[key] = mem
                         } else {
@@ -334,9 +401,9 @@ fun InAppMapPreview(
                 coroutineScope {
                     missing.map { (tx, ty) ->
                         async {
-                            val diskTile = OsmTileLoader.getTileFromDisk(context, zoom, tx, ty)
+                            val diskTile = OsmTileLoader.getTileFromDisk(context, tileZoom, tx, ty)
                             if (diskTile != null) {
-                                tileCache["$zoom/$tx/$ty"] = diskTile
+                                tileCache["$tileZoom/$tx/$ty"] = diskTile
                             }
                         }
                     }.awaitAll()
@@ -344,15 +411,15 @@ fun InAppMapPreview(
             }
         }
 
-        // 2. Debounced network fetch (160ms) covering the entire viewport cleanly
-        LaunchedEffect(zoom, minTileX, maxTileX, minTileY, maxTileY, isOnline) {
+        // 2. Debounced network fetch covering the viewport
+        LaunchedEffect(tileZoom, minTileX, maxTileX, minTileY, maxTileY, isOnline) {
             if (!isOnline) return@LaunchedEffect
             delay(160L)
             val toFetch = mutableListOf<Pair<Int, Int>>()
             for (tx in minTileX..maxTileX) {
                 for (ty in minTileY..maxTileY) {
-                    val key = "$zoom/$tx/$ty"
-                    if (!tileCache.containsKey(key) && OsmTileLoader.getMemCached(zoom, tx, ty) == null) {
+                    val key = "$tileZoom/$tx/$ty"
+                    if (!tileCache.containsKey(key) && OsmTileLoader.getMemCached(tileZoom, tx, ty) == null) {
                         toFetch.add(tx to ty)
                     }
                 }
@@ -361,9 +428,9 @@ fun InAppMapPreview(
                 coroutineScope {
                     toFetch.map { (tx, ty) ->
                         async {
-                            val netTile = OsmTileLoader.fetchTileFromNetwork(context, zoom, tx, ty)
+                            val netTile = OsmTileLoader.fetchTileFromNetwork(context, tileZoom, tx, ty)
                             if (netTile != null) {
-                                tileCache["$zoom/$tx/$ty"] = netTile
+                                tileCache["$tileZoom/$tx/$ty"] = netTile
                             }
                         }
                     }.awaitAll()
@@ -374,39 +441,98 @@ fun InAppMapPreview(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(zoom, tilePxDouble) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        userHasPanned = true
-                        val curWX = lonToWorldX(centerLng, zoom, tilePxDouble) - dragAmount.x
-                        val curWY = latToWorldY(centerLat, zoom, tilePxDouble) - dragAmount.y
-                        centerLng = worldXToLon(curWX, zoom, tilePxDouble)
-                        centerLat = worldYToLat(curWY, zoom, tilePxDouble)
+                // Pinch-to-zoom + 1/2-finger pan (consumes events after touch slop or 2+ fingers so LazyColumn does not hijack gestures)
+                .pointerInput(tilePxDouble) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var zoomAccumulator = 1f
+                        var panAccumulator = Offset.Zero
+                        var pastTouchSlop = false
+                        val touchSlop = viewConfiguration.touchSlop
+
+                        do {
+                            val event = awaitPointerEvent()
+                            val activePointers = event.changes.count { it.pressed }
+                            val canceled = event.changes.any { it.isConsumed }
+                            if (canceled) break
+
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+
+                            if (!pastTouchSlop) {
+                                zoomAccumulator *= zoomChange
+                                panAccumulator += panChange
+                                val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                val zoomMotion = abs(1f - zoomAccumulator) * centroidSize
+                                val panMotion = panAccumulator.getDistance()
+                                if (activePointers >= 2 || zoomMotion > touchSlop || panMotion > touchSlop) {
+                                    pastTouchSlop = true
+                                }
+                            }
+
+                            if (pastTouchSlop) {
+                                val centroid = event.calculateCentroid(useCurrent = false)
+                                val hasTransform = zoomChange != 1f || panChange != Offset.Zero
+                                if (hasTransform) {
+                                    userHasPanned = true
+                                    val oldZoom = zoomLevel
+                                    if (zoomChange != 1f && centroid != Offset.Unspecified) {
+                                        val newZoom = (oldZoom + ln(zoomChange.toDouble()) / ln(2.0))
+                                            .coerceIn(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL)
+                                        val curWX = lonToWorldX(centerLng, oldZoom, tilePxDouble)
+                                        val curWY = latToWorldY(centerLat, oldZoom, tilePxDouble)
+                                        val focusWX = curWX + (centroid.x - size.width / 2f)
+                                        val focusWY = curWY + (centroid.y - size.height / 2f)
+                                        val focusLng = worldXToLon(focusWX, oldZoom, tilePxDouble)
+                                        val focusLat = worldYToLat(focusWY, oldZoom, tilePxDouble)
+
+                                        val newFocusWX = lonToWorldX(focusLng, newZoom, tilePxDouble)
+                                        val newFocusWY = latToWorldY(focusLat, newZoom, tilePxDouble)
+                                        val newCenterWX = newFocusWX - (centroid.x - size.width / 2f) - panChange.x
+                                        val newCenterWY = newFocusWY - (centroid.y - size.height / 2f) - panChange.y
+
+                                        zoomLevel = newZoom
+                                        centerLng = worldXToLon(newCenterWX, newZoom, tilePxDouble)
+                                        centerLat = worldYToLat(newCenterWY, newZoom, tilePxDouble).coerceIn(-85.0, 85.0)
+                                    } else {
+                                        val curWX = lonToWorldX(centerLng, oldZoom, tilePxDouble) - panChange.x
+                                        val curWY = latToWorldY(centerLat, oldZoom, tilePxDouble) - panChange.y
+                                        centerLng = worldXToLon(curWX, oldZoom, tilePxDouble)
+                                        centerLat = worldYToLat(curWY, oldZoom, tilePxDouble).coerceIn(-85.0, 85.0)
+                                    }
+                                    event.changes.forEach {
+                                        if (it.positionChanged()) it.consume()
+                                    }
+                                } else if (activePointers >= 2) {
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
                 }
-                .pointerInput(pickerMode, zoom, centerLat, centerLng, tilePxDouble) {
-                    if (pickerMode && onMapTapCoordinates != null) {
+                .pointerInput(pickerMode, tilePxDouble) {
+                    if (pickerMode && currentPickerCallback != null) {
                         detectTapGestures { offset ->
-                            val centerWX = lonToWorldX(centerLng, zoom, tilePxDouble)
-                            val centerWY = latToWorldY(centerLat, zoom, tilePxDouble)
+                            val centerWX = lonToWorldX(centerLng, zoomLevel, tilePxDouble)
+                            val centerWY = latToWorldY(centerLat, zoomLevel, tilePxDouble)
                             val targetWX = centerWX + (offset.x - size.width / 2f)
                             val targetWY = centerWY + (offset.y - size.height / 2f)
-                            onMapTapCoordinates(
-                                worldYToLat(targetWY, zoom, tilePxDouble),
-                                worldXToLon(targetWX, zoom, tilePxDouble)
+                            currentPickerCallback?.invoke(
+                                worldYToLat(targetWY, zoomLevel, tilePxDouble),
+                                worldXToLon(targetWX, zoomLevel, tilePxDouble)
                             )
                         }
                     }
                 }
         ) {
-            val centerWX = lonToWorldX(centerLng, zoom, tilePxDouble)
-            val centerWY = latToWorldY(centerLat, zoom, tilePxDouble)
+            val centerWX = lonToWorldX(centerLng, zoomLevel, tilePxDouble)
+            val centerWY = latToWorldY(centerLat, zoomLevel, tilePxDouble)
             val halfW = size.width / 2f
             val halfH = size.height / 2f
 
             fun toScreen(lat: Double, lng: Double): Offset {
-                val wx = lonToWorldX(lng, zoom, tilePxDouble)
-                val wy = latToWorldY(lat, zoom, tilePxDouble)
+                val wx = lonToWorldX(lng, zoomLevel, tilePxDouble)
+                val wy = latToWorldY(lat, zoomLevel, tilePxDouble)
                 return Offset(
                     x = (wx - centerWX + halfW).toFloat(),
                     y = (wy - centerWY + halfH).toFloat()
@@ -426,27 +552,28 @@ fun InAppMapPreview(
                 gy += step
             }
 
-            // 2. Render cached/online OpenStreetMap tiles across full viewport bounds
-            val drawMinX = floor((centerWX - halfW) / tilePxDouble).toInt()
-            val drawMaxX = floor((centerWX + halfW) / tilePxDouble).toInt()
-            val drawMinY = floor((centerWY - halfH) / tilePxDouble).toInt()
-            val drawMaxY = floor((centerWY + halfH) / tilePxDouble).toInt()
+            // 2. Render cached/online OpenStreetMap tiles scaled cleanly to current fractional zoom
+            val drawTilePxInt = ceil(renderedTilePx).toInt() + 1
+            val drawMinX = floor((centerWX - halfW) / renderedTilePx).toInt()
+            val drawMaxX = floor((centerWX + halfW) / renderedTilePx).toInt()
+            val drawMinY = floor((centerWY - halfH) / renderedTilePx).toInt()
+            val drawMaxY = floor((centerWY + halfH) / renderedTilePx).toInt()
             for (tx in drawMinX..drawMaxX) {
                 for (ty in drawMinY..drawMaxY) {
-                    val key = "$zoom/$tx/$ty"
-                    val img = tileCache[key] ?: OsmTileLoader.getMemCached(zoom, tx, ty) ?: continue
-                    val screenLeft = (tx * tilePxDouble - centerWX + halfW).toInt()
-                    val screenTop = (ty * tilePxDouble - centerWY + halfH).toInt()
+                    val key = "$tileZoom/$tx/$ty"
+                    val img = tileCache[key] ?: OsmTileLoader.getMemCached(tileZoom, tx, ty) ?: continue
+                    val screenLeft = (tx * renderedTilePx - centerWX + halfW).toInt()
+                    val screenTop = (ty * renderedTilePx - centerWY + halfH).toInt()
                     drawImage(
                         image = img,
                         dstOffset = IntOffset(screenLeft, screenTop),
-                        dstSize = IntSize(tileSizePx + 1, tileSizePx + 1),
+                        dstSize = IntSize(drawTilePxInt, drawTilePxInt),
                         alpha = if (isDarkTheme) 0.78f else 0.96f
                     )
                 }
             }
 
-            // 3. Draw blacklisted icy roads
+            // 3. Draw blacklisted icy / blocked roads
             icyRoads.filter { it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null }
                 .forEach { road ->
                     val pA = toScreen(road.latA!!, road.lngA!!)
@@ -461,13 +588,17 @@ fun InAppMapPreview(
                     )
                 }
 
-            // 4. Draw route polyline (reusing Path instance)
-            val routePoints = buildList {
-                if (startLat != null && startLng != null) add(toScreen(startLat, startLng))
-                stops.filter { it.stop.isAddressFound && it.stop.latitude != null && it.stop.longitude != null }
-                    .sortedBy { it.stop.orderIndex }
-                    .forEach { add(toScreen(it.stop.latitude!!, it.stop.longitude!!)) }
-                if (endLat != null && endLng != null) add(toScreen(endLat, endLng))
+            // 4. Draw optimized road polyline if available, else connect ordered stops
+            val routePoints = if (routePolyline.size >= 2) {
+                routePolyline.map { (lat, lng) -> toScreen(lat, lng) }
+            } else {
+                buildList {
+                    if (startLat != null && startLng != null) add(toScreen(startLat, startLng))
+                    stops.filter { it.stop.isAddressFound && it.stop.latitude != null && it.stop.longitude != null }
+                        .sortedBy { it.stop.orderIndex }
+                        .forEach { add(toScreen(it.stop.latitude!!, it.stop.longitude!!)) }
+                    if (endLat != null && endLng != null) add(toScreen(endLat, endLng))
+                }
             }
 
             if (routePoints.size >= 2) {
@@ -478,13 +609,13 @@ fun InAppMapPreview(
                 }
                 drawPath(
                     path = routePath,
-                    color = primaryGreen.copy(alpha = 0.35f),
-                    style = Stroke(width = 14f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    color = primaryGreen.copy(alpha = 0.32f),
+                    style = Stroke(width = 16f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
                 drawPath(
                     path = routePath,
                     color = primaryGreen,
-                    style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
             }
 
@@ -501,17 +632,21 @@ fun InAppMapPreview(
             }
 
             // 6. Draw Stop Pins
-            stops.forEachIndexed { idx, item ->
-                val lat = item.stop.latitude ?: return@forEachIndexed
-                val lng = item.stop.longitude ?: return@forEachIndexed
+            stops.forEach { item ->
+                val lat = item.stop.latitude ?: return@forEach
+                val lng = item.stop.longitude ?: return@forEach
                 val pos = toScreen(lat, lng)
+                val isActive = activeStopId != null && item.stop.id == activeStopId
+                if (isActive) {
+                    drawCircle(primaryGreen.copy(alpha = 0.30f), radius = 32f, center = pos)
+                }
                 val pinColor = when {
                     !item.stop.isAddressFound -> Color(0xFFDC2626)
                     item.stop.isDelivered -> Color(0xFF6B7280)
                     else -> primaryGreen
                 }
-                drawCircle(Color.White, radius = 18f, center = pos)
-                drawCircle(pinColor, radius = 14f, center = pos)
+                drawCircle(Color.White, radius = if (isActive) 21f else 18f, center = pos)
+                drawCircle(pinColor, radius = if (isActive) 16f else 14f, center = pos)
             }
 
             // 7. Draw Courier GPS User Location dot
@@ -532,6 +667,7 @@ fun InAppMapPreview(
         }
 
         // Top-left status pill
+        val zoomDisplay = zoomLevel.roundToInt()
         Surface(
             color = labelBgColor,
             shape = RoundedCornerShape(12.dp),
@@ -542,11 +678,11 @@ fun InAppMapPreview(
         ) {
             Text(
                 text = if (pickerMode) {
-                    "Tocca la mappa per posizionare la fermata"
+                    "Tocca per pin • Pizzica zoom ($zoomDisplay)"
                 } else if (isOnline) {
-                    "Anteprima Mappa • Zoom $zoom"
+                    "Mappa • Zoom $zoomDisplay (pizzica)"
                 } else {
-                    "Mappa Offline • Zoom $zoom"
+                    "Mappa Offline • Zoom $zoomDisplay"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -555,8 +691,7 @@ fun InAppMapPreview(
             )
         }
 
-        // Bottom-right stacked Map Controls:
-        // "Centra su di me" button positioned ABOVE Zoom + and Zoom - with clean spacing and zero overlap
+        // Top-right stacked Map Controls: "Centra su di me" above Zoom + / -
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -581,7 +716,7 @@ fun InAppMapPreview(
                         userLocation?.let {
                             centerLat = it.latitude
                             centerLng = it.longitude
-                            zoom = 15
+                            zoomLevel = 15.0
                         }
                     }
                 ) {
@@ -606,7 +741,7 @@ fun InAppMapPreview(
                     IconButton(
                         onClick = {
                             sfx.playSfx(WayStoneSfx.SOFT_POP)
-                            zoom = (zoom + 1).coerceAtMost(18)
+                            zoomLevel = (zoomLevel + 1.0).coerceAtMost(MAX_ZOOM_LEVEL)
                         },
                         modifier = Modifier
                             .size(48.dp)
@@ -626,7 +761,7 @@ fun InAppMapPreview(
                     IconButton(
                         onClick = {
                             sfx.playSfx(WayStoneSfx.SOFT_POP)
-                            zoom = (zoom - 1).coerceAtLeast(5)
+                            zoomLevel = (zoomLevel - 1.0).coerceAtLeast(MIN_ZOOM_LEVEL)
                         },
                         modifier = Modifier
                             .size(48.dp)

@@ -24,25 +24,38 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -60,6 +73,8 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
@@ -301,12 +316,19 @@ private data class DrawerNavItem(
 fun WayStoneDrawerContent(
     selectedSection: NavSection,
     prefs: UserPreferences,
+    isUserSignedIn: Boolean,
+    userEmail: String,
+    userDisplayName: String,
+    hasPersonalApiKey: Boolean,
     onSelectSection: (NavSection) -> Unit,
     onCloseDrawer: () -> Unit,
     onToggleDarkMode: () -> Unit,
     onToggleOnline: () -> Unit,
     onToggleSoundEffects: () -> Unit,
     onSetDrawerSide: (Boolean) -> Unit,
+    onSignInGoogle: () -> Unit,
+    onOpenPersonalApiKeyDialog: () -> Unit,
+    onSignOutGoogle: () -> Unit,
     onDismissDrawerTutorial: () -> Unit,
     onSkipAllTutorials: () -> Unit,
     onResetTutorials: () -> Unit,
@@ -563,7 +585,11 @@ fun WayStoneDrawerContent(
                         }
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = if (prefs.isOnlineMode) "Online (AI + Maps)" else "Offline (Locale)",
+                            text = when {
+                                !prefs.isOnlineMode -> "Offline (Locale)"
+                                isUserSignedIn -> "Online (AI + Maps)"
+                                else -> "Online (Maps, senza AI)"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f)
@@ -656,6 +682,146 @@ fun WayStoneDrawerContent(
                                 onToggleSoundEffects()
                             }
                         )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // Account Google & Personal AI Quota Card
+            Text(
+                text = "ACCOUNT GOOGLE & QUOTA AI",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                letterSpacing = 0.8.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    if (isUserSignedIn) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.AccountCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = userDisplayName.ifBlank { userEmail.ifBlank { "Account Google" } },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (userEmail.isNotBlank()) {
+                                    Text(
+                                        text = userEmail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = if (hasPersonalApiKey) {
+                                "Chiave Google AI Studio personale attiva (token dal tuo account)."
+                            } else {
+                                "Chiave AI personale non configurata (impostala per scansioni online)."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hasPersonalApiKey) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            }
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                    onOpenPersonalApiKeyDialog()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("drawer_configure_ai_key_button")
+                            ) {
+                                Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (hasPersonalApiKey) "Chiave AI" else "Imposta AI", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.MENU_CLOSE)
+                                    onSignOutGoogle()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("drawer_sign_out_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Esci", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                            }
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.AccountCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Modalità senza login",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Funzioni AI bloccate fino al login con Google",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                onSignInGoogle()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("drawer_sign_in_button")
+                        ) {
+                            Icon(Icons.Filled.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.google_sign_in_button), softWrap = false, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -928,6 +1094,126 @@ fun CreditsWatermarkFooter(modifier: Modifier = Modifier) {
                     .padding(horizontal = 2.dp, vertical = 2.dp)
                     .testTag("credits_email_link")
             )
+        }
+    }
+}
+
+@Composable
+fun PersonalAiKeyDialog(
+    userEmail: String,
+    currentApiKey: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var apiKeyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
+    var revealKey by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 520.dp)
+                .padding(vertical = 20.dp)
+                .testTag("personal_ai_key_dialog")
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Icon(
+                        imageVector = Icons.Filled.Key,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Chiave Google AI Studio personale",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                    }
+                }
+
+                if (userEmail.isNotBlank()) {
+                    Text(
+                        text = "Account connesso: $userEmail",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Text(
+                    text = "I token AI per la scansione etichette usano esclusivamente la chiave Google AI Studio del tuo account Google (mai quella dell'autore). L'ottimizzazione del percorso stradale e la scansione Offline usano 0 token AI.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedButton(
+                    onClick = { DeviceHelpers.openUrl(context, "https://aistudio.google.com/apikey") },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Crea / copia chiave su Google AI Studio", softWrap = false)
+                }
+
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    label = { Text("La tua Gemini API Key (AIza...)") },
+                    singleLine = true,
+                    visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { revealKey = !revealKey }) {
+                            Icon(
+                                imageVector = if (revealKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (revealKey) "Nascondi chiave" else "Mostra chiave"
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("personal_ai_key_input")
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (currentApiKey.isNotBlank()) {
+                        TextButton(onClick = { onSave("") }) {
+                            Text("Rimuovi", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) {
+                        Text("Annulla")
+                    }
+                    Button(
+                        onClick = { onSave(apiKeyInput.trim()) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("save_personal_ai_key_button")
+                    ) {
+                        Text("Salva chiave")
+                    }
+                }
+            }
         }
     }
 }

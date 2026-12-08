@@ -22,4 +22,9 @@
     <string name="notif_channel_desc">Mostra la fermata selezionata durante il giro o una scorciatoia rapida per scansionare pacchi</string>
     <string name="notif_toggle_on_cd">Notifica persistente attiva: tocca la mascotte per disattivarla</string>
     <string name="notif_toggle_off_cd">Notifica persistente disattivata: tocca la mascotte per riattivarla</string>
+    <string name="google_sign_in_message">Il login è richiesto per utilizzare le funzioni AI ma puoi comunque tastare l\'app senza effettuare alcun login</string>
+    <string name="google_sign_in_button">Accedi con Google</string>
+    <string name="skip_login_button">Continua senza login</string>
+    <string name="nav_mode_in_app">In-App</string>
+    <string name="nav_mode_google_maps">Google Maps</string>
 </resources>

@@ -18,7 +18,7 @@ enum class WayStoneIcon(
     CODICI(R.drawable.ic_ws_codici_light, R.drawable.ic_ws_codici_dark),
     GHIACCIO(R.drawable.ic_ws_ghiaccio_light, R.drawable.ic_ws_ghiaccio_dark),
     STORICO(R.drawable.ic_ws_storico_light, R.drawable.ic_ws_storico_dark),
-    RUBRICA(R.drawable.ic_ws_rubrica_light, R.drawable.ic_ws_rubrica_dark),
+    RUBRICA(R.drawable.ic_ws_rubrica_dark, R.drawable.ic_ws_rubrica_dark),
     TUTORIAL(R.drawable.ic_ws_tutorial_light, R.drawable.ic_ws_tutorial_dark),
     ROAD_PIN(R.drawable.ic_ws_road_pin_light, R.drawable.ic_ws_road_pin_dark),
     FERMATA_PIN(R.drawable.ic_ws_fermata_pin_light, R.drawable.ic_ws_fermata_pin_dark),

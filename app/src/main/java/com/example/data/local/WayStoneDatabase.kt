@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         IcyRoadEntity::class,
         DeliveryHistoryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class WayStoneDatabase : RoomDatabase() {
@@ -44,6 +44,13 @@ abstract class WayStoneDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `courier_routes` ADD COLUMN `routePolylineJson` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `courier_routes` ADD COLUMN `lastOptimizedAt` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): WayStoneDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -52,7 +59,7 @@ abstract class WayStoneDatabase : RoomDatabase() {
                     "waystone39.db"
                 )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

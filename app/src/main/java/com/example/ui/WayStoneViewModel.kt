@@ -11,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.AmbiguousChar
 import com.example.ai.LabelScanResult
 import com.example.ai.MapsSourceLink
+import com.example.ai.MissingPersonalAiKeyException
+import com.example.ai.RoadRoutingEngine
 import com.example.ai.WayStoneAiService
 import com.example.data.local.CourierRouteEntity
 import com.example.data.local.DeliveryHistoryEntity
@@ -28,10 +30,14 @@ import com.example.util.DeviceHelpers
 import com.example.util.UserCoordinates
 import com.example.util.VoiceCommand
 import com.example.util.VoiceNavigationHelper
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,11 +46,13 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -118,6 +126,52 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     val preferences: StateFlow<UserPreferences> = prefsRepo.preferencesFlow
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
+
+    private val authUserFlow = callbackFlow {
+        val auth = Firebase.auth
+        trySend(auth.currentUser)
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            trySend(firebaseAuth.currentUser)
+        }
+        auth.addAuthStateListener(listener)
+        awaitClose { auth.removeAuthStateListener(listener) }
+    }
+
+    val isUserSignedIn: StateFlow<Boolean> = authUserFlow
+        .map { it != null }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, Firebase.auth.currentUser != null)
+
+    val currentUserEmail: StateFlow<String> = authUserFlow
+        .map { it?.email.orEmpty() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, Firebase.auth.currentUser?.email.orEmpty())
+
+    val currentUserDisplayName: StateFlow<String> = authUserFlow
+        .map { it?.displayName.orEmpty() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, Firebase.auth.currentUser?.displayName.orEmpty())
+
+    val personalApiKey: StateFlow<String> = authUserFlow
+        .map { it?.uid.orEmpty() }
+        .distinctUntilChanged()
+        .flatMapLatest { uid ->
+            if (uid.isBlank()) flowOf("") else prefsRepo.observePersonalApiKey(uid)
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
+    val hasPersonalApiKey: StateFlow<Boolean> = personalApiKey
+        .map { it.isNotBlank() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val _showPersonalKeyDialog = MutableStateFlow(false)
+    val showPersonalKeyDialog: StateFlow<Boolean> = _showPersonalKeyDialog.asStateFlow()
+
+    private val _showLoginRequiredDialog = MutableStateFlow(false)
+    val showLoginRequiredDialog: StateFlow<Boolean> = _showLoginRequiredDialog.asStateFlow()
+
+    private fun effectivePersonalApiKey(): String =
+        if (isUserSignedIn.value) personalApiKey.value else ""
 
     val activeRoutes: StateFlow<List<CourierRouteEntity>> = repository.activeRoutes
         .distinctUntilChanged()
@@ -369,6 +423,46 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun openLoginRequiredDialog() {
+        _showLoginRequiredDialog.value = true
+    }
+
+    fun dismissLoginRequiredDialog() {
+        _showLoginRequiredDialog.value = false
+    }
+
+    fun openPersonalKeyDialog() {
+        if (!isUserSignedIn.value) {
+            _showLoginRequiredDialog.value = true
+            return
+        }
+        _showPersonalKeyDialog.value = true
+    }
+
+    fun dismissPersonalKeyDialog() {
+        _showPersonalKeyDialog.value = false
+    }
+
+    fun savePersonalApiKey(apiKey: String) {
+        val uid = Firebase.auth.currentUser?.uid.orEmpty()
+        if (uid.isBlank()) return
+        viewModelScope.launch {
+            prefsRepo.setPersonalApiKey(uid, apiKey)
+            _showPersonalKeyDialog.value = false
+            _actionState.value = if (apiKey.trim().isNotBlank()) {
+                AsyncActionState.Success("Chiave Google AI Studio salvata per il tuo account Google.")
+            } else {
+                AsyncActionState.Success("Chiave Google AI Studio rimossa.")
+            }
+        }
+    }
+
+    fun setPreferredNavEngine(engine: String) {
+        viewModelScope.launch {
+            prefsRepo.setPreferredNavEngine(engine)
+        }
+    }
+
     fun setPersistentNotificationEnabled(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setPersistentNotificationEnabled(enabled)
@@ -582,7 +676,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         address = address,
                         isOnline = true,
                         nearLat = _userLocation.value?.latitude,
-                        nearLng = _userLocation.value?.longitude
+                        nearLng = _userLocation.value?.longitude,
+                        personalApiKey = effectivePersonalApiKey()
                     )
                     if (loc != null) {
                         lat = loc.first
@@ -642,11 +737,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             val icyRoads = repository.getActiveIcyRoadsOnce()
             val isOnline = preferences.value.isOnlineMode
             _actionState.value = AsyncActionState.Loading(
-                if (isOnline) "Ottimizzazione AI con Google Maps e controllo strade bloccate/da evitare..."
-                else "Ottimizzazione percorso offline..."
+                if (isOnline) "Calcolo percorso stradale più veloce e breve (evitando strade bloccate)..."
+                else "Ottimizzazione percorso stradale offline..."
             )
             try {
                 val result = aiService.optimizeRoute(
+                    context = getApplication(),
                     startAddress = route.startAddress,
                     startLat = route.startLat,
                     startLng = route.startLng,
@@ -657,7 +753,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     icyRoads = icyRoads,
                     isOnline = isOnline,
                     userLat = _userLocation.value?.latitude,
-                    userLng = _userLocation.value?.longitude
+                    userLng = _userLocation.value?.longitude,
+                    personalApiKey = effectivePersonalApiKey()
                 )
 
                 val byId = result.orderedStops.associateBy { it.stopId }
@@ -695,7 +792,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         endLng = result.endLng,
                         estimatedDriveMinutes = result.estimatedDriveMinutes,
                         optimizationSummary = result.summary,
-                        mapsSourcesJson = sourcesArr.toString()
+                        mapsSourcesJson = sourcesArr.toString(),
+                        routePolylineJson = RoadRoutingEngine.encodeRoutePolyline(result.routePolyline),
+                        lastOptimizedAt = System.currentTimeMillis()
                     )
                 )
                 _mapsSources.value = result.mapsSources
@@ -757,7 +856,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     // --- Active Navigation & Voice Helper ---
 
-    fun startInAppNavigation() {
+    fun startInAppNavigation(announce: Boolean = true) {
         val stops = stopsWithParcels.value
         val firstPending = stops.firstOrNull { !it.stop.isDelivered }
         if (firstPending == null) {
@@ -766,7 +865,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
         _isNavigatingRoute.value = true
         _showDeliveryPopupForStop.value = firstPending
-        announceStop(firstPending)
+        if (announce) {
+            announceStop(firstPending)
+        }
     }
 
     fun stopInAppNavigation() {
@@ -922,7 +1023,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     address = address,
                     isOnline = preferences.value.isOnlineMode,
                     nearLat = _userLocation.value?.latitude,
-                    nearLng = _userLocation.value?.longitude
+                    nearLng = _userLocation.value?.longitude,
+                    personalApiKey = effectivePersonalApiKey()
                 ) ?: return@launch
                 val currentStop = repository.getStopById(stopId) ?: return@launch
                 if (currentStop.address.equals(address.trim(), ignoreCase = true) || currentStop.latitude == null) {
@@ -1013,12 +1115,19 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     fun analyzeSingleCroppedBitmap(bitmap: Bitmap) {
         viewModelScope.launch {
             val isOnline = preferences.value.isOnlineMode
+            if (isOnline && !isUserSignedIn.value) {
+                _showLoginRequiredDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    "Il login è richiesto per utilizzare le funzioni AI ma puoi comunque tastare l'app senza effettuare alcun login"
+                )
+                return@launch
+            }
             _actionState.value = AsyncActionState.Loading(
                 if (isOnline) "Analisi AI etichetta e ricostruzione CODE39..."
                 else "Lettura OCR offline in corso..."
             )
             try {
-                val result = aiService.analyzeLabelImage(bitmap, isOnline)
+                val result = aiService.analyzeLabelImage(bitmap, isOnline, effectivePersonalApiKey())
                 val cleanCode = result.code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
                 val cleanAddress = result.address.trim()
                 val addressOrName = cleanAddress.ifBlank { result.recipientName.trim() }
@@ -1084,6 +1193,11 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             "Etichetta salvata nei Codici di oggi. Completa o verifica il CODE39."
                     }
                 )
+            } catch (e: MissingPersonalAiKeyException) {
+                _showPersonalKeyDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    e.message ?: "Configura la tua chiave Google AI Studio nel menu (o usa Offline)."
+                )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Label scan timed out", e)
                 _actionState.value = AsyncActionState.Error("Timeout analisi AI. Puoi usare la modalità Offline.")
@@ -1100,6 +1214,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         if (bitmaps.isEmpty()) return
         viewModelScope.launch {
             val isOnline = preferences.value.isOnlineMode
+            if (isOnline && !isUserSignedIn.value) {
+                _batchQueueCount.value = 0
+                _showLoginRequiredDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    "Il login è richiesto per utilizzare le funzioni AI ma puoi comunque tastare l'app senza effettuare alcun login"
+                )
+                return@launch
+            }
             val route = currentRoute.value ?: repository.ensureInitialRoute()
             _batchQueueCount.value = bitmaps.size
             _actionState.value = AsyncActionState.Loading("Scansione multipla in corso (${bitmaps.size} etichette)...")
@@ -1110,7 +1232,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
             try {
                 for (bmp in bitmaps) {
-                    val res = aiService.analyzeLabelImage(bmp, isOnline)
+                    val res = aiService.analyzeLabelImage(bmp, isOnline, effectivePersonalApiKey())
                     lastResult = res
                     val addressName = res.address.ifBlank { res.recipientName.ifBlank { "Senza indirizzo" } }
                     val cleanCode = res.code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
@@ -1199,6 +1321,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 _actionState.value = AsyncActionState.Success(
                     "Scansione completata: $processed etichette salvate nei Codici di oggi."
                 )
+            } catch (e: MissingPersonalAiKeyException) {
+                _batchQueueCount.value = 0
+                _showPersonalKeyDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    e.message ?: "Configura la tua chiave Google AI Studio nel menu (o usa Offline)."
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1271,7 +1399,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                                 cleanAddress,
                                 true,
                                 _userLocation.value?.latitude,
-                                _userLocation.value?.longitude
+                                _userLocation.value?.longitude,
+                                effectivePersonalApiKey()
                             )
                             lat = loc?.first
                             lng = loc?.second
@@ -1319,7 +1448,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             cleanAddress,
                             true,
                             _userLocation.value?.latitude,
-                            _userLocation.value?.longitude
+                            _userLocation.value?.longitude,
+                            effectivePersonalApiKey()
                         )
                         lat = loc?.first
                         lng = loc?.second
@@ -1472,8 +1602,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             var lngB: Double? = null
             if (preferences.value.isOnlineMode) {
                 try {
-                    val a = aiService.geocodeRoughCoordinates(getApplication(), pointA, true, _userLocation.value?.latitude, _userLocation.value?.longitude)
-                    val b = aiService.geocodeRoughCoordinates(getApplication(), pointB, true, _userLocation.value?.latitude, _userLocation.value?.longitude)
+                    val a = aiService.geocodeRoughCoordinates(getApplication(), pointA, true, _userLocation.value?.latitude, _userLocation.value?.longitude, effectivePersonalApiKey())
+                    val b = aiService.geocodeRoughCoordinates(getApplication(), pointB, true, _userLocation.value?.latitude, _userLocation.value?.longitude, effectivePersonalApiKey())
                     latA = a?.first; lngA = a?.second
                     latB = b?.first; lngB = b?.second
                 } catch (_: Exception) {

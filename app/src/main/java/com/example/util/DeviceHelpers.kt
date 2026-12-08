@@ -111,6 +111,38 @@ object DeviceHelpers {
         }
     }
 
+    fun openMultiStopRouteInGoogleMaps(
+        context: Context,
+        waypoints: List<Pair<Double, Double>>,
+        destinationAddressFallback: String = ""
+    ) {
+        if (waypoints.isEmpty() && destinationAddressFallback.isBlank()) {
+            Toast.makeText(context, "Nessuna fermata valida da aprire su Google Maps.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val url = if (waypoints.size == 1) {
+            val (lat, lng) = waypoints.first()
+            "https://www.google.com/maps/dir/?api=1&destination=$lat,$lng&travelmode=driving"
+        } else if (waypoints.size >= 2) {
+            val limited = waypoints.take(10)
+            val dest = limited.last()
+            val intermediate = limited.dropLast(1)
+            val waypointParam = intermediate.joinToString("|") { "${it.first},${it.second}" }
+            "https://www.google.com/maps/dir/?api=1&destination=${dest.first},${dest.second}&waypoints=${Uri.encode(waypointParam)}&travelmode=driving"
+        } else {
+            "https://www.google.com/maps/dir/?api=1&destination=${Uri.encode(destinationAddressFallback)}&travelmode=driving"
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            setPackage("com.google.android.apps.maps")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            openUrl(context, url)
+        }
+    }
+
     fun openUrl(context: Context, url: String) {
         try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {

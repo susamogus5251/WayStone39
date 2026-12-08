@@ -26,7 +26,9 @@ data class CourierRouteEntity(
     val avgStopMinutes: Int = 4,
     val estimatedDriveMinutes: Int = 0,
     val optimizationSummary: String = "",
-    val mapsSourcesJson: String = ""
+    val mapsSourcesJson: String = "",
+    val routePolylineJson: String = "",
+    val lastOptimizedAt: Long = 0L
 )
 
 @Entity(
