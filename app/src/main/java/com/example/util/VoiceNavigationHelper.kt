@@ -18,6 +18,7 @@ import java.util.Locale
 sealed interface VoiceCommand {
     data object MarkDelivered : VoiceCommand
     data object NextStop : VoiceCommand
+    data object PreviousStop : VoiceCommand
     data object CheckTrunk : VoiceCommand
     data object RepeatStop : VoiceCommand
     data object OpenMaps : VoiceCommand
@@ -41,6 +42,9 @@ class VoiceNavigationHelper(
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
+
+    private val _isSessionActive = MutableStateFlow(false)
+    val isSessionActive: StateFlow<Boolean> = _isSessionActive.asStateFlow()
 
     private val _lastHeardText = MutableStateFlow("")
     val lastHeardText: StateFlow<String> = _lastHeardText.asStateFlow()
@@ -80,6 +84,7 @@ class VoiceNavigationHelper(
 
     fun startListening(continuous: Boolean = true) {
         continuousMode = continuous
+        _isSessionActive.value = true
         consecutiveTimeouts = 0
         consecutiveErrors = 0
         ensureTtsInitialized()
@@ -88,9 +93,13 @@ class VoiceNavigationHelper(
 
     private fun startListeningInternal() {
         mainHandler.post {
-            if (!continuousMode) return@post
+            if (!continuousMode) {
+                _isSessionActive.value = false
+                return@post
+            }
             if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
                 continuousMode = false
+                _isSessionActive.value = false
                 _voiceError.value = "Riconoscimento vocale non disponibile su questo dispositivo."
                 return@post
             }
@@ -115,12 +124,14 @@ class VoiceNavigationHelper(
                 _voiceError.value = "Impossibile avviare il microfono."
                 _isListening.value = false
                 continuousMode = false
+                _isSessionActive.value = false
             }
         }
     }
 
     fun stopListening() {
         continuousMode = false
+        _isSessionActive.value = false
         mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post {
             _isListening.value = false
@@ -169,6 +180,7 @@ class VoiceNavigationHelper(
                     consecutiveTimeouts++
                     if (consecutiveTimeouts >= 6) {
                         continuousMode = false
+                        _isSessionActive.value = false
                         _voiceError.value = "Voce guida in pausa per inattività (tocca per riattivare)."
                     } else {
                         scheduleRestartIfContinuous(900L * consecutiveTimeouts)
@@ -178,6 +190,7 @@ class VoiceNavigationHelper(
                     consecutiveErrors++
                     if (consecutiveErrors >= 4) {
                         continuousMode = false
+                        _isSessionActive.value = false
                     } else {
                         scheduleRestartIfContinuous(1100L)
                     }
@@ -188,6 +201,7 @@ class VoiceNavigationHelper(
                     consecutiveErrors++
                     if (consecutiveErrors >= 3) {
                         continuousMode = false
+                        _isSessionActive.value = false
                         _voiceError.value = "Rete vocale non disponibile: voce messa in pausa."
                     } else {
                         scheduleRestartIfContinuous(2000L)
@@ -195,12 +209,17 @@ class VoiceNavigationHelper(
                 }
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                     continuousMode = false
+                    _isSessionActive.value = false
                     _voiceError.value = "Permesso microfono necessario per i comandi vocali."
                 }
                 else -> {
                     consecutiveErrors++
-                    if (consecutiveErrors >= 4) continuousMode = false
-                    else scheduleRestartIfContinuous(1500L)
+                    if (consecutiveErrors >= 4) {
+                        continuousMode = false
+                        _isSessionActive.value = false
+                    } else {
+                        scheduleRestartIfContinuous(1500L)
+                    }
                 }
             }
         }
@@ -218,6 +237,7 @@ class VoiceNavigationHelper(
                     onCommand(cmd)
                     if (cmd == VoiceCommand.PauseVoice) {
                         continuousMode = false
+                        _isSessionActive.value = false
                         return
                     }
                 }
@@ -240,6 +260,16 @@ class VoiceNavigationHelper(
         return when {
             "consegna fatta" in norm || "consegnato" in norm || "consegna completata" in norm || "fatto" == norm ->
                 VoiceCommand.MarkDelivered
+            "fermata precedente" in norm ||
+                "destinazione precedente" in norm ||
+                "stop precedente" in norm ||
+                "precedente" in norm ||
+                "torna indietro" in norm ||
+                "indietro" in norm ||
+                "quella prima" in norm ||
+                "quello prima" in norm ||
+                "fermata prima" in norm ->
+                VoiceCommand.PreviousStop
             "prossima fermata" in norm || "prossimo" in norm || "avanti" in norm || "salta" in norm ->
                 VoiceCommand.NextStop
             "baule" in norm || "bagagliaio" in norm ->
@@ -256,6 +286,8 @@ class VoiceNavigationHelper(
 
     fun release() {
         continuousMode = false
+        _isSessionActive.value = false
+        _isListening.value = false
         mainHandler.removeCallbacksAndMessages(null)
         try {
             speechRecognizer?.destroy()

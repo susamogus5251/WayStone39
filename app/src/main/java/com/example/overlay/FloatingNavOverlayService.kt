@@ -1,9 +1,11 @@
 package com.example.overlay
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
@@ -21,6 +23,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.example.MainActivity
 import com.example.R
@@ -211,6 +214,7 @@ class FloatingNavOverlayService : Service() {
     ) {
         val prevButton = view.findViewById<ImageButton>(R.id.overlay_prev_button)
         val nextButton = view.findViewById<ImageButton>(R.id.overlay_next_button)
+        val voiceButton = view.findViewById<ImageButton>(R.id.overlay_voice_button)
         val doneButton = view.findViewById<ImageButton>(R.id.overlay_done_button)
         val closeButton = view.findViewById<ImageButton>(R.id.overlay_close_button)
         val dragHeader = view.findViewById<View>(R.id.overlay_drag_header)
@@ -222,6 +226,10 @@ class FloatingNavOverlayService : Service() {
 
         nextButton.setOnClickListener {
             handleStepStop(forward = true)
+        }
+
+        voiceButton.setOnClickListener {
+            handleToggleVoice()
         }
 
         doneButton.setOnClickListener {
@@ -304,6 +312,7 @@ class FloatingNavOverlayService : Service() {
 
         soundController?.play(if (forward) WayStoneSfx.NAV_SELECT else WayStoneSfx.PEBBLE_TAP)
         WayStoneOverlayCoordinator.startTandemNav(target.id)
+        WayStoneOverlayCoordinator.armMapsExitAutoConfirm()
         DeviceHelpers.openInGoogleMaps(
             context = this,
             latitude = target.latitude,
@@ -331,6 +340,7 @@ class FloatingNavOverlayService : Service() {
             val next = remainingAfter.firstOrNull()
             if (next != null) {
                 WayStoneOverlayCoordinator.startTandemNav(next.id)
+                WayStoneOverlayCoordinator.armMapsExitAutoConfirm()
                 DeviceHelpers.openInGoogleMaps(
                     context = this@FloatingNavOverlayService,
                     latitude = next.latitude,
@@ -351,12 +361,33 @@ class FloatingNavOverlayService : Service() {
         }
     }
 
-    private fun openWayStoneRouteScreen() {
+    private fun handleToggleVoice() {
+        val hasAudio = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasAudio) {
+            Toast.makeText(
+                this,
+                "Concedi il permesso microfono per usare i comandi vocali.",
+                Toast.LENGTH_SHORT
+            ).show()
+            openWayStoneRouteScreen(requestMicPermission = true)
+            return
+        }
+        soundController?.play(WayStoneSfx.SWITCH_FLIP)
+        WayStoneOverlayCoordinator.requestVoiceToggle()
+    }
+
+    private fun openWayStoneRouteScreen(requestMicPermission: Boolean = false) {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION, WayStoneNotificationHelper.SECTION_ROUTE)
+            if (requestMicPermission) {
+                putExtra(EXTRA_REQUEST_MIC_PERMISSION, true)
+            }
         }
         try {
             startActivity(intent)
@@ -373,7 +404,8 @@ class FloatingNavOverlayService : Service() {
         val data: RouteOverlayData,
         val activeStopId: Long?,
         val isDarkMode: Boolean,
-        val soundEnabled: Boolean
+        val soundEnabled: Boolean,
+        val isVoiceListening: Boolean
     )
 
     private fun startObservingRouteAndPreferences() {
@@ -401,13 +433,15 @@ class FloatingNavOverlayService : Service() {
             combine(
                 routeDataFlow,
                 WayStoneOverlayCoordinator.activeStopId,
-                prefsRepo.preferencesFlow
-            ) { routeData, activeId, prefs ->
+                prefsRepo.preferencesFlow,
+                WayStoneOverlayCoordinator.isVoiceListening
+            ) { routeData, activeId, prefs, isVoiceListening ->
                 OverlayRenderState(
                     data = routeData,
                     activeStopId = activeId,
                     isDarkMode = prefs.isDarkMode,
-                    soundEnabled = prefs.soundEffectsEnabled
+                    soundEnabled = prefs.soundEffectsEnabled,
+                    isVoiceListening = isVoiceListening
                 )
             }.collectLatest { state ->
                 soundController?.enabled = state.soundEnabled
@@ -427,7 +461,8 @@ class FloatingNavOverlayService : Service() {
                     pendingStops = state.data.pendingStops,
                     activeStop = activeStop,
                     parcels = activeStop?.let { state.data.parcelsByStopId[it.id].orEmpty() }.orEmpty(),
-                    isDarkMode = state.isDarkMode
+                    isDarkMode = state.isDarkMode,
+                    isVoiceListening = state.isVoiceListening
                 )
 
                 val addr = activeStop?.address.orEmpty()
@@ -446,7 +481,8 @@ class FloatingNavOverlayService : Service() {
         pendingStops: List<DeliveryStopEntity>,
         activeStop: DeliveryStopEntity?,
         parcels: List<ScannedParcelEntity>,
-        isDarkMode: Boolean
+        isDarkMode: Boolean,
+        isVoiceListening: Boolean
     ) {
         val view = overlayView ?: return
         val root = view.findViewById<LinearLayout>(R.id.overlay_root)
@@ -455,6 +491,7 @@ class FloatingNavOverlayService : Service() {
         val subtitleText = view.findViewById<TextView>(R.id.overlay_destination_subtitle)
         val prevBtn = view.findViewById<ImageButton>(R.id.overlay_prev_button)
         val nextBtn = view.findViewById<ImageButton>(R.id.overlay_next_button)
+        val voiceBtn = view.findViewById<ImageButton>(R.id.overlay_voice_button)
         val doneBtn = view.findViewById<ImageButton>(R.id.overlay_done_button)
         val closeBtn = view.findViewById<ImageButton>(R.id.overlay_close_button)
 
@@ -466,6 +503,19 @@ class FloatingNavOverlayService : Service() {
         )
         nextBtn.setBackgroundResource(
             if (isDarkMode) R.drawable.bg_overlay_arrow_dark else R.drawable.bg_overlay_arrow_light
+        )
+        voiceBtn.setBackgroundResource(
+            if (isVoiceListening) {
+                if (isDarkMode) R.drawable.bg_overlay_check_dark else R.drawable.bg_overlay_check_light
+            } else {
+                if (isDarkMode) R.drawable.bg_notif_secondary_dark else R.drawable.bg_notif_secondary_light
+            }
+        )
+        voiceBtn.setImageResource(
+            if (isVoiceListening) R.drawable.ic_ws_overlay_mic else R.drawable.ic_ws_overlay_mic_off
+        )
+        voiceBtn.contentDescription = getString(
+            if (isVoiceListening) R.string.overlay_voice_on_cd else R.string.overlay_voice_off_cd
         )
         doneBtn.setBackgroundResource(
             if (isDarkMode) R.drawable.bg_overlay_check_dark else R.drawable.bg_overlay_check_light
@@ -485,6 +535,10 @@ class FloatingNavOverlayService : Service() {
 
         prevBtn.setColorFilter(emeraldColor, PorterDuff.Mode.SRC_IN)
         nextBtn.setColorFilter(emeraldColor, PorterDuff.Mode.SRC_IN)
+        voiceBtn.setColorFilter(
+            if (isVoiceListening) onEmeraldColor else primaryTextColor,
+            PorterDuff.Mode.SRC_IN
+        )
         doneBtn.setColorFilter(onEmeraldColor, PorterDuff.Mode.SRC_IN)
         closeBtn.setColorFilter(primaryTextColor, PorterDuff.Mode.SRC_IN)
 
@@ -566,6 +620,8 @@ class FloatingNavOverlayService : Service() {
     }
 
     companion object {
+        const val EXTRA_REQUEST_MIC_PERMISSION = "extra_request_mic_permission"
+
         private const val PREFS_OVERLAY_POS = "waystone_overlay_pos"
         private const val KEY_POS_X = "pos_x"
         private const val KEY_POS_Y = "pos_y"

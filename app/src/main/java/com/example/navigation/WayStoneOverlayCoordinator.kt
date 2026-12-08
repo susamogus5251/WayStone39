@@ -1,8 +1,11 @@
 package com.example.navigation
 
 import com.example.data.local.DeliveryStopEntity
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
@@ -20,6 +23,30 @@ object WayStoneOverlayCoordinator {
     private val _isOverlayServiceRunning = MutableStateFlow(false)
     val isOverlayServiceRunning: StateFlow<Boolean> = _isOverlayServiceRunning.asStateFlow()
 
+    private val _isVoiceListening = MutableStateFlow(false)
+    val isVoiceListening: StateFlow<Boolean> = _isVoiceListening.asStateFlow()
+
+    private val _voiceToggleRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val voiceToggleRequests: SharedFlow<Unit> = _voiceToggleRequests.asSharedFlow()
+
+    @Volatile
+    private var autoConfirmArmedUntilMs: Long = 0L
+
+    fun armMapsExitAutoConfirm(
+        windowMs: Long = 10_000L,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        autoConfirmArmedUntilMs = nowMs + windowMs
+    }
+
+    fun isAutoConfirmSwitchArmed(nowMs: Long = System.currentTimeMillis()): Boolean {
+        return nowMs <= autoConfirmArmedUntilMs
+    }
+
+    fun consumeAutoConfirmSwitch() {
+        autoConfirmArmedUntilMs = 0L
+    }
+
     fun startTandemNav(initialStopId: Long?) {
         _isTandemNavActive.value = true
         _activeStopId.value = initialStopId
@@ -32,10 +59,19 @@ object WayStoneOverlayCoordinator {
     fun stopTandemNav() {
         _isTandemNavActive.value = false
         _activeStopId.value = null
+        autoConfirmArmedUntilMs = 0L
     }
 
     fun setOverlayServiceRunning(running: Boolean) {
         _isOverlayServiceRunning.value = running
+    }
+
+    fun setVoiceListening(listening: Boolean) {
+        _isVoiceListening.value = listening
+    }
+
+    fun requestVoiceToggle() {
+        _voiceToggleRequests.tryEmit(Unit)
     }
 
     fun sortStopsForNavigation(stops: List<DeliveryStopEntity>): List<DeliveryStopEntity> {

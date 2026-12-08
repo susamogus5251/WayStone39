@@ -820,7 +820,9 @@ fun MapPinPickerDialog(
     isDarkTheme: Boolean,
     onCenterOnUserRequest: () -> Unit,
     onConfirmCoordinates: (Double, Double, String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    scanImagePath: String = stop.scanImagePath,
+    onInspectScanImage: (() -> Unit)? = null
 ) {
     var pickedLat by remember {
         mutableDoubleStateOf(stop.latitude ?: userLocation?.latitude ?: 45.0703)
@@ -848,6 +850,16 @@ fun MapPinPickerDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    if (scanImagePath.isNotBlank() && onInspectScanImage != null) {
+                        ScanImageThumbnailBadge(
+                            imagePath = scanImagePath,
+                            onClick = onInspectScanImage,
+                            size = 48.dp,
+                            modifier = Modifier
+                                .padding(end = 10.dp)
+                                .testTag("map_pin_scan_thumb")
+                        )
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Posiziona fermata su mappa",
@@ -866,7 +878,12 @@ fun MapPinPickerDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("map_pin_close_button")
+                    ) {
                         Icon(Icons.Filled.Close, contentDescription = "Chiudi")
                     }
                 }

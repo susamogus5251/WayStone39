@@ -93,6 +93,8 @@ import com.example.ui.components.AppIcons
 import com.example.ui.components.CreditsWatermarkFooter
 import com.example.ui.components.InAppMapPreview
 import com.example.ui.components.MapPinPickerDialog
+import com.example.ui.components.ScanImageInspectorDialog
+import com.example.ui.components.ScanImageThumbnailBadge
 import com.example.ui.components.WayStoneArtIcon
 import com.example.ui.components.WayStoneIcon
 import com.example.ui.theme.LocalWayStoneColors
@@ -128,7 +130,7 @@ fun RouteScreen(
     val hasPersonalApiKey by viewModel.hasPersonalApiKey.collectAsStateWithLifecycle()
     val learnedAddresses by viewModel.learnedAddresses.collectAsStateWithLifecycle()
 
-    val isVoiceListening by viewModel.voiceHelper.isListening.collectAsStateWithLifecycle()
+    val isVoiceListening by viewModel.voiceHelper.isSessionActive.collectAsStateWithLifecycle()
     val lastHeardSpeech by viewModel.voiceHelper.lastHeardText.collectAsStateWithLifecycle()
     val voiceError by viewModel.voiceHelper.voiceError.collectAsStateWithLifecycle()
 
@@ -141,14 +143,19 @@ fun RouteScreen(
     var showAddStopDialog by remember { mutableStateOf(false) }
     var showNewRouteDialog by remember { mutableStateOf(false) }
     var stopToPickOnMap by remember { mutableStateOf<DeliveryStopEntity?>(null) }
+    var inspectingStopItem by remember { mutableStateOf<StopWithParcels?>(null) }
     var showMapsSourcesExpanded by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasOverlayPermission by remember { mutableStateOf(DeviceHelpers.hasOverlayPermission(context)) }
+    var hasAccessibilityAutoConfirm by remember {
+        mutableStateOf(DeviceHelpers.isMapsAutoConfirmAccessibilityEnabled(context))
+    }
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = DeviceHelpers.hasOverlayPermission(context)
+                hasAccessibilityAutoConfirm = DeviceHelpers.isMapsAutoConfirmAccessibilityEnabled(context)
                 viewModel.ensureOverlayRunningIfEligible()
             }
         }
@@ -167,7 +174,7 @@ fun RouteScreen(
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) viewModel.voiceHelper.startListening(continuous = true)
+        if (granted) viewModel.setVoiceCommandsListening(true)
     }
 
     fun requestCenterOnUser() {
@@ -191,13 +198,13 @@ fun RouteScreen(
 
     fun toggleVoiceAssistant() {
         if (isVoiceListening) {
-            viewModel.voiceHelper.stopListening()
+            viewModel.setVoiceCommandsListening(false)
         } else {
             val hasAudio = ContextCompat.checkSelfPermission(
                 context, Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
             if (hasAudio) {
-                viewModel.voiceHelper.startListening(continuous = true)
+                viewModel.setVoiceCommandsListening(true)
             } else {
                 audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
@@ -522,6 +529,7 @@ fun RouteScreen(
                             preferredNavEngine = prefs.preferredNavEngine,
                             floatingOverlayEnabled = prefs.floatingOverlayEnabled,
                             hasOverlayPermission = hasOverlayPermission,
+                            hasAccessibilityAutoConfirm = hasAccessibilityAutoConfirm,
                             isVoiceListening = isVoiceListening,
                             lastHeardSpeech = lastHeardSpeech,
                             voiceError = voiceError,
@@ -530,6 +538,7 @@ fun RouteScreen(
                             onSelectNavEngine = { engine -> viewModel.setPreferredNavEngine(engine) },
                             onToggleFloatingOverlay = { enabled -> viewModel.setFloatingOverlayEnabled(enabled) },
                             onRequestOverlayPermission = { DeviceHelpers.openOverlayPermissionSettings(context) },
+                            onRequestAccessibilityAutoConfirm = { DeviceHelpers.openAccessibilitySettings(context) },
                             onShowOverlayNow = { viewModel.ensureOverlayRunningIfEligible() },
                             onStartNavigation = { viewModel.startInAppNavigation(announce = true) },
                             onOpenMultiStopGoogleMaps = {
@@ -632,6 +641,9 @@ fun RouteScreen(
                             },
                             onNavigatePreferred = { viewModel.selectActiveStop(item) },
                             preferredNavEngine = prefs.preferredNavEngine,
+                            onInspectScanImage = if (item.bestScanImagePath.isNotBlank()) {
+                                { inspectingStopItem = item }
+                            } else null,
                             onFixOnMap = { stopToPickOnMap = item.stop },
                             onDeleteStop = { viewModel.deleteStop(item.stop) }
                         )
@@ -666,6 +678,9 @@ fun RouteScreen(
     }
 
     stopToPickOnMap?.let { targetStop ->
+        val matchingItem = stopsWithParcels.firstOrNull { it.stop.id == targetStop.id }
+        val resolvedImagePath = matchingItem?.bestScanImagePath?.ifBlank { targetStop.scanImagePath }
+            ?: targetStop.scanImagePath
         MapPinPickerDialog(
             stop = targetStop,
             userLocation = userLocation,
@@ -676,7 +691,41 @@ fun RouteScreen(
                 viewModel.fixStopCoordinatesOnMap(targetStop, lat, lng, updatedAddr)
                 stopToPickOnMap = null
             },
-            onDismiss = { stopToPickOnMap = null }
+            onDismiss = { stopToPickOnMap = null },
+            scanImagePath = resolvedImagePath,
+            onInspectScanImage = if (resolvedImagePath.isNotBlank() && matchingItem != null) {
+                {
+                    stopToPickOnMap = null
+                    inspectingStopItem = matchingItem
+                }
+            } else null
+        )
+    }
+
+    inspectingStopItem?.let { currentItem ->
+        val targetItem = stopsWithParcels.firstOrNull { it.stop.id == currentItem.stop.id } ?: currentItem
+        ScanImageInspectorDialog(
+            imagePath = targetItem.bestScanImagePath,
+            initialAddress = targetItem.stop.address,
+            initialRecipient = targetItem.stop.recipientName,
+            initialPhone = targetItem.stop.phoneNumber,
+            initialDetails = targetItem.stop.notes.ifBlank {
+                targetItem.parcels.firstOrNull()?.details.orEmpty()
+            },
+            showCode39Field = false,
+            onOpenMapPin = { stopToPickOnMap = targetItem.stop },
+            onSaveCorrections = { _, addr, rec, phone, details ->
+                viewModel.correctScannedStopAndParcel(
+                    stop = targetItem.stop,
+                    parcels = targetItem.parcels,
+                    editedAddress = addr,
+                    editedRecipient = rec,
+                    editedPhone = phone,
+                    editedDetails = details
+                )
+                inspectingStopItem = null
+            },
+            onDismiss = { inspectingStopItem = null }
         )
     }
 
@@ -1018,6 +1067,7 @@ private fun NavigationAndVoiceControlBar(
     preferredNavEngine: String,
     floatingOverlayEnabled: Boolean,
     hasOverlayPermission: Boolean,
+    hasAccessibilityAutoConfirm: Boolean,
     isVoiceListening: Boolean,
     lastHeardSpeech: String,
     voiceError: String?,
@@ -1026,6 +1076,7 @@ private fun NavigationAndVoiceControlBar(
     onSelectNavEngine: (String) -> Unit,
     onToggleFloatingOverlay: (Boolean) -> Unit,
     onRequestOverlayPermission: () -> Unit,
+    onRequestAccessibilityAutoConfirm: () -> Unit,
     onShowOverlayNow: () -> Unit,
     onStartNavigation: () -> Unit,
     onOpenMultiStopGoogleMaps: () -> Unit,
@@ -1167,6 +1218,78 @@ private fun NavigationAndVoiceControlBar(
                         }
                     }
                 }
+
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    color = if (hasAccessibilityAutoConfirm) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasAccessibilityAutoConfirm) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (hasAccessibilityAutoConfirm) Icons.Filled.CheckCircle else AppIcons.Directions,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (hasAccessibilityAutoConfirm) {
+                                    "Cambio meta automatico su Maps attivo"
+                                } else {
+                                    "Conferma automatica uscita su Maps"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (hasAccessibilityAutoConfirm) {
+                                    "Conferma in automatico il popup 'Uscire dalla navigazione?' quando cambi fermata."
+                                } else {
+                                    "Attiva Accessibilità per confermare da solo 'Uscire dalla navigazione?' al cambio meta."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!hasAccessibilityAutoConfirm) {
+                            FilledTonalButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                    onRequestAccessibilityAutoConfirm()
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("enable_maps_auto_confirm_button")
+                            ) {
+                                Text("Attiva", softWrap = false, fontSize = 12.sp)
+                            }
+                        } else {
+                            Text(
+                                text = "Attivo",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag("maps_auto_confirm_active_badge")
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -1270,7 +1393,7 @@ private fun NavigationAndVoiceControlBar(
                 Text(
                     text = voiceError
                         ?: if (lastHeardSpeech.isNotBlank()) "Rilevato: \"$lastHeardSpeech\""
-                        else "Comandi: \"Consegna fatta\", \"Consegnato\", \"Prossima fermata\", \"Baule\"",
+                        else "Comandi: \"Consegna fatta\", \"Avanti\", \"Indietro\", \"Fermata precedente\", \"Baule\"",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (voiceError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1384,6 +1507,7 @@ private fun StopChecklistCard(
     onToggleParcelTrunk: (com.example.data.local.ScannedParcelEntity) -> Unit,
     onOpenGoogleMaps: () -> Unit,
     onNavigatePreferred: () -> Unit,
+    onInspectScanImage: (() -> Unit)?,
     onFixOnMap: () -> Unit,
     onDeleteStop: () -> Unit
 ) {
@@ -1469,6 +1593,15 @@ private fun StopChecklistCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+                if (item.bestScanImagePath.isNotBlank() && onInspectScanImage != null) {
+                    ScanImageThumbnailBadge(
+                        imagePath = item.bestScanImagePath,
+                        onClick = onInspectScanImage,
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .testTag("stop_scan_thumb_${stop.id}")
+                    )
                 }
                 Checkbox(
                     checked = stop.isDelivered,

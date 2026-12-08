@@ -53,7 +53,8 @@ data class DeliveryStopEntity(
     val mapsSourceUri: String = "",
     val mapsSourceTitle: String = "",
     val iceWarning: String = "",
-    val notes: String = ""
+    val notes: String = "",
+    val scanImagePath: String = ""
 )
 
 @Entity(
@@ -77,7 +78,8 @@ data class ScannedParcelEntity(
     val details: String = "",
     val ambiguousPositions: String = "", // format: "idx:A/B|idx2:0/O"
     val createdAt: Long = System.currentTimeMillis(),
-    val dayKey: String // yyyy-MM-dd
+    val dayKey: String, // yyyy-MM-dd
+    val scanImagePath: String = ""
 )
 
 @Entity(tableName = "phone_contacts")

@@ -1,7 +1,10 @@
 package com.example.data.local
 
+import android.content.Context
 import androidx.room.withTransaction
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -12,7 +15,10 @@ data class DuplicateContactPair(
     val reason: String
 )
 
-class WayStoneRepository(private val db: WayStoneDatabase) {
+class WayStoneRepository(
+    private val db: WayStoneDatabase,
+    private val appContext: Context? = null
+) {
     private val routeDao = db.courierRouteDao()
     private val stopDao = db.deliveryStopDao()
     private val parcelDao = db.scannedParcelDao()
@@ -76,14 +82,21 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
 
     suspend fun updateRoute(route: CourierRouteEntity) = routeDao.updateRoute(route)
 
-    suspend fun deleteRoute(route: CourierRouteEntity) = db.withTransaction {
-        parcelDao.unlinkParcelsForRoute(route.id)
-        stopDao.deleteStopsForRoute(route.id)
-        routeDao.deleteRoute(route)
-        val remaining = routeDao.getCurrentRouteOnce()
-        if (remaining == null) {
-            ensureInitialRoute()
+    suspend fun deleteRoute(route: CourierRouteEntity) {
+        val (candidatePaths, remainingPaths) = db.withTransaction {
+            val stopPaths = stopDao.getStopsForRouteOnce(route.id)
+                .mapNotNull { it.scanImagePath.takeIf { p -> p.isNotBlank() } }
+            parcelDao.unlinkParcelsForRoute(route.id)
+            stopDao.deleteStopsForRoute(route.id)
+            routeDao.deleteRoute(route)
+            val remaining = routeDao.getCurrentRouteOnce()
+            if (remaining == null) {
+                ensureInitialRoute()
+            }
+            val stillUsed = (stopDao.getAllImagePathsOnce() + parcelDao.getAllImagePathsOnce()).toSet()
+            stopPaths to stillUsed
         }
+        flushDeletedImages(candidatePaths, remainingPaths)
     }
 
     suspend fun getStopsForRouteOnce(routeId: Long): List<DeliveryStopEntity> =
@@ -102,20 +115,26 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
         latitude: Double? = null,
         longitude: Double? = null,
         mapsSourceUri: String = "",
-        mapsSourceTitle: String = ""
+        mapsSourceTitle: String = "",
+        scanImagePath: String = ""
     ): Long = db.withTransaction {
         val cleanAddress = address.trim()
+        val isRealAddress = cleanAddress.isNotEmpty() && !AddressNormalizer.isPlaceholderAddress(cleanAddress)
         val existingStops = stopDao.getStopsForRouteOnce(routeId)
-        val matchingStop = existingStops.firstOrNull {
-            it.address.equals(cleanAddress, ignoreCase = true) && cleanAddress.isNotEmpty()
+        val matchingStop = if (isRealAddress) {
+            existingStops.firstOrNull { it.address.equals(cleanAddress, ignoreCase = true) }
+        } else {
+            null
         }
+        val cleanImagePath = scanImagePath.trim()
         val stopId = if (matchingStop != null) {
             val updated = matchingStop.copy(
-                recipientName = matchingStop.recipientName.ifBlank { recipientName },
-                phoneNumber = matchingStop.phoneNumber.ifBlank { phoneNumber },
+                recipientName = matchingStop.recipientName.ifBlank { recipientName.trim() },
+                phoneNumber = matchingStop.phoneNumber.ifBlank { phoneNumber.trim() },
                 latitude = matchingStop.latitude ?: latitude,
                 longitude = matchingStop.longitude ?: longitude,
-                isAddressFound = matchingStop.isAddressFound || (latitude != null && longitude != null)
+                isAddressFound = matchingStop.isAddressFound || (latitude != null && longitude != null),
+                scanImagePath = matchingStop.scanImagePath.ifBlank { cleanImagePath }
             )
             stopDao.updateStop(updated)
             matchingStop.id
@@ -129,9 +148,10 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
                     phoneNumber = phoneNumber.trim(),
                     latitude = latitude,
                     longitude = longitude,
-                    isAddressFound = latitude != null && longitude != null && cleanAddress.isNotBlank(),
+                    isAddressFound = latitude != null && longitude != null && isRealAddress,
                     mapsSourceUri = mapsSourceUri,
-                    mapsSourceTitle = mapsSourceTitle
+                    mapsSourceTitle = mapsSourceTitle,
+                    scanImagePath = cleanImagePath
                 )
             )
         }
@@ -142,14 +162,15 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
                     routeId = routeId,
                     stopId = stopId,
                     code39 = code39.uppercase(Locale.ROOT),
-                    parcelName = cleanAddress.ifBlank { "Senza indirizzo" },
+                    parcelName = cleanAddress.ifBlank { "Indirizzo non rilevato" },
                     parcelType = parcelType,
                     inTrunk = inTrunk,
                     recipientName = recipientName.trim(),
                     phoneNumber = phoneNumber.trim(),
                     details = details.trim(),
                     ambiguousPositions = ambiguousPositions,
-                    dayKey = todayKey()
+                    dayKey = todayKey(),
+                    scanImagePath = cleanImagePath
                 )
             )
         }
@@ -164,7 +185,15 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
     suspend fun updateParcel(parcel: ScannedParcelEntity) = parcelDao.updateParcel(parcel)
 
     suspend fun deleteParcelsByIds(ids: List<Long>) {
-        if (ids.isNotEmpty()) parcelDao.deleteParcelsByIds(ids)
+        if (ids.isEmpty()) return
+        val (candidatePaths, remainingPaths) = db.withTransaction {
+            val doomed = parcelDao.getParcelsByIdsOnce(ids)
+            val doomedPaths = doomed.mapNotNull { it.scanImagePath.takeIf { p -> p.isNotBlank() } }
+            parcelDao.deleteParcelsByIds(ids)
+            val stillUsed = (stopDao.getAllImagePathsOnce() + parcelDao.getAllImagePathsOnce()).toSet()
+            doomedPaths to stillUsed
+        }
+        flushDeletedImages(candidatePaths, remainingPaths)
     }
 
     suspend fun getStopById(id: Long): DeliveryStopEntity? = stopDao.getStopById(id)
@@ -173,9 +202,14 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
 
     suspend fun updateStops(stops: List<DeliveryStopEntity>) = stopDao.updateStops(stops)
 
-    suspend fun deleteStop(stop: DeliveryStopEntity) = db.withTransaction {
-        parcelDao.unlinkParcelsForStop(stop.id)
-        stopDao.deleteStop(stop)
+    suspend fun deleteStop(stop: DeliveryStopEntity) {
+        val (candidatePaths, remainingPaths) = db.withTransaction {
+            parcelDao.unlinkParcelsForStop(stop.id)
+            stopDao.deleteStop(stop)
+            val stillUsed = (stopDao.getAllImagePathsOnce() + parcelDao.getAllImagePathsOnce()).toSet()
+            listOfNotNull(stop.scanImagePath.takeIf { it.isNotBlank() }) to stillUsed
+        }
+        flushDeletedImages(candidatePaths, remainingPaths)
     }
 
     suspend fun insertContact(contact: PhoneContactEntity): Long = contactDao.insertContact(contact)
@@ -237,34 +271,66 @@ class WayStoneRepository(private val db: WayStoneDatabase) {
 
     suspend fun getActiveIcyRoadsOnce(): List<IcyRoadEntity> = icyRoadDao.getActiveIcyRoadsOnce()
 
-    suspend fun archiveRouteToHistory(route: CourierRouteEntity): DeliveryHistoryEntity? = db.withTransaction {
-        val stops = stopDao.getStopsForRouteOnce(route.id)
-        val parcels = parcelDao.getParcelsForRouteOnce(route.id)
-        val deliveredStops = stops.count { it.isDelivered }
-        val totalDeliveries = if (parcels.isNotEmpty()) parcels.size else deliveredStops.coerceAtLeast(stops.size)
-        val pacchiCount = parcels.count { it.parcelType == "PACCO" }.let {
-            if (it == 0 && parcels.isEmpty()) deliveredStops else it
-        }
-        val raccomandateCount = parcels.count { it.parcelType == "RACCOMANDATA" }
+    suspend fun archiveRouteToHistory(route: CourierRouteEntity): DeliveryHistoryEntity? {
+        val archiveTime = System.currentTimeMillis()
+        val (historyEntry, candidatePaths, remainingPaths) = db.withTransaction {
+            val stops = stopDao.getStopsForRouteOnce(route.id)
+            val parcels = parcelDao.getParcelsForRouteOnce(route.id)
+            val deliveredStops = stops.count { it.isDelivered }
+            val totalDeliveries = if (parcels.isNotEmpty()) parcels.size else deliveredStops.coerceAtLeast(stops.size)
+            val pacchiCount = parcels.count { it.parcelType == "PACCO" }.let {
+                if (it == 0 && parcels.isEmpty()) deliveredStops else it
+            }
+            val raccomandateCount = parcels.count { it.parcelType == "RACCOMANDATA" }
 
-        val historyEntry = DeliveryHistoryEntity(
-            routeName = route.name,
-            totalDeliveries = totalDeliveries,
-            pacchiCount = pacchiCount,
-            raccomandateCount = raccomandateCount,
-            completedAt = System.currentTimeMillis(),
-            dayKey = todayKey()
-        )
-        historyDao.insertHistory(historyEntry)
-        routeDao.updateRoute(
-            route.copy(
-                isArchived = true,
-                isActive = false,
-                archivedAt = System.currentTimeMillis()
+            val stopPaths = stops.mapNotNull { it.scanImagePath.takeIf { p -> p.isNotBlank() } }
+            val parcelPaths = parcels.mapNotNull { it.scanImagePath.takeIf { p -> p.isNotBlank() } }
+            val unlinkedPaths = parcelDao.getUnlinkedImagePathsUpToOnce(archiveTime)
+
+            val historyEntry = DeliveryHistoryEntity(
+                routeName = route.name,
+                totalDeliveries = totalDeliveries,
+                pacchiCount = pacchiCount,
+                raccomandateCount = raccomandateCount,
+                completedAt = archiveTime,
+                dayKey = todayKey()
             )
-        )
-        ensureInitialRoute()
-        historyEntry
+            historyDao.insertHistory(historyEntry)
+            routeDao.updateRoute(
+                route.copy(
+                    isArchived = true,
+                    isActive = false,
+                    archivedAt = archiveTime
+                )
+            )
+            stopDao.clearImagePathsForRoute(route.id)
+            parcelDao.clearImagePathsForRoute(route.id)
+            parcelDao.clearUnlinkedImagePathsUpTo(archiveTime)
+            ensureInitialRoute()
+
+            val stillUsed = (stopDao.getAllImagePathsOnce() + parcelDao.getAllImagePathsOnce()).toSet()
+            Triple(historyEntry, stopPaths + parcelPaths + unlinkedPaths, stillUsed)
+        }
+        flushDeletedImages(candidatePaths, remainingPaths, purgeOrphans = true)
+        return historyEntry
+    }
+
+    private suspend fun flushDeletedImages(
+        candidatePaths: List<String>,
+        remainingDbPaths: Set<String>,
+        purgeOrphans: Boolean = false
+    ) {
+        val ctx = appContext ?: return
+        val toDelete = candidatePaths.filter { it.isNotBlank() && it !in remainingDbPaths }
+        if (toDelete.isEmpty() && !purgeOrphans) return
+        withContext(Dispatchers.IO) {
+            if (toDelete.isNotEmpty()) {
+                ScanImageStorage.flushImagesForPaths(ctx, toDelete)
+            }
+            if (purgeOrphans) {
+                ScanImageStorage.flushUnreferencedImages(ctx, remainingDbPaths)
+            }
+        }
     }
 
     suspend fun recordSingleDeliveryInHistory(

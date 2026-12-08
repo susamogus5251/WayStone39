@@ -150,4 +150,56 @@ class LabelParserOfflineTest {
         assertEquals("333 4455667", res.phoneNumber)
         assertEquals("Citofono Moretti", res.details)
     }
+
+    @Test
+    fun `street followed by scala and interno still links to cap and city`() {
+        val raw = """
+            Francesca Neri
+            Via Giuseppe Garibaldi 18
+            Scala B, Interno 4
+            10122 Torino TO
+            339 4455123
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("Via Giuseppe Garibaldi 18, 10122 Torino TO", res.address)
+        assertEquals("Francesca Neri", res.recipientName)
+        assertEquals("339 4455123", res.phoneNumber)
+        assertEquals("Scala B, Interno 4", res.details)
+    }
+
+    @Test
+    fun `sender return hub only block returns blank address instead of sender fallback`() {
+        val raw = """
+            Servizio Clienti Reso
+            Centro Logistico Filiale Nord
+            Via dell'Industria 25
+            20090 Assago MI
+            Tel: 800 123 456
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("", res.address)
+        assertEquals("", res.phoneNumber)
+    }
+
+    @Test
+    fun `postSanitizeScanResult strips courier weights dimensions fiscal codes and toll free numbers`() {
+        val dirty = com.example.ai.LabelScanResult(
+            code39 = "1234567890123",
+            ambiguousChars = emptyList(),
+            parcelType = "PACCO",
+            address = "DESTINATARIO: Via Roma 5; 10121 Torino TO - Ordine #AB991",
+            recipientName = "P.IVA 01234567890",
+            phoneNumber = "800 123 456",
+            details = "Peso: 2.4 kg • 30x20x15 cm • P.IVA 01234567890 • Citofono Rossi • Data 12/04/2026 • Bay 14",
+            usedOnlineAi = true
+        )
+
+        val clean = aiService.postSanitizeScanResult(dirty)
+        assertEquals("Via Roma 5, 10121 Torino TO", clean.address)
+        assertEquals("", clean.recipientName)
+        assertEquals("", clean.phoneNumber)
+        assertEquals("Citofono Rossi", clean.details)
+    }
 }

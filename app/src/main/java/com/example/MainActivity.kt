@@ -27,9 +27,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
 import com.example.auth.GoogleAuthGateScreen
 import com.example.auth.LoginRequiredForAiDialog
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import com.example.auth.attemptAutoSignIn
+import com.example.auth.safeFirebaseAuth
 import com.example.auth.signOutGoogleAccount
 import com.example.notifications.WayStoneNotificationHelper
+import com.example.overlay.FloatingNavOverlayService
 import com.example.ui.AsyncActionState
 import com.example.ui.NavSection
 import com.example.ui.WayStoneViewModel
@@ -112,22 +116,26 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
         setContent {
-            val auth = remember { Firebase.auth }
-            var currentUser by remember { mutableStateOf(auth.currentUser) }
-            val scope = rememberCoroutineScope()
             val activityContext = this@MainActivity
+            val auth = remember { safeFirebaseAuth(activityContext) }
+            var currentUser by remember { mutableStateOf(auth?.currentUser) }
+            val scope = rememberCoroutineScope()
             val credentialManager = remember(activityContext) { CredentialManager.create(activityContext) }
 
             DisposableEffect(auth) {
-                val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-                    currentUser = firebaseAuth.currentUser
+                if (auth == null) {
+                    onDispose {}
+                } else {
+                    val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+                        currentUser = firebaseAuth.currentUser
+                    }
+                    auth.addAuthStateListener(listener)
+                    onDispose { auth.removeAuthStateListener(listener) }
                 }
-                auth.addAuthStateListener(listener)
-                onDispose { auth.removeAuthStateListener(listener) }
             }
 
-            LaunchedEffect(Unit) {
-                if (auth.currentUser == null) {
+            LaunchedEffect(auth) {
+                if (auth != null && auth.currentUser == null) {
                     attemptAutoSignIn(
                         context = activityContext,
                         credentialManager = credentialManager,
@@ -144,7 +152,7 @@ class MainActivity : ComponentActivity() {
             if (signedInUid == null && !skippedLogin) {
                 WayStoneTheme(darkTheme = false) {
                     GoogleAuthGateScreen(
-                        onAuthSuccess = { currentUser = auth.currentUser },
+                        onAuthSuccess = { currentUser = auth?.currentUser },
                         onSkipLogin = { skippedLogin = true }
                     )
                 }
@@ -153,6 +161,17 @@ class MainActivity : ComponentActivity() {
                 key(vmKey) {
                     val vm: WayStoneViewModel = viewModel(key = vmKey)
                     val prefs by vm.preferences.collectAsStateWithLifecycle()
+
+                    val micPermissionLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestPermission()
+                    ) { granted ->
+                        if (granted) {
+                            vm.setVoiceCommandsListening(true)
+                            Toast.makeText(activityContext, "Comandi vocali attivati", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(activityContext, "Permesso microfono negato", Toast.LENGTH_SHORT).show()
+                        }
+                    }
 
                     LaunchedEffect(intentDispatchNonce) {
                         val targetSection = latestIntentState?.getStringExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
@@ -164,6 +183,18 @@ class MainActivity : ComponentActivity() {
                             WayStoneNotificationHelper.SECTION_ROUTE -> {
                                 vm.selectSection(NavSection.ROUTE)
                                 latestIntentState?.removeExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
+                            }
+                        }
+                        if (latestIntentState?.getBooleanExtra(FloatingNavOverlayService.EXTRA_REQUEST_MIC_PERMISSION, false) == true) {
+                            latestIntentState?.removeExtra(FloatingNavOverlayService.EXTRA_REQUEST_MIC_PERMISSION)
+                            val granted = ContextCompat.checkSelfPermission(
+                                activityContext,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                vm.setVoiceCommandsListening(true)
+                            } else {
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             }
                         }
                     }

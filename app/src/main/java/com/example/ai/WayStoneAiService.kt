@@ -212,19 +212,19 @@ class WayStoneAiService {
                 })
                 put("address", JSONObject().apply {
                     put("type", "STRING")
-                    put("description", "ONLY recipient (DESTINATARIO/A/TO/CONSEGNA) Italian delivery street, number, CAP, city. Strictly IGNORE sender (MITTENTE/MITT/DA/FROM/SPEDITORE/RESO) address.")
+                    put("description", "ONLY final RECEIVER (DESTINATARIO/A/TO/CONSEGNA/SHIP TO/DELIVER TO) Italian delivery street, civic number, CAP, city. Return empty string if absent or uncertain. STRICTLY IGNORE sender/return/hub/depot/carrier addresses (MITTENTE/MITT/DA/FROM/SPEDITORE/RESO/RETURN/FILIALE/DEPOSITO).")
                 })
                 put("recipientName", JSONObject().apply {
                     put("type", "STRING")
-                    put("description", "ONLY recipient name. Strictly IGNORE sender name/company in MITTENTE/FROM/DA.")
+                    put("description", "ONLY final receiver name. Empty if absent; strictly ignore sender/company/carrier names in MITTENTE/FROM/DA/RESO.")
                 })
                 put("phoneNumber", JSONObject().apply {
                     put("type", "STRING")
-                    put("description", "ONLY recipient phone number; empty if absent or if only sender phone is visible.")
+                    put("description", "ONLY receiver phone number; empty if absent or if only sender/customer-service phone appears.")
                 })
                 put("details", JSONObject().apply {
                     put("type", "STRING")
-                    put("description", "ONLY recipient delivery notes (citofono, piano, scala, int, cancello, contrassegno). Empty if none; IGNORE sender data, weight, dates, bay/hub codes.")
+                    put("description", "ONLY useful courier delivery notes for receiver drop-off (citofono, campanello, piano, scala, int, cancello, portineria, custode, contrassegno, orario). Empty if none; strictly ignore sender data, weights, dimensions, dates, bay/line/hub/depot codes, VAT/P.IVA, order/invoice/SKU/tracking numbers, emails, URLs.")
                 })
             })
             put("required", JSONArray().put("code39").put("parcelType").put("address"))
@@ -377,13 +377,14 @@ class WayStoneAiService {
             throw MissingPersonalAiKeyException()
         }
 
-        // Token-minimal telegraphic Italian prompt + 768px 1-tile JPEG, strictly ignoring sender (mittente)
+        // Token-minimal telegraphic Italian prompt + 768px 1-tile JPEG, strictly isolating receiver delivery data
         val compactPrompt =
-            "Estrai etichetta corriere IT JSON. IGNORA COMPLETAMENTE mittente (MITTENTE/MITT/DA/FROM/SPEDITORE/RESO): estrai SOLO dati DESTINATARIO (DEST/A/TO/CONSEGNA). " +
+            "Estrai etichetta corriere IT JSON. REGOLA CRITICA: estrai SOLO il vero DESTINATARIO finale (DEST/DESTINATARIO/CONSEGNA A/SHIP TO/DELIVER TO). " +
+                "IGNORA COMPLETAMENTE mittente, reso, magazzino, filiale, hub, corriere, servizio clienti (MITTENTE/MITT/DA/FROM/SPEDITORE/RESO/RETURN/HUB/DEPOSITO): se visibile solo il mittente lascia address vuoto. " +
                 "code39 (13 car 0-9 A-Z - . $ / + %, segnala ambigui 0/O 1/I 5/S 8/B); " +
                 "parcelType (RACCOMANDATA se Racc/A.R./Atti/AG else PACCO); " +
-                "address (SOLO via, civico, CAP, citta destinatario); recipientName (SOLO destinatario); phoneNumber (SOLO tel destinatario, vuoto se assente); " +
-                "details (SOLO citofono/piano/scala/int/cancello/contrassegno/note consegna destinatario; NO dati mittente, peso, date, codici baia/linea/hub)."
+                "address (SOLO via/piazza, civico, CAP, citta destinatario, zero dati extra); recipientName (SOLO nome destinatario); phoneNumber (SOLO tel destinatario, no numeri verdi/mittente); " +
+                "details (SOLO citofono/piano/scala/int/cancello/portineria/contrassegno/orario consegna; IGNORA peso, misure, date, colli, ordine, fattura, P.IVA, CF, codici baia/linea/hub/sort, email, siti)."
 
         val jsonText = callPersonalGeminiJson(
             apiKey = personalApiKey,
@@ -409,17 +410,19 @@ class WayStoneAiService {
             } else null
         }
 
-        return LabelScanResult(
-            code39 = rawCode,
-            ambiguousChars = ambiguousList,
-            parcelType = obj.optString("parcelType", "PACCO").let {
-                if (it == "RACCOMANDATA") "RACCOMANDATA" else "PACCO"
-            },
-            address = obj.optString("address", "").trim(),
-            recipientName = obj.optString("recipientName", "").trim(),
-            phoneNumber = obj.optString("phoneNumber", "").trim(),
-            details = sanitizeDeliveryDetails(obj.optString("details", "")),
-            usedOnlineAi = true
+        return postSanitizeScanResult(
+            LabelScanResult(
+                code39 = rawCode,
+                ambiguousChars = ambiguousList,
+                parcelType = obj.optString("parcelType", "PACCO").let {
+                    if (it == "RACCOMANDATA") "RACCOMANDATA" else "PACCO"
+                },
+                address = obj.optString("address", ""),
+                recipientName = obj.optString("recipientName", ""),
+                phoneNumber = obj.optString("phoneNumber", ""),
+                details = obj.optString("details", ""),
+                usedOnlineAi = true
+            )
         )
     }
 
@@ -487,29 +490,31 @@ class WayStoneAiService {
             }
         }
 
-        val phoneRegex = Regex("(?:\\+39|0039)?\\s*(?:3\\d{2}|0\\d{1,3})[\\s\\-\\.]?\\d{3,4}[\\s\\-\\.]?\\d{3,4}")
-        val mobilePhoneRegex = Regex("(?:\\+39|0039)?\\s*3\\d{2}[\\s\\-\\.]?\\d{3,4}[\\s\\-\\.]?\\d{3,4}")
+        val phoneRegex = Regex("(?<!\\d)(?:\\+39|0039)?\\s*(?:3\\d{2}|0\\d{1,3})[\\s\\-\\.]?\\d{3,4}[\\s\\-\\.]?\\d{3,4}(?!\\d)")
+        val mobilePhoneRegex = Regex("(?<!\\d)(?:\\+39|0039)?\\s*3\\d{2}[\\s\\-\\.]?\\d{3,4}[\\s\\-\\.]?\\d{3,4}(?!\\d)")
         val streetRegex = Regex(
-            "(?i)(?:\\b(?:via|viale|piazza|piazzetta|piazzale|corso|strada|vicolo|vico|largo|lungomare|lungotevere|lungarno|circonvallazione|salita|discesa|traversa|localita|località|frazione|borgata|borgo|contrada|rione)|\\b(?:v\\.le|p\\.zza|p\\.za|c\\.so|l\\.go|loc\\.|fraz\\.|c\\.da|s\\.s\\.|s\\.p\\.)(?=\\s)).*"
+            "(?i)(?:\\b(?:via|viale|piazza|piazzetta|piazzale|corso|strada|vicolo|vico|largo|lungomare|lungotevere|lungarno|circonvallazione|salita|discesa|traversa|localita|località|frazione|borgata|borgo|contrada|rione|rotonda|galleria|corte|cascina|parco|residence|calle|fondamenta|zona\\s+ind(?:ustriale)?)|\\b(?:v\\.le|v\\.lo|p\\.zza|p\\.za|p\\.le|c\\.so|l\\.go|str\\.|vic\\.|trav\\.|loc\\.|fraz\\.|c\\.da|s\\.s\\.|s\\.p\\.|s\\.r\\.|ss\\s?\\d+|sp\\s?\\d+|sr\\s?\\d+)(?=\\s)).*"
         )
-        val capRegex = Regex("(?:IT-)?\\b\\d{5}(?:\\s*-\\s*|\\s+)[A-Za-zÀ-ÿ'\\s()]{2,}")
+        val capRegex = Regex(
+            "(?:IT-)?\\b\\d{5}(?:\\s*-\\s*|\\s+)(?!(?:KG|GR|GRAMMI|CM|MM|PZ|PEZZI|COLL[OI]|ORDINE|ORDER|RIF|LDV|AWB|EUR|EURO)\\b)[A-Za-zÀ-ÿ'\\s()]{2,}"
+        )
         val detailKeywords = listOf(
             "CITOFONO", "CAMPANELLO", "PIANO", "SCALA", "INTERNO", "INT.",
-            "CANCELLO", "PORTINERIA", "CUSTODE", "CONTRASSEGNO", "INDICAZIONI",
+            "CANCELLO", "PORTINERIA", "CUSTODE", "CONTRASSEGNO", "COD ", "INDICAZIONI",
             "NOTE", "LASCIARE", "CONSEGNARE", "CHIAMARE", "SUONARE",
-            "PALAZZINA", "CORTILE", "PRESSO", "C/O", "ORARIO"
+            "PALAZZINA", "CORTILE", "PRESSO", "C/O", "ORARIO", "LOCKER", "FERMOPOSTA", "PUNTO POSTE"
         )
         val nonNameStartRegex = Regex(
-            "^\\s*(?:TEL|CELL|FAX|MAIL|E-?MAIL|P\\.?\\s*IVA|C\\.?\\s*F|COD\\.?\\s*FISC|ORDINE|RIF|TRACKING|SPEDIZIONE|PESO|WEIGHT|DATA|CORRIERE|CITOFONO|CAMPANELLO|PIANO|SCALA|INTERNO|INT|CANCELLO|CONTRASSEGNO|NOTE|INDICAZIONI|ORARIO|CONSEGNARE|LASCIARE|SUONARE|CHIAMARE|POSTE\\s+ITALIANE|SDA\\s+EXPRESS|BRT\\s+CORRIERE|GLS\\s+ITALY|DHL\\s+EXPRESS|INPOST|CRONO)\\b",
+            "^\\s*(?:TEL|CELL|FAX|MAIL|E-?MAIL|P\\.?\\s*IVA|C\\.?\\s*F|COD\\.?\\s*FISC|ORDINE|ORDER|FATTURA|INVOICE|DDT|LDV|AWB|RIF|SKU|LOTTO|TRACKING|SPEDIZIONE|PESO|WEIGHT|DIMENSIONI|DATA|CORRIERE|COLLO|COLLI|CITOFONO|CAMPANELLO|PIANO|SCALA|INTERNO|INT|CANCELLO|PORTINERIA|CUSTODE|CONTRASSEGNO|NOTE|INDICAZIONI|ORARIO|CONSEGNARE|LASCIARE|SUONARE|CHIAMARE|POSTE\\s+ITALIANE|SDA\\s+EXPRESS|BRT\\s+CORRIERE|GLS\\s+ITALY|DHL\\s+EXPRESS|UPS|FEDEX|TNT|INPOST|CRONO|SERVIZIO\\s+CLIENTI|ASSISTENZA)\\b",
             RegexOption.IGNORE_CASE
         )
 
         val inlineHeaderSplitRegex = Regex(
-            "(?:\\s*\\|\\s*|\\s+)(?=(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|RETURN\\s+TO|RESO\\s+A|DESTINATARIO|DEST\\.?|CONSEGNARE\\s+A|CONSEGNA\\s+A|SHIP\\s+TO|DELIVER\\s+TO|RECIPIENT)\\s*[:\\-])",
+            "(?:\\s*\\|\\s*|\\s+)(?=(?:(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|RETURN\\s+TO|RESO\\s+A|IN\\s+CASO\\s+DI\\s+MANCATA\\s+CONSEGNA|INDIRIZZO\\s+DI\\s+CONSEGNA|PRESSO\\s+DESTINATARIO|DESTINATARIO|DESTINAZIONE|DEST\\.?|CONSEGNARE\\s+A|CONSEGNA\\s+A|SPEDIRE\\s+A|SHIP\\s+TO|DELIVER\\s+TO|RECIPIENT)(?:\\s*[:\\-]|\\s+))|(?:(?:FROM|DA|TO|A)\\s*[:\\-]))",
             RegexOption.IGNORE_CASE
         )
         val senderHeaderRegex = Regex(
-            "^\\s*(?:(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|ORDINE\\s+DA|RETURN\\s+TO|RESO\\s+A|SENDER|SHIPPER)(?:\\s*[:\\-]|\\s+|$)|(?:FROM|DA|RESO)(?:\\s*[:\\-]|\\s*$))",
+            "^\\s*(?:(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|ORDINE\\s+DA|RETURN\\s+TO|RESO\\s+A|RESTITUIRE\\s+A|IN\\s+CASO\\s+DI\\s+MANCATA\\s+CONSEGNA|SE\\s+NON\\s+RECAPITATO|SENDER|SHIPPER)(?:\\s*[:\\-]|\\s+|$)|(?:FROM|DA|RESO)(?:\\s*[:\\-]|\\s*$))",
             RegexOption.IGNORE_CASE
         )
         val recipientHeaderRegex = Regex(
@@ -517,7 +522,7 @@ class WayStoneAiService {
             RegexOption.IGNORE_CASE
         )
         val senderCorporateHintRegex = Regex(
-            "(?i)\\b(s\\.r\\.l\\.?|srl|s\\.p\\.a\\.?|spa|s\\.a\\.s\\.?|snc|logistic|logistica|magazzino|warehouse|fulfillment|amazon|zalando|vinted|ebay|p\\.\\s*iva|servizio\\s+clienti|res[oi]|return)\\b"
+            "(?i)\\b(s\\.r\\.l\\.?|srl|s\\.p\\.a\\.?|spa|s\\.a\\.s\\.?|snc|logistic|logistica|magazzino|filiale|deposito|piattaforma|smistamento|warehouse|fulfillment|amazon|zalando|vinted|ebay|temu|shein|p\\.?\\s*iva|servizio\\s+clienti|assistenza|sede\\s+legale|res[oi]|return|hub)\\b"
         )
 
         val preprocessedLines = rawText
@@ -584,7 +589,8 @@ class WayStoneAiService {
             val isStreet = streetRegex.containsMatchIn(line)
             val isCap = capRegex.containsMatchIn(line)
             val isPhone = phoneRegex.containsMatchIn(line) && line.count { it.isDigit() } >= 6
-            val isDetail = detailKeywords.any { line.contains(it, ignoreCase = true) }
+            val isDetail = detailKeywords.any { line.contains(it, ignoreCase = true) } &&
+                !senderCorporateHintRegex.containsMatchIn(line)
             val isNoise = line == best13 || isLogisticsPackageNoise(line) || line.count { it.isLetter() } < 3
 
             val shouldStartNewBlock = when {
@@ -622,16 +628,47 @@ class WayStoneAiService {
                     (if (s.hasStreet) 4 else 0) + (if (s.hasCap) 4 else 0) + s.lines.size
                 }
             } else {
-                val addressCandidates = nonSenderSections.filter { it.hasStreet || it.hasCap }
+                val addressCandidates = nonSenderSections.filter { s ->
+                    (s.hasStreet || s.hasCap) &&
+                        !s.lines.all { isLogisticsPackageNoise(it) || senderCorporateHintRegex.containsMatchIn(it) }
+                }
                 when {
-                    addressCandidates.isEmpty() -> nonSenderSections.lastOrNull()
-                    addressCandidates.size == 1 -> addressCandidates.first()
+                    addressCandidates.isEmpty() -> {
+                        nonSenderSections.lastOrNull { it.hasStreet || it.hasCap }
+                    }
+                    addressCandidates.size == 1 -> {
+                        val sole = addressCandidates.first()
+                        val hasStrongCorporateSenderOnly = sole.lines.any {
+                            Regex("(?i)\\b(res[oi]|return|servizio\\s+clienti|sede\\s+legale|filiale\\s+di\\s+partenza|centro\\s+logistico|smistamento)\\b")
+                                .containsMatchIn(it)
+                        }
+                        if (hasStrongCorporateSenderOnly && !sole.lines.any { mobilePhoneRegex.containsMatchIn(it) }) {
+                            null
+                        } else {
+                            sole
+                        }
+                    }
                     else -> addressCandidates.withIndex().maxByOrNull { (idx, s) ->
                         var score = 0
                         if (s.hasStreet && s.hasCap) score += 20 else score += 10
-                        if (s.lines.any { l -> detailKeywords.any { l.contains(it, ignoreCase = true) } }) score += 8
-                        if (s.lines.any { mobilePhoneRegex.containsMatchIn(it) }) score += 4
-                        if (s.lines.any { senderCorporateHintRegex.containsMatchIn(it) }) score -= 12
+                        if (s.lines.any { l ->
+                                detailKeywords.any { l.contains(it, ignoreCase = true) } &&
+                                    !senderCorporateHintRegex.containsMatchIn(l)
+                            }
+                        ) score += 8
+                        if (s.lines.any { mobilePhoneRegex.containsMatchIn(it) }) score += 6
+                        val hasPersonalName = s.lines.any { l ->
+                            !streetRegex.containsMatchIn(l) &&
+                                !capRegex.containsMatchIn(l) &&
+                                !phoneRegex.containsMatchIn(l) &&
+                                !nonNameStartRegex.containsMatchIn(l) &&
+                                !senderCorporateHintRegex.containsMatchIn(l) &&
+                                !isLogisticsPackageNoise(l) &&
+                                l.count { it.isLetter() } >= 4 &&
+                                l.count { it.isDigit() } <= 2
+                        }
+                        if (hasPersonalName) score += 5
+                        if (s.lines.any { senderCorporateHintRegex.containsMatchIn(it) }) score -= 18
                         score += idx * 6 // Prefer lower/later block when top block is unlabelled sender
                         score
                     }?.value
@@ -642,7 +679,10 @@ class WayStoneAiService {
         val targetLines = chosenSection?.lines.orEmpty()
         val targetText = targetLines.joinToString("\n")
 
-        val detectedPhone = phoneRegex.find(targetText)?.value?.replace(Regex("\\s+"), " ")?.trim() ?: ""
+        val detectedPhone = phoneRegex.findAll(targetText)
+            .map { it.value.replace(Regex("\\s+"), " ").trim() }
+            .firstOrNull { !isTollFreeOrServiceNumber(it) }
+            ?: ""
 
         val addressLines = mutableListOf<String>()
         var inlineNameCandidate = ""
@@ -654,30 +694,30 @@ class WayStoneAiService {
                 if (cleanPrefix.isNotBlank() &&
                     inlineNameCandidate.isBlank() &&
                     !nonNameStartRegex.containsMatchIn(cleanPrefix) &&
+                    !senderCorporateHintRegex.containsMatchIn(cleanPrefix) &&
+                    !isLogisticsPackageNoise(cleanPrefix) &&
                     cleanPrefix.count { it.isLetter() } >= 4 &&
                     cleanPrefix.count { it.isDigit() } <= 2
                 ) {
                     inlineNameCandidate = cleanPrefix
                 }
-                val cleanStreetPart = line.substring(streetMatch.range.first)
-                    .replace(Regex("(?i)\\s*[-•,]?\\s*(?:TEL\\.?|CELL\\.?)\\s*[:\\-]?\\s*" + phoneRegex.pattern + ".*$"), "")
-                    .trim()
-                    .trimEnd('-', ',', ' ')
-                if (cleanStreetPart.isNotBlank()) addressLines.add(cleanStreetPart)
-
-                val next = targetLines.getOrNull(i + 1)
-                if (next != null && capRegex.containsMatchIn(next)) {
-                    val cleanNext = next
-                        .replace(Regex("(?i)\\s*[-•,]?\\s*(?:TEL\\.?|CELL\\.?)\\s*[:\\-]?\\s*" + phoneRegex.pattern + ".*$"), "")
-                        .trim()
-                        .trimEnd('-', ',', ' ')
-                    if (cleanNext.isNotBlank()) addressLines.add(cleanNext)
+                val cleanStreetPart = stripTrailingAddressClutter(line.substring(streetMatch.range.first), phoneRegex)
+                if (cleanStreetPart.isNotBlank() && !isLogisticsPackageNoise(cleanStreetPart)) {
+                    addressLines.add(cleanStreetPart)
                 }
-            } else if (addressLines.isEmpty() && capRegex.containsMatchIn(line)) {
-                val cleanCap = line
-                    .replace(Regex("(?i)\\s*[-•,]?\\s*(?:TEL\\.?|CELL\\.?)\\s*[:\\-]?\\s*" + phoneRegex.pattern + ".*$"), "")
-                    .trim()
-                    .trimEnd('-', ',', ' ')
+
+                // Scan forward in targetLines until we find a CAP line (allowing detail lines like Scala/Int between street and CAP)
+                for (j in (i + 1) until targetLines.size) {
+                    val ahead = targetLines[j]
+                    if (streetRegex.containsMatchIn(ahead)) break
+                    if (capRegex.containsMatchIn(ahead) && !isLogisticsPackageNoise(ahead)) {
+                        val cleanCapPart = stripTrailingAddressClutter(ahead, phoneRegex)
+                        if (cleanCapPart.isNotBlank()) addressLines.add(cleanCapPart)
+                        break
+                    }
+                }
+            } else if (addressLines.isEmpty() && capRegex.containsMatchIn(line) && !isLogisticsPackageNoise(line)) {
+                val cleanCap = stripTrailingAddressClutter(line, phoneRegex)
                 if (cleanCap.isNotBlank()) addressLines.add(cleanCap)
             }
         }
@@ -688,6 +728,7 @@ class WayStoneAiService {
                 !capRegex.containsMatchIn(line) &&
                 !phoneRegex.containsMatchIn(line) &&
                 !nonNameStartRegex.containsMatchIn(line) &&
+                !senderCorporateHintRegex.containsMatchIn(line) &&
                 !isLogisticsPackageNoise(line) &&
                 line != best13 &&
                 !line.contains("RACCOMANDATA", ignoreCase = true) &&
@@ -696,22 +737,121 @@ class WayStoneAiService {
         }?.trim()?.takeIf { it.isNotBlank() } ?: inlineNameCandidate
 
         val rawDetails = targetLines.filter { l ->
-            detailKeywords.any { k -> l.contains(k, ignoreCase = true) } &&
+            !senderCorporateHintRegex.containsMatchIn(l) &&
+                detailKeywords.any { k -> l.contains(k, ignoreCase = true) } &&
                 !(streetRegex.containsMatchIn(l) && !listOf("CITOFONO", "CAMPANELLO", "PIANO", "SCALA", "INTERNO", "INT.", "CANCELLO", "PORTINERIA", "CONTRASSEGNO").any { l.contains(it, ignoreCase = true) })
         }.joinToString(" • ")
-        val details = sanitizeDeliveryDetails(rawDetails)
 
-        return LabelScanResult(
-            code39 = best13,
-            ambiguousChars = ambiguousList.take(5),
-            parcelType = parcelType,
-            address = detectedAddress,
-            recipientName = recipient,
-            phoneNumber = detectedPhone,
-            details = details,
-            rawText = rawText,
-            usedOnlineAi = false
+        return postSanitizeScanResult(
+            LabelScanResult(
+                code39 = best13,
+                ambiguousChars = ambiguousList.take(5),
+                parcelType = parcelType,
+                address = detectedAddress,
+                recipientName = recipient,
+                phoneNumber = detectedPhone,
+                details = rawDetails,
+                rawText = rawText,
+                usedOnlineAi = false
+            )
         )
+    }
+
+    internal fun postSanitizeScanResult(raw: LabelScanResult): LabelScanResult {
+        val cleanPhone = sanitizePhoneNumber(raw.phoneNumber)
+        val cleanRecipient = sanitizeRecipientName(raw.recipientName)
+        val cleanAddress = sanitizeExtractedAddress(raw.address)
+        val cleanDetails = sanitizeDeliveryDetails(raw.details)
+        return raw.copy(
+            code39 = raw.code39.uppercase(Locale.ROOT).trim(),
+            parcelType = if (raw.parcelType == "RACCOMANDATA") "RACCOMANDATA" else "PACCO",
+            address = cleanAddress,
+            recipientName = cleanRecipient,
+            phoneNumber = cleanPhone,
+            details = cleanDetails
+        )
+    }
+
+    internal fun sanitizeExtractedAddress(raw: String): String {
+        if (raw.isBlank()) return ""
+        val senderRejectRegex = Regex(
+            "(?i)^\\s*(?:MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|RETURN\\s+TO|RESO\\s+A|RESTITUIRE\\s+A|FROM|DA|SEDE\\s+LEGALE|FILIALE|DEPOSITO|CENTRO\\s+LOGISTICO|SMISTAMENTO)\\b"
+        )
+        val stripPrefixRegex = Regex(
+            "(?i)^\\s*(?:INDIRIZZO\\s+DI\\s+CONSEGNA|PRESSO\\s+DESTINATARIO|DESTINATARIO|DESTINAZIONE|DEST\\.?|CONSEGNARE\\s+A|CONSEGNA\\s+A|SPEDIRE\\s+A|SHIP\\s+TO|DELIVER\\s+TO|RECIPIENT|TO|A)\\s*[:\\-]+\\s*"
+        )
+        val phonePattern = Regex("(?<!\\d)(?:\\+39|0039)?\\s*(?:3\\d{2}|0\\d{1,3})[\\s\\-\\.]?\\d{3,4}[\\s\\-\\.]?\\d{3,4}(?!\\d)")
+
+        val parts = raw.lines()
+            .flatMap { it.split(';') }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .mapNotNull { segment ->
+                if (senderRejectRegex.containsMatchIn(segment)) return@mapNotNull null
+                val withoutPrefix = segment.replace(stripPrefixRegex, "").trim()
+                val cleaned = stripTrailingAddressClutter(withoutPrefix, phonePattern)
+                if (cleaned.isBlank() ||
+                    senderRejectRegex.containsMatchIn(cleaned) ||
+                    isLogisticsPackageNoise(cleaned)
+                ) {
+                    null
+                } else {
+                    cleaned
+                }
+            }
+        return parts.distinct().joinToString(", ").trim()
+    }
+
+    internal fun sanitizeRecipientName(raw: String): String {
+        if (raw.isBlank()) return ""
+        val cleaned = raw
+            .replace(Regex("(?i)^\\s*(?:DESTINATARIO|DEST\\.?|RECIPIENT|CONSEGNARE\\s+A|SPEDIRE\\s+A|SHIP\\s+TO|DELIVER\\s+TO|A|TO)\\s*[:\\-]+\\s*"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.isBlank()) return ""
+        if (Regex("(?i)^\\s*(?:MITTENTE|MITT\\.?|FROM|DA|SPEDITORE|RETURN|RESO|P\\.?\\s*IVA|C\\.?\\s*F|ORDINE|ORDER|FATTURA|DDT|LDV|AWB|TRACKING|PESO|WEIGHT|HUB|DEPOSITO|FILIALE)\\b").containsMatchIn(cleaned)) {
+            return ""
+        }
+        if (cleaned.contains('@') || cleaned.contains("http", ignoreCase = true) || cleaned.contains("www.", ignoreCase = true)) {
+            return ""
+        }
+        if (isLogisticsPackageNoise(cleaned)) return ""
+        if (cleaned.count { it.isLetter() } < 3) return ""
+        if (cleaned.count { it.isDigit() } > 4) return ""
+        return cleaned
+    }
+
+    internal fun sanitizePhoneNumber(raw: String): String {
+        if (raw.isBlank()) return ""
+        if (Regex("(?i)\\b(?:MITTENTE|MITT\\.?|SERVIZIO\\s+CLIENTI|ASSISTENZA|NUMERO\\s+VERDE)\\b").containsMatchIn(raw)) {
+            return ""
+        }
+        if (isTollFreeOrServiceNumber(raw)) return ""
+        val phoneRegex = Regex("(?<!\\d)(?:\\+39|0039)?\\s*(?:3\\d{2}|0\\d{1,3})[\\s\\-\\.]?\\d{3,4}[\\s\\-\\.]?\\d{3,4}(?!\\d)")
+        val match = phoneRegex.find(raw)?.value?.replace(Regex("\\s+"), " ")?.trim() ?: return ""
+        return if (isTollFreeOrServiceNumber(match)) "" else match
+    }
+
+    private fun isTollFreeOrServiceNumber(phone: String): Boolean {
+        val digits = phone.filter { it.isDigit() }
+            .removePrefix("0039")
+            .removePrefix("39")
+        return digits.startsWith("800") ||
+            digits.startsWith("803") ||
+            digits.startsWith("848") ||
+            digits.startsWith("199") ||
+            digits.startsWith("892") ||
+            digits.startsWith("899")
+    }
+
+    private fun stripTrailingAddressClutter(line: String, phoneRegex: Regex): String {
+        return line
+            .replace(Regex("(?i)\\s*[-•,|]?\\s*(?:TEL\\.?|CELL\\.?|TELEFONO|PHONE)\\s*[:\\-]?\\s*" + phoneRegex.pattern + ".*$"), "")
+            .replace(Regex("(?i)\\s*[-•,|]?\\s*(?:P\\.?\\s*IVA|C\\.?\\s*F\\.?|COD\\.?\\s*FISC\\.?|ORDINE|ORDER|FATTURA|INVOICE|DDT|LDV|AWB|RIF\\.?|SKU|PESO|WEIGHT|COLL[OI]|BAY|BAIA|LINEA|HUB)\\s*[:\\-#]?\\s*[A-Z0-9._\\-/]+.*$"), "")
+            .replace(Regex("(?i)\\s+[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}.*$"), "")
+            .replace(Regex("(?i)\\s+(?:https?://|www\\.)\\S+.*$"), "")
+            .trim()
+            .trimEnd('-', ',', ';', ' ')
     }
 
     private fun sanitizeDeliveryDetails(raw: String): String {
@@ -735,17 +875,27 @@ class WayStoneAiService {
         if (t.isEmpty()) return true
         val upper = t.uppercase(Locale.ROOT)
 
-        if (Regex("^\\d+(?:[.,]\\d+)?\\s*(?:G|GR|GRAMMI|KG|LB|OZ|CM|MM|M)$").matches(upper)) return true
+        if (upper.contains('@') && Regex("[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}").containsMatchIn(upper)) return true
+        if (upper.contains("HTTP://") || upper.contains("HTTPS://") || upper.contains("WWW.")) return true
+
+        if (Regex("^\\d+(?:[.,]\\d+)?\\s*(?:G|GR|GRAMMI|KG|LB|OZ|CM|MM|M|VOL)$").matches(upper)) return true
         if (Regex("^\\d+(?:[.,]\\d+)?\\s*[X×]\\s*\\d+(?:[.,]\\d+)?(?:\\s*[X×]\\s*\\d+(?:[.,]\\d+)?)?(?:\\s*(?:CM|MM))?$").matches(upper)) return true
-        if (Regex("^(?:PESO|WEIGHT|WT)[:\\s]*\\d+(?:[.,]\\d+)?\\s*(?:G|GR|KG|LB)?$").matches(upper)) return true
+        if (Regex("^(?:PESO|WEIGHT|WT|DIM(?:ENSIONI)?|VOL(?:UME)?)[:\\s]*\\d+(?:[.,]\\d+)?(?:\\s*(?:G|GR|KG|LB|CM|MM))?.*$").matches(upper)) return true
 
         if (Regex("^(?:LUN|MAR|MER|GIO|VEN|SAB|DOM|MON|TUE|WED|THU|FRI|SAT|SUN)\\s+\\d{1,2}[-/][A-Z0-9]{2,4}(?:[-/]\\d{2,4})?$").matches(upper)) return true
         if (Regex("^\\d{1,2}[-/](?:GEN|FEB|MAR|APR|MAG|GIU|LUG|AGO|SET|OTT|NOV|DIC|JAN|MAY|JUN|JUL|AUG|SEP|OCT|DEC)(?:[-/]\\d{2,4})?$").matches(upper)) return true
+        if (Regex("^(?:SPEDITO\\s+IL|DATA\\s+SPEDIZIONE|PRINT(?:ED)?\\s+ON|DATA)[:\\s]*\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4}.*$").matches(upper)) return true
+
+        if (Regex("^(?:P\\.?\\s*IVA|PARTITA\\s+IVA|C\\.?\\s*F\\.?|COD\\.?\\s*FISC(?:ALE)?|REA|SDI|PEC)\\b.*$").matches(upper)) return true
+        if (Regex("^(?:ORDINE|ORDER|FATTURA|INVOICE|DDT|LDV|AWB|SKU|LOTTO|TRACKING|RIF\\.?\\s*(?:ORDINE|CLIENTE|MITT)?|RIFERIMENTO)\\s*[:\\-#]?\\s*[A-Z0-9._\\-/]+.*$").matches(upper)) return true
+        if (Regex("^(?:COLLO|COLLI|PZ|PEZZI)\\s*[:\\-#]?\\s*\\d+(?:\\s*/\\s*\\d+)?$").matches(upper)) return true
+        if (Regex("^(?:PRESSO|C/O)\\s+(?:MAGAZZINO|HUB|DEPOSITO|FILIALE|PIATTAFORMA|SEDE).*$").matches(upper)) return true
+        if (Regex("^(?:MITTENTE|MITT\\.?|FROM|SPEDITORE|RESO|RETURN|SERVIZIO\\s+CLIENTI|ASSISTENZA)\\b.*$").matches(upper)) return true
 
         if (upper.contains('_') && !upper.contains(' ')) return true
         if (Regex("^[A-Z0-9]{1,6}(?:[-_][A-Z0-9]{1,8}){2,}$").matches(upper)) return true
         if (Regex("^\\d{1,3}[A-Z]{1,3}$").matches(upper)) return true
-        if (Regex("^(?:LIN|LINEA|BAY|BAIA|HUB|PRG|SORT|DEP|ZONA|ZONE|TRK|BOX|PLT|COLLO|COLLI)[-_: ]*\\d{1,4}[A-Z]?$").matches(upper)) return true
+        if (Regex("^(?:LIN|LINEA|BAY|BAIA|HUB|PRG|SORT|DEP|DEPOSITO|FILIALE|ZONA|ZONE|TRK|BOX|PLT|COLLO|COLLI)[-_: ]*\\d{1,4}[A-Z]?$").matches(upper)) return true
         if (Regex("^[A-Z]{2,5}\\d{1,4}[A-Z]?$").matches(upper) && !upper.startsWith("INT")) return true
 
         return false

@@ -5,8 +5,12 @@ import com.example.ai.MissingPersonalAiKeyException
 import com.example.ai.WayStoneAiService
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.UserPreferences
+import com.example.navigation.MapsExitConfirmMatcher
 import com.example.navigation.WayStoneOverlayCoordinator
 import com.example.util.DeviceHelpers
+import com.example.util.VoiceCommand
+import com.example.util.VoiceNavigationHelper
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -187,5 +191,92 @@ class FloatingNavTandemTest {
         WayStoneOverlayCoordinator.stopTandemNav()
         assertFalse(WayStoneOverlayCoordinator.isTandemNavActive.value)
         assertNull(WayStoneOverlayCoordinator.activeStopId.value)
+    }
+
+    @Test
+    fun overlayCoordinator_voiceListeningAndToggleRequestSync() = runBlocking {
+        assertFalse(WayStoneOverlayCoordinator.isVoiceListening.value)
+
+        WayStoneOverlayCoordinator.setVoiceListening(true)
+        assertTrue(WayStoneOverlayCoordinator.isVoiceListening.value)
+
+        val received = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val collector = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+            WayStoneOverlayCoordinator.voiceToggleRequests.collect {
+                if (!received.isCompleted) received.complete(Unit)
+            }
+        }
+        try {
+            WayStoneOverlayCoordinator.requestVoiceToggle()
+            kotlinx.coroutines.withTimeout(2_000L) {
+                received.await()
+            }
+        } finally {
+            collector.cancel()
+            WayStoneOverlayCoordinator.setVoiceListening(false)
+        }
+        assertFalse(WayStoneOverlayCoordinator.isVoiceListening.value)
+    }
+
+    @Test
+    fun voiceNavigationHelper_parsesPreviousAndNextStopCommands() {
+        val context = RuntimeEnvironment.getApplication()
+        val helper = VoiceNavigationHelper(context) {}
+        try {
+            assertEquals(VoiceCommand.PreviousStop, helper.parseCommand("Indietro"))
+            assertEquals(VoiceCommand.PreviousStop, helper.parseCommand("vai alla fermata precedente"))
+            assertEquals(VoiceCommand.PreviousStop, helper.parseCommand("torna indietro"))
+            assertEquals(VoiceCommand.PreviousStop, helper.parseCommand("destinazione precedente"))
+
+            assertEquals(VoiceCommand.NextStop, helper.parseCommand("Avanti"))
+            assertEquals(VoiceCommand.NextStop, helper.parseCommand("prossima fermata"))
+            assertEquals(VoiceCommand.MarkDelivered, helper.parseCommand("Consegna fatta"))
+        } finally {
+            helper.release()
+        }
+    }
+
+    @Test
+    fun mapsExitConfirmMatcher_matchesExitNavigationDialogsAndPositiveButtonsOnly() {
+        assertTrue(
+            MapsExitConfirmMatcher.isExitNavigationPromptText(
+                listOf("Uscire dalla navigazione?", "Vuoi interrompere la navigazione attuale?")
+            )
+        )
+        assertTrue(
+            MapsExitConfirmMatcher.isExitNavigationPromptText(
+                listOf("Exit navigation?", "Are you sure you want to exit navigation?")
+            )
+        )
+        assertFalse(
+            MapsExitConfirmMatcher.isExitNavigationPromptText(
+                listOf("Segnala autovelox mobile", "Conferma posizione")
+            )
+        )
+
+        assertTrue(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Sì"))
+        assertTrue(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Esci"))
+        assertTrue(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Continua"))
+        assertTrue(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Yes"))
+        assertTrue(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Exit"))
+
+        assertFalse(MapsExitConfirmMatcher.isPositiveConfirmButtonText("No"))
+        assertFalse(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Annulla"))
+        assertFalse(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Cancel"))
+        assertFalse(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Indietro"))
+    }
+
+    @Test
+    fun overlayCoordinator_autoConfirmWindowArmsExpiresAndConsumes() {
+        val t0 = 1_000_000L
+        assertFalse(WayStoneOverlayCoordinator.isAutoConfirmSwitchArmed(t0))
+
+        WayStoneOverlayCoordinator.armMapsExitAutoConfirm(windowMs = 5_000L, nowMs = t0)
+        assertTrue(WayStoneOverlayCoordinator.isAutoConfirmSwitchArmed(t0 + 2_000L))
+        assertFalse(WayStoneOverlayCoordinator.isAutoConfirmSwitchArmed(t0 + 6_000L))
+
+        WayStoneOverlayCoordinator.armMapsExitAutoConfirm(windowMs = 10_000L, nowMs = t0)
+        WayStoneOverlayCoordinator.consumeAutoConfirmSwitch()
+        assertFalse(WayStoneOverlayCoordinator.isAutoConfirmSwitchArmed(t0 + 100L))
     }
 }

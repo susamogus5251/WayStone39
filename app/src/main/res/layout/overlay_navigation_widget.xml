@@ -44,10 +44,21 @@
 
         <View
             android:id="@+id/overlay_drag_pill"
-            android:layout_width="26dp"
+            android:layout_width="20dp"
             android:layout_height="4dp"
-            android:layout_marginEnd="8dp"
+            android:layout_marginEnd="6dp"
             android:background="@drawable/bg_overlay_drag_pill" />
+
+        <ImageButton
+            android:id="@+id/overlay_voice_button"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_notif_secondary_dark"
+            android:contentDescription="@string/overlay_voice_off_cd"
+            android:padding="7dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_ws_overlay_mic_off" />
 
         <ImageButton
             android:id="@+id/overlay_done_button"

@@ -26,6 +26,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -113,6 +114,8 @@ import com.example.ui.BatchCropSpec
 import com.example.ui.WayStoneViewModel
 import com.example.ui.components.AppIcons
 import com.example.ui.components.CreditsWatermarkFooter
+import com.example.ui.components.ScanImageInspectorDialog
+import com.example.ui.components.ScanImageThumbnailBadge
 import com.example.ui.components.WayStoneArtIcon
 import com.example.ui.components.WayStoneIcon
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -163,6 +166,7 @@ fun ScannerCode39Screen(
     var showCameraBatch by remember { mutableStateOf(false) }
     var galleryCropQueue by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var galleryUriQueue by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var showDraftImageInspector by remember { mutableStateOf(false) }
     val pickerMaxItems = remember { resolveSafePhotoPickerMaxItems() }
 
     LaunchedEffect(draft.isEditorOpen) {
@@ -500,6 +504,44 @@ fun ScannerCode39Screen(
                             }
                         }
 
+                        if (draft.scanImagePath.isNotBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { showDraftImageInspector = true }
+                                    .testTag("scanner_draft_scan_row")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(8.dp)
+                                ) {
+                                    ScanImageThumbnailBadge(
+                                        imagePath = draft.scanImagePath,
+                                        onClick = { showDraftImageInspector = true },
+                                        size = 48.dp,
+                                        modifier = Modifier.testTag("scanner_draft_scan_thumb")
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Foto originale allegata",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Tocca per ingrandire l'etichetta o correggere i campi",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         OutlinedTextField(
                             value = draft.code39,
                             onValueChange = { raw ->
@@ -790,6 +832,31 @@ fun ScannerCode39Screen(
             dismissButton = {
                 TextButton(onClick = { viewModel.dismissContactSuggestion() }) { Text("No, solo codice") }
             }
+        )
+    }
+
+    if (showDraftImageInspector && draft.scanImagePath.isNotBlank()) {
+        ScanImageInspectorDialog(
+            imagePath = draft.scanImagePath,
+            initialCode39 = draft.code39,
+            initialAddress = draft.addressName,
+            initialRecipient = draft.recipientName,
+            initialPhone = draft.phoneNumber,
+            initialDetails = draft.details,
+            showCode39Field = true,
+            onSaveCorrections = { code, addr, rec, phone, details ->
+                viewModel.updateScannerDraft {
+                    it.copy(
+                        code39 = Code39Encoder.sanitizeCode39(code).take(20).ifBlank { it.code39 },
+                        addressName = addr,
+                        recipientName = rec,
+                        phoneNumber = phone,
+                        details = details
+                    )
+                }
+                showDraftImageInspector = false
+            },
+            onDismiss = { showDraftImageInspector = false }
         )
     }
 }

@@ -69,6 +69,8 @@ import androidx.compose.runtime.LaunchedEffect
 import com.example.ui.WayStoneViewModel
 import com.example.ui.components.AppIcons
 import com.example.ui.components.CreditsWatermarkFooter
+import com.example.ui.components.ScanImageInspectorDialog
+import com.example.ui.components.ScanImageThumbnailBadge
 import com.example.ui.components.WayStoneArtIcon
 import com.example.ui.components.WayStoneIcon
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -96,6 +98,7 @@ fun CodesScreen(
     var searchQuery by remember { mutableStateOf("") }
     val selectedIds = remember { mutableStateListOf<Long>() }
     var editingParcel by remember { mutableStateOf<ScannedParcelEntity?>(null) }
+    var inspectingParcel by remember { mutableStateOf<ScannedParcelEntity?>(null) }
 
     LaunchedEffect(allParcels) {
         val valid = allParcels.mapTo(HashSet(allParcels.size)) { it.id }
@@ -315,6 +318,7 @@ fun CodesScreen(
                         viewModel.toggleParcelInTrunk(parcel)
                     },
                     onEdit = { editingParcel = parcel },
+                    onInspectImage = { inspectingParcel = parcel },
                     onExportPng = {
                         scope.launch {
                             val uri = withContext(Dispatchers.IO) {
@@ -350,6 +354,7 @@ fun CodesScreen(
                             viewModel.toggleParcelInTrunk(parcel)
                         },
                         onEdit = { editingParcel = parcel },
+                        onInspectImage = { inspectingParcel = parcel },
                         onExportPng = {
                             scope.launch {
                                 val uri = withContext(Dispatchers.IO) {
@@ -371,11 +376,44 @@ fun CodesScreen(
     editingParcel?.let { parcel ->
         EditParcelDialog(
             parcel = parcel,
+            onInspectImage = if (parcel.scanImagePath.isNotBlank()) {
+                {
+                    editingParcel = null
+                    inspectingParcel = parcel
+                }
+            } else null,
             onDismiss = { editingParcel = null },
             onSave = { updated ->
                 viewModel.updateParcel(updated)
                 editingParcel = null
             }
+        )
+    }
+
+    inspectingParcel?.let { p ->
+        val freshParcel = allParcels.firstOrNull { it.id == p.id } ?: p
+        ScanImageInspectorDialog(
+            imagePath = freshParcel.scanImagePath,
+            initialCode39 = freshParcel.code39,
+            initialAddress = if (freshParcel.parcelName.equals("Indirizzo non rilevato", ignoreCase = true)) {
+                ""
+            } else freshParcel.parcelName,
+            initialRecipient = freshParcel.recipientName,
+            initialPhone = freshParcel.phoneNumber,
+            initialDetails = freshParcel.details,
+            showCode39Field = true,
+            onSaveCorrections = { code, addr, rec, phone, details ->
+                viewModel.correctScannedParcel(
+                    parcel = freshParcel,
+                    editedCode39 = code,
+                    editedAddress = addr,
+                    editedRecipient = rec,
+                    editedPhone = phone,
+                    editedDetails = details
+                )
+                inspectingParcel = null
+            },
+            onDismiss = { inspectingParcel = null }
         )
     }
 }
@@ -387,6 +425,7 @@ private fun SavedParcelRowCard(
     onToggleSelect: () -> Unit,
     onToggleTrunk: () -> Unit,
     onEdit: () -> Unit,
+    onInspectImage: () -> Unit,
     onExportPng: () -> Unit
 ) {
     val semantic = LocalWayStoneColors.current
@@ -406,6 +445,15 @@ private fun SavedParcelRowCard(
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = isSelected, onCheckedChange = { onToggleSelect() })
+                if (parcel.scanImagePath.isNotBlank()) {
+                    ScanImageThumbnailBadge(
+                        imagePath = parcel.scanImagePath,
+                        onClick = onInspectImage,
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .testTag("parcel_scan_thumb_${parcel.id}")
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = parcel.code39,
@@ -477,6 +525,7 @@ private fun SavedParcelRowCard(
 @Composable
 private fun EditParcelDialog(
     parcel: ScannedParcelEntity,
+    onInspectImage: (() -> Unit)?,
     onDismiss: () -> Unit,
     onSave: (ScannedParcelEntity) -> Unit
 ) {
@@ -492,6 +541,27 @@ private fun EditParcelDialog(
         title = { Text("Modifica codice salvato") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onInspectImage != null && parcel.scanImagePath.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        ScanImageThumbnailBadge(
+                            imagePath = parcel.scanImagePath,
+                            onClick = onInspectImage,
+                            modifier = Modifier.testTag("edit_parcel_scan_thumb")
+                        )
+                        OutlinedButton(
+                            onClick = onInspectImage,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("edit_parcel_open_photo_button")
+                        ) {
+                            Text("Apri foto scansione", softWrap = false)
+                        }
+                    }
+                }
                 OutlinedTextField(value = code, onValueChange = { code = Code39Encoder.sanitizeCode39(it) }, label = { Text("Codice CODE39") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nome / Indirizzo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = recipient, onValueChange = { recipient = it }, label = { Text("Destinatario") }, singleLine = true, modifier = Modifier.fillMaxWidth())

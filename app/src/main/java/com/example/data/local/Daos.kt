@@ -63,6 +63,12 @@ interface DeliveryStopDao {
 
     @Query("DELETE FROM delivery_stops WHERE routeId = :routeId")
     suspend fun deleteStopsForRoute(routeId: Long)
+
+    @Query("UPDATE delivery_stops SET scanImagePath = '' WHERE routeId = :routeId")
+    suspend fun clearImagePathsForRoute(routeId: Long)
+
+    @Query("SELECT scanImagePath FROM delivery_stops WHERE scanImagePath != ''")
+    suspend fun getAllImagePathsOnce(): List<String>
 }
 
 @Dao
@@ -88,6 +94,9 @@ interface ScannedParcelDao {
     @Update
     suspend fun updateParcel(parcel: ScannedParcelEntity)
 
+    @Query("SELECT * FROM scanned_parcels WHERE id IN (:ids)")
+    suspend fun getParcelsByIdsOnce(ids: List<Long>): List<ScannedParcelEntity>
+
     @Query("DELETE FROM scanned_parcels WHERE id IN (:ids)")
     suspend fun deleteParcelsByIds(ids: List<Long>)
 
@@ -96,6 +105,18 @@ interface ScannedParcelDao {
 
     @Query("UPDATE scanned_parcels SET stopId = NULL WHERE stopId = :stopId")
     suspend fun unlinkParcelsForStop(stopId: Long)
+
+    @Query("UPDATE scanned_parcels SET scanImagePath = '' WHERE routeId = :routeId")
+    suspend fun clearImagePathsForRoute(routeId: Long)
+
+    @Query("SELECT scanImagePath FROM scanned_parcels WHERE routeId IS NULL AND createdAt <= :upToTimestamp AND scanImagePath != ''")
+    suspend fun getUnlinkedImagePathsUpToOnce(upToTimestamp: Long): List<String>
+
+    @Query("UPDATE scanned_parcels SET scanImagePath = '' WHERE routeId IS NULL AND createdAt <= :upToTimestamp")
+    suspend fun clearUnlinkedImagePathsUpTo(upToTimestamp: Long)
+
+    @Query("SELECT scanImagePath FROM scanned_parcels WHERE scanImagePath != ''")
+    suspend fun getAllImagePathsOnce(): List<String>
 
     @Delete
     suspend fun deleteParcel(parcel: ScannedParcelEntity)
