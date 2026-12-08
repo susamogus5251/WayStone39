@@ -3,14 +3,18 @@ package com.example
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import com.example.auth.findActivity
 import com.example.data.local.UserPreferences
 import com.example.data.local.WayStoneRepository
 import com.example.ui.AutoArchiveScheduler
 import com.example.update.GitHubUpdateManager
 import com.example.update.UpdateSchedulerHelper
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -20,6 +24,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.File
+import java.security.MessageDigest
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
@@ -46,16 +52,154 @@ class UpdateAndAuthTest {
     }
 
     @Test
+    fun appVersion_isBumpedTo1_2() {
+        assertEquals("1.2", BuildConfig.VERSION_NAME)
+        assertEquals(3, BuildConfig.VERSION_CODE)
+    }
+
+    @Test
     fun compareVersions_handlesTagsPreReleasesAndPatchSegments() {
         assertEquals("1.2.3", GitHubUpdateManager.normalizeVersionTag("v1.2.3"))
         assertEquals("2.0", GitHubUpdateManager.normalizeVersionTag("V2.0"))
+        assertEquals("1.3", GitHubUpdateManager.normalizeVersionTag("WayStone39-v1.3"))
+        assertEquals("1.4.2", GitHubUpdateManager.normalizeVersionTag("release-1.4.2"))
 
+        assertTrue(GitHubUpdateManager.compareVersions("v1.3", BuildConfig.VERSION_NAME) > 0)
         assertTrue(GitHubUpdateManager.compareVersions("v1.1.0", "1.0") > 0)
         assertTrue(GitHubUpdateManager.compareVersions("1.0.1", "1.0") > 0)
         assertTrue(GitHubUpdateManager.compareVersions("2.0", "1.9.9") > 0)
-        assertEquals(0, GitHubUpdateManager.compareVersions("v1.0.0", "1.0"))
+        assertEquals(0, GitHubUpdateManager.compareVersions("v1.2.0", "1.2"))
         assertTrue(GitHubUpdateManager.compareVersions("1.0-beta1", "1.0") < 0)
         assertTrue(GitHubUpdateManager.compareVersions("0.9.5", "1.0") < 0)
+    }
+
+    @Test
+    fun parseReleaseObjectAndArray_selectsHighestNonDraftAndPrefersReleaseApk() {
+        val draftRelease = JSONObject(
+            """
+            {
+              "tag_name": "v9.9.9",
+              "draft": true,
+              "html_url": "https://github.com/susamogus5251/WayStone39/releases/tag/v9.9.9"
+            }
+            """.trimIndent()
+        )
+        val olderRelease = JSONObject(
+            """
+            {
+              "tag_name": "v1.2",
+              "draft": false,
+              "html_url": "https://github.com/susamogus5251/WayStone39/releases/tag/v1.2",
+              "assets": []
+            }
+            """.trimIndent()
+        )
+        val newerRelease = JSONObject(
+            """
+            {
+              "tag_name": "v1.3",
+              "name": "WayStone39 1.3",
+              "body": "Nuove funzioni corriere",
+              "draft": false,
+              "html_url": "https://github.com/susamogus5251/WayStone39/releases/tag/v1.3",
+              "assets": [
+                {
+                  "name": "checksums.txt",
+                  "size": 128,
+                  "state": "uploaded",
+                  "content_type": "text/plain",
+                  "browser_download_url": "https://github.com/susamogus5251/WayStone39/releases/download/v1.3/checksums.txt"
+                },
+                {
+                  "name": "app-debug.apk",
+                  "size": 9000000,
+                  "state": "uploaded",
+                  "content_type": "application/vnd.android.package-archive",
+                  "browser_download_url": "https://github.com/susamogus5251/WayStone39/releases/download/v1.3/app-debug.apk"
+                },
+                {
+                  "name": "WayStone39-v1.3-release.apk",
+                  "size": 14500000,
+                  "state": "uploaded",
+                  "digest": "sha256:abcdef0123456789",
+                  "content_type": "application/vnd.android.package-archive",
+                  "browser_download_url": "https://github.com/susamogus5251/WayStone39/releases/download/v1.3/WayStone39-v1.3-release.apk"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val picked = GitHubUpdateManager.parseReleasesArray(
+            JSONArray().put(draftRelease).put(olderRelease).put(newerRelease)
+        )
+        assertNotNull(picked)
+        assertEquals("v1.3", picked!!.tagName)
+        assertEquals("1.3", picked.versionName)
+        assertTrue(picked.hasDirectApk)
+        assertEquals("WayStone39-v1.3-release.apk", picked.apkAssetName)
+        assertEquals(
+            "https://github.com/susamogus5251/WayStone39/releases/download/v1.3/WayStone39-v1.3-release.apk",
+            picked.apkDownloadUrl
+        )
+        assertEquals(14500000L, picked.apkSizeBytes)
+        assertEquals("abcdef0123456789", picked.apkSha256)
+    }
+
+    @Test
+    fun webFallbackParser_extractsTagAndApkFromGitHubReleaseHtml() {
+        val tag = GitHubUpdateManager.extractTagFromReleaseUrl(
+            "https://github.com/susamogus5251/WayStone39/releases/tag/v1.3.1?foo=bar"
+        )
+        assertEquals("v1.3.1", tag)
+
+        val html = """
+            <div>
+              <a href="/susamogus5251/WayStone39/releases/download/v1.3.1/WayStone39-v1.3.1-release.apk">APK</a>
+              <a href="/susamogus5251/WayStone39/archive/refs/tags/v1.3.1.zip">Source</a>
+            </div>
+        """.trimIndent()
+        val release = GitHubUpdateManager.parseReleaseHtmlFallback(
+            tagName = tag,
+            releaseUrl = "https://github.com/susamogus5251/WayStone39/releases/tag/v1.3.1",
+            html = html
+        )
+        assertEquals("1.3.1", release.versionName)
+        assertTrue(release.hasDirectApk)
+        assertEquals(
+            "https://github.com/susamogus5251/WayStone39/releases/download/v1.3.1/WayStone39-v1.3.1-release.apk",
+            release.apkDownloadUrl
+        )
+    }
+
+    @Test
+    fun apkValidationAndInstallIntent_verifyZipMagicSha256AndFileProviderUri() {
+        val appContext: Context = RuntimeEnvironment.getApplication()
+        val updatesDir = GitHubUpdateManager.updatesDir(appContext)
+        val validApk = File(updatesDir, "WayStone39-1.3.apk")
+        val apkBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04) + ByteArray(64) { 0x2A }
+        validApk.writeBytes(apkBytes)
+
+        val expectedSha = MessageDigest.getInstance("SHA-256")
+            .digest(apkBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        assertTrue(GitHubUpdateManager.isValidApkFile(validApk, apkBytes.size.toLong(), expectedSha))
+        assertFalse(GitHubUpdateManager.isValidApkFile(validApk, apkBytes.size.toLong(), "0000badsha"))
+
+        val htmlErrorFile = File(updatesDir, "error.apk")
+        htmlErrorFile.writeText("<html><body>GitHub 404 Not Found</body></html>")
+        assertFalse(GitHubUpdateManager.isValidApkFile(htmlErrorFile))
+
+        val installIntent = GitHubUpdateManager.buildInstallApkIntent(appContext, validApk)
+        assertEquals(Intent.ACTION_VIEW, installIntent.action)
+        assertEquals("application/vnd.android.package-archive", installIntent.type)
+        assertTrue((installIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+        assertEquals("content", installIntent.data?.scheme)
+        assertEquals("${appContext.packageName}.fileprovider", installIntent.data?.authority)
+
+        validApk.delete()
+        htmlErrorFile.delete()
     }
 
     @Test

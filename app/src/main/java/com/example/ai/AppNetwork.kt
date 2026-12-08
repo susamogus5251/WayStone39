@@ -41,4 +41,14 @@ object AppNetwork {
             .readTimeout(8, TimeUnit.SECONDS)
             .build()
     }
+
+    val downloadClient: OkHttpClient by lazy {
+        baseClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.MINUTES)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 }

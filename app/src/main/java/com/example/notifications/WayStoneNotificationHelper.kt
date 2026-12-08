@@ -29,6 +29,7 @@ object WayStoneNotificationHelper {
     const val UPDATE_CHANNEL_ID = "waystone_app_updates"
     const val UPDATE_NOTIFICATION_ID = 3903
     const val EXTRA_OPEN_SECTION = "extra_open_section"
+    const val EXTRA_OPEN_UPDATE_DIALOG = "extra_open_update_dialog"
     const val SECTION_SCANNER = "SCANNER"
     const val SECTION_ROUTE = "ROUTE"
     const val ACTION_DISABLE_NOTIFICATION = "com.example.notifications.ACTION_DISABLE_NOTIFICATION"
@@ -321,12 +322,23 @@ object WayStoneNotificationHelper {
         }
 
         val targetUrl = releaseUrl.ifBlank { GitHubUpdateManager.RELEASES_PAGE_URL }
+        val openInAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_UPDATE_DIALOG, true)
+        }
+        val openInAppPendingIntent = PendingIntent.getActivity(
+            context,
+            3904,
+            openInAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val openReleaseIntent = Intent(Intent.ACTION_VIEW, targetUrl.toUri()).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
         val openReleasePendingIntent = PendingIntent.getActivity(
             context,
-            3904,
+            3906,
             openReleaseIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -335,13 +347,15 @@ object WayStoneNotificationHelper {
         val notification = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_ws_notif_stone)
             .setContentTitle("Aggiornamento WayStone39 disponibile")
-            .setContentText("Nuova release GitHub ($cleanVersion). Tocca per aprire e installare preservando i dati.")
+            .setContentText("Nuova release GitHub ($cleanVersion). Tocca per scaricare e aggiornare.")
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(
-                    "Nuova release GitHub ($cleanVersion) pronta. Tocca per aprire la pagina release e aggiornare senza perdere giri, codici o impostazioni."
+                    "Nuova release GitHub ($cleanVersion) pronta. Tocca per scaricare e installare l'aggiornamento direttamente in WayStone39 senza perdere dati."
                 )
             )
-            .setContentIntent(openReleasePendingIntent)
+            .setContentIntent(openInAppPendingIntent)
+            .addAction(0, "Scarica e installa", openInAppPendingIntent)
+            .addAction(0, "Apri GitHub", openReleasePendingIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()

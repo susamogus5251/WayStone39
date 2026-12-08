@@ -53,6 +53,8 @@ import com.example.ui.screens.PhonebookScreen
 import com.example.ui.screens.RouteScreen
 import com.example.ui.screens.ScannerCode39Screen
 import com.example.ui.theme.WayStoneTheme
+import com.example.update.GitHubUpdateManager
+import com.example.update.UpdateCheckState
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
 import com.example.util.WayStoneSoundController
@@ -185,6 +187,13 @@ class MainActivity : ComponentActivity() {
                                 latestIntentState?.removeExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
                             }
                         }
+                        if (latestIntentState?.getBooleanExtra(WayStoneNotificationHelper.EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
+                            latestIntentState?.removeExtra(WayStoneNotificationHelper.EXTRA_OPEN_UPDATE_DIALOG)
+                            vm.openUpdateDialog()
+                            if (vm.updateCheckState.value is UpdateCheckState.Idle) {
+                                vm.checkForUpdatesManually()
+                            }
+                        }
                         if (latestIntentState?.getBooleanExtra(FloatingNavOverlayService.EXTRA_REQUEST_MIC_PERMISSION, false) == true) {
                             latestIntentState?.removeExtra(FloatingNavOverlayService.EXTRA_REQUEST_MIC_PERMISSION)
                             val granted = ContextCompat.checkSelfPermission(
@@ -236,6 +245,7 @@ fun WayStoneApp(
     val showPersonalKeyDialog by viewModel.showPersonalKeyDialog.collectAsStateWithLifecycle()
     val showLoginRequiredDialog by viewModel.showLoginRequiredDialog.collectAsStateWithLifecycle()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+    val updateInstallState by viewModel.updateInstallState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
     val learnedAddresses by viewModel.learnedAddresses.collectAsStateWithLifecycle()
     val showLearnedArchiveDialog by viewModel.showLearnedArchiveDialog.collectAsStateWithLifecycle()
@@ -248,6 +258,12 @@ fun WayStoneApp(
     val context = LocalContext.current
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val soundController = remember(context) { WayStoneSoundController(context) }
+
+    val installPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onUnknownSourcesPermissionReturned()
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -568,7 +584,15 @@ fun WayStoneApp(
             AppUpdateDialog(
                 prefs = prefs,
                 updateCheckState = updateCheckState,
+                updateInstallState = updateInstallState,
                 onCheckNow = { viewModel.checkForUpdatesManually() },
+                onDownloadAndInstall = { viewModel.downloadAndInstallUpdate() },
+                onGrantInstallPermissionAndInstall = {
+                    installPermissionLauncher.launch(
+                        GitHubUpdateManager.buildInstallPermissionIntent(context)
+                    )
+                },
+                onRetryInstallApk = { viewModel.retryInstallApk() },
                 onSaveSchedule = { enabled, frequencyHours, hour, minute ->
                     viewModel.setUpdateSchedule(enabled, frequencyHours, hour, minute)
                 },

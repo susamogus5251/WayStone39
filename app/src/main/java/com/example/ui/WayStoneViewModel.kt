@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.R
 import com.example.ai.AmbiguousChar
 import com.example.ai.LabelScanResult
@@ -43,6 +44,7 @@ import com.example.notifications.WayStoneNotificationHelper
 import com.example.overlay.FloatingNavOverlayService
 import com.example.update.GitHubUpdateManager
 import com.example.update.UpdateCheckState
+import com.example.update.UpdateInstallState
 import com.example.update.UpdateSchedulerHelper
 import com.example.util.DeviceHelpers
 import com.example.util.UserCoordinates
@@ -69,6 +71,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -354,10 +357,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     private var draftSyncJob: Job? = null
     private var batchScanJob: Job? = null
     private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
     private val backgroundGeocodeSemaphore = Semaphore(2)
 
     private val _updateCheckState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
     val updateCheckState: StateFlow<UpdateCheckState> = _updateCheckState.asStateFlow()
+
+    private val _updateInstallState = MutableStateFlow<UpdateInstallState>(UpdateInstallState.Idle)
+    val updateInstallState: StateFlow<UpdateInstallState> = _updateInstallState.asStateFlow()
 
     private val _showUpdateDialog = MutableStateFlow(false)
     val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
@@ -404,13 +411,16 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             startAutoArchiveWatcher()
         }
         viewModelScope.launch {
-            // Wait briefly for initial DataStore emission before scheduling/checking due updates
-            delay(1500L)
-            val initialPrefs = preferences.value
+            GitHubUpdateManager.cleanupStaleDownloadedApks(getApplication())
+            val initialPrefs = prefsRepo.preferencesFlow.first()
             UpdateSchedulerHelper.scheduleUpdateCheck(getApplication(), initialPrefs)
-            if (initialPrefs.autoUpdateEnabled &&
-                initialPrefs.isOnlineMode &&
-                UpdateSchedulerHelper.isUpdateCheckDue(initialPrefs)
+            val knownNewer = initialPrefs.latestKnownVersion.isNotBlank() &&
+                GitHubUpdateManager.compareVersions(
+                    initialPrefs.latestKnownVersion,
+                    BuildConfig.VERSION_NAME
+                ) > 0
+            if (initialPrefs.isOnlineMode &&
+                (knownNewer || (initialPrefs.autoUpdateEnabled && UpdateSchedulerHelper.isUpdateCheckDue(initialPrefs)))
             ) {
                 checkForUpdates(isManual = false)
             }
@@ -763,6 +773,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     private fun checkForUpdates(isManual: Boolean) {
         updateCheckJob?.cancel()
         updateCheckJob = viewModelScope.launch {
+            _updateInstallState.value = UpdateInstallState.Idle
             _updateCheckState.value = UpdateCheckState.Checking(0.05f, "Avvio controllo GitHub...")
             val result = GitHubUpdateManager.checkForUpdates { progress, message ->
                 _updateCheckState.value = UpdateCheckState.Checking(progress, message)
@@ -813,6 +824,113 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 }
                 else -> Unit
             }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val currentCheck = _updateCheckState.value as? UpdateCheckState.UpdateAvailable ?: return
+        val release = currentCheck.release
+        val app = getApplication<Application>()
+
+        if (!release.hasDirectApk) {
+            DeviceHelpers.openUrl(app, release.htmlUrl.ifBlank { GitHubUpdateManager.RELEASES_PAGE_URL })
+            return
+        }
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            try {
+                _updateInstallState.value = UpdateInstallState.Downloading(
+                    progress = 0.02f,
+                    downloadedBytes = 0L,
+                    totalBytes = release.apkSizeBytes,
+                    statusMessage = "Connessione al download GitHub..."
+                )
+                val apkFile = GitHubUpdateManager.downloadReleaseApk(
+                    context = app,
+                    release = release
+                ) { progress, downloaded, total, message ->
+                    _updateInstallState.value = UpdateInstallState.Downloading(
+                        progress = progress,
+                        downloadedBytes = downloaded,
+                        totalBytes = total,
+                        statusMessage = message
+                    )
+                }
+
+                if (GitHubUpdateManager.canRequestPackageInstalls(app)) {
+                    _updateInstallState.value = UpdateInstallState.ReadyToInstall(release, apkFile.absolutePath)
+                    val launched = GitHubUpdateManager.launchApkInstaller(app, apkFile)
+                    if (!launched) {
+                        _updateInstallState.value = UpdateInstallState.Error(
+                            message = "Impossibile avviare l'installer Android. Prova ad aprire la release su GitHub.",
+                            release = release
+                        )
+                    }
+                } else {
+                    _updateInstallState.value = UpdateInstallState.NeedsUnknownSourcesPermission(
+                        release = release,
+                        apkFilePath = apkFile.absolutePath
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("WayStoneViewModel", "Update APK download failed", e)
+                _updateInstallState.value = UpdateInstallState.Error(
+                    message = e.localizedMessage ?: "Errore durante il download dell'APK da GitHub.",
+                    release = release
+                )
+            }
+        }
+    }
+
+    fun onUnknownSourcesPermissionReturned() {
+        val app = getApplication<Application>()
+        val state = _updateInstallState.value
+        val (release, apkPath) = when (state) {
+            is UpdateInstallState.NeedsUnknownSourcesPermission -> state.release to state.apkFilePath
+            is UpdateInstallState.ReadyToInstall -> state.release to state.apkFilePath
+            else -> return
+        }
+        val apkFile = java.io.File(apkPath)
+        if (!apkFile.exists()) {
+            _updateInstallState.value = UpdateInstallState.Idle
+            downloadAndInstallUpdate()
+            return
+        }
+        if (GitHubUpdateManager.canRequestPackageInstalls(app)) {
+            _updateInstallState.value = UpdateInstallState.ReadyToInstall(release, apkPath)
+            val launched = GitHubUpdateManager.launchApkInstaller(app, apkFile)
+            if (!launched) {
+                _updateInstallState.value = UpdateInstallState.Error(
+                    message = "Impossibile avviare l'installer Android.",
+                    release = release
+                )
+            }
+        } else {
+            _updateInstallState.value = UpdateInstallState.NeedsUnknownSourcesPermission(release, apkPath)
+        }
+    }
+
+    fun retryInstallApk() {
+        val app = getApplication<Application>()
+        val state = _updateInstallState.value as? UpdateInstallState.ReadyToInstall ?: return
+        val apkFile = java.io.File(state.apkFilePath)
+        if (!apkFile.exists()) {
+            downloadAndInstallUpdate()
+            return
+        }
+        if (GitHubUpdateManager.canRequestPackageInstalls(app)) {
+            val launched = GitHubUpdateManager.launchApkInstaller(app, apkFile)
+            if (!launched) {
+                _updateInstallState.value = UpdateInstallState.Error(
+                    message = "Impossibile avviare l'installer Android.",
+                    release = state.release
+                )
+            }
+        } else {
+            _updateInstallState.value = UpdateInstallState.NeedsUnknownSourcesPermission(state.release, state.apkFilePath)
         }
     }
 
