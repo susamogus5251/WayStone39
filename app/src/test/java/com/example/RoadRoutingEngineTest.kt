@@ -111,4 +111,72 @@ class RoadRoutingEngineTest {
         )
         assertTrue("Expected detour waypoint inserted around blocked road", polyline.size >= 3)
     }
+
+    @Test
+    fun decodePolyline5MatchesKnownCoordinates() {
+        // Known Google Encoded Polyline5 string for (~38.5,-120.2), (~40.7,-120.95), (~43.252,-126.453)
+        val encoded = "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
+        val decoded = RoadRoutingEngine.decodePolyline5(encoded)
+        assertEquals(3, decoded.size)
+        assertEquals(38.5, decoded[0].first, 1e-4)
+        assertEquals(-120.2, decoded[0].second, 1e-4)
+        assertEquals(40.7, decoded[1].first, 1e-4)
+        assertEquals(-120.95, decoded[1].second, 1e-4)
+        assertEquals(43.252, decoded[2].first, 1e-4)
+        assertEquals(-126.453, decoded[2].second, 1e-4)
+    }
+
+    @Test
+    fun normalizeItalianAddressExpandsAbbreviationsAndStripsIntercomNotes() {
+        val raw = "V.le Europa 12, int. 4B piano 2 citofono Rossi"
+        val normalized = RoadRoutingEngine.normalizeItalianAddress(raw)
+        assertTrue(normalized.startsWith("Viale Europa 12"))
+        assertFalse(normalized.contains("citofono", ignoreCase = true))
+        assertFalse(normalized.contains("piano", ignoreCase = true))
+        assertEquals("Piazza Garibaldi 5", RoadRoutingEngine.normalizeItalianAddress("P.zza Garibaldi 5"))
+        assertEquals("Corso Vittorio Emanuele 88", RoadRoutingEngine.normalizeItalianAddress("C.so Vittorio Emanuele 88"))
+    }
+
+    @Test
+    fun heldKarpHandles13StopsExactly() {
+        // 13 stops arranged out of order along a line from Start(7.60) -> End(7.75)
+        val stopOffsets = listOf(12, 1, 9, 4, 11, 2, 7, 13, 3, 10, 5, 8, 6)
+        val points = buildList {
+            add(45.00 to 7.60) // Start
+            stopOffsets.forEach { k -> add(45.00 to (7.60 + k * 0.01)) }
+            add(45.00 to 7.75) // End
+        }
+        val matrix = RoadRoutingEngine.buildOfflineCostMatrix(points, emptyList())
+        val order = RoadRoutingEngine.solveOptimalStopOrder(
+            stopCount = 13,
+            hasStart = true,
+            hasEnd = true,
+            costMatrix = matrix
+        )
+        assertEquals(13, order.size)
+        val orderedLngs = order.map { points[1 + it].second }
+        assertEquals(orderedLngs.sorted(), orderedLngs)
+    }
+
+    @Test
+    fun heuristic2OptOrOptUntangles18StopsCleanly() {
+        // 18 stops along a line, shuffled — multi-start NN + 2-opt + Or-opt should sort them monotonically
+        val stopOffsets = listOf(17, 3, 14, 1, 9, 12, 6, 18, 2, 15, 8, 4, 11, 16, 5, 10, 7, 13)
+        val points = buildList {
+            add(45.00 to 7.60) // Start
+            stopOffsets.forEach { k -> add(45.00 to (7.60 + k * 0.005)) }
+            add(45.00 to 7.72) // End
+        }
+        val matrix = RoadRoutingEngine.buildOfflineCostMatrix(points, emptyList())
+        val order = RoadRoutingEngine.solveOptimalStopOrder(
+            stopCount = 18,
+            hasStart = true,
+            hasEnd = true,
+            costMatrix = matrix
+        )
+        assertEquals(18, order.size)
+        assertEquals(18, order.toSet().size)
+        val orderedLngs = order.map { points[1 + it].second }
+        assertEquals(orderedLngs.sorted(), orderedLngs)
+    }
 }

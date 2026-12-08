@@ -15,18 +15,22 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.atan2
@@ -108,17 +112,71 @@ data class RouteOptimizationResult(
 
 class WayStoneAiService {
 
-    private val aiHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(28, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .build()
-
     private val offlineRecognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
 
-    private val geocodeCache = LruCache<String, Pair<Double, Double>>(250)
+    private val geocodeCache = LruCache<String, Pair<Double, Double>>(350)
+    @Volatile
+    private var geocodeDiskLoaded = false
+    private val geocodeDiskLock = Any()
+
+    private fun geocodeCacheKey(address: String): String {
+        val norm = RoadRoutingEngine.normalizeItalianAddress(address)
+        return (if (norm.length >= 4) norm else address.trim())
+            .lowercase(Locale.ITALIAN)
+            .replace(Regex("\\s+"), " ")
+    }
+
+    private fun loadGeocodeDiskCacheIfNeeded(context: Context) {
+        if (geocodeDiskLoaded) return
+        synchronized(geocodeDiskLock) {
+            if (geocodeDiskLoaded) return
+            geocodeDiskLoaded = true
+            try {
+                val file = File(context.cacheDir, "geocode_cache.json")
+                if (!file.exists()) return
+                val obj = JSONObject(file.readText())
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val arr = obj.optJSONArray(k) ?: continue
+                    if (arr.length() >= 2) {
+                        val lat = arr.optDouble(0)
+                        val lng = arr.optDouble(1)
+                        if (!lat.isNaN() && !lng.isNaN()) {
+                            geocodeCache.put(k, lat to lng)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun saveGeocodeToDisk(context: Context?, key: String, coords: Pair<Double, Double>) {
+        if (context == null) return
+        synchronized(geocodeDiskLock) {
+            try {
+                val file = File(context.cacheDir, "geocode_cache.json")
+                val obj = if (file.exists()) {
+                    try {
+                        JSONObject(file.readText())
+                    } catch (_: Exception) {
+                        JSONObject()
+                    }
+                } else JSONObject()
+                obj.put(key, JSONArray().put(coords.first).put(coords.second))
+                // Cap disk cache at ~350 entries to stay compact
+                if (obj.length() > 350) {
+                    val toRemove = obj.keys().asSequence().take(obj.length() - 300).toList()
+                    toRemove.forEach { obj.remove(it) }
+                }
+                file.writeText(obj.toString())
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     private val labelResponseSchemaJson: JSONObject by lazy {
         JSONObject().apply {
@@ -235,7 +293,7 @@ class WayStoneAiService {
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
 
-            aiHttpClient.newCall(req).execute().use { resp ->
+            AppNetwork.aiClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val code = resp.code
@@ -727,14 +785,27 @@ class WayStoneAiService {
         val nearLat = startLat ?: userLat ?: stops.firstNotNullOfOrNull { it.latitude }
         val nearLng = startLng ?: userLng ?: stops.firstNotNullOfOrNull { it.longitude }
 
-        // 1. Resolve Start & End coords (0 AI tokens first)
+        // 1. Resolve Start & End coords in parallel (0 AI tokens first)
         var resolvedStartLat = startLat
         var resolvedStartLng = startLng
-        if ((resolvedStartLat == null || resolvedStartLng == null) && startAddress.isNotBlank()) {
-            val geo = geocodeRoughCoordinates(context, startAddress, true, nearLat, nearLng, personalApiKey)
-            if (geo != null) {
+        var resolvedEndLat = endLat
+        var resolvedEndLng = endLng
+
+        coroutineScope {
+            val startDeferred = if ((resolvedStartLat == null || resolvedStartLng == null) && startAddress.isNotBlank()) {
+                async { geocodeRoughCoordinates(context, startAddress, true, nearLat, nearLng, personalApiKey) }
+            } else null
+            val endDeferred = if ((resolvedEndLat == null || resolvedEndLng == null) && endAddress.isNotBlank()) {
+                async { geocodeRoughCoordinates(context, endAddress, true, nearLat, nearLng, personalApiKey) }
+            } else null
+
+            startDeferred?.await()?.let { geo ->
                 resolvedStartLat = geo.first
                 resolvedStartLng = geo.second
+            }
+            endDeferred?.await()?.let { geo ->
+                resolvedEndLat = geo.first
+                resolvedEndLng = geo.second
             }
         }
         if (resolvedStartLat == null || resolvedStartLng == null) {
@@ -742,51 +813,65 @@ class WayStoneAiService {
             resolvedStartLng = userLng
         }
 
-        var resolvedEndLat = endLat
-        var resolvedEndLng = endLng
-        if ((resolvedEndLat == null || resolvedEndLng == null) && endAddress.isNotBlank()) {
-            val geo = geocodeRoughCoordinates(context, endAddress, true, resolvedStartLat ?: nearLat, resolvedStartLng ?: nearLng, personalApiKey)
-            if (geo != null) {
-                resolvedEndLat = geo.first
-                resolvedEndLng = geo.second
-            }
-        }
+        val biasLat = resolvedStartLat ?: nearLat
+        val biasLng = resolvedStartLng ?: nearLng
 
-        // 2. Resolve any missing stop coordinates
-        val resolvedStops = stops.map { s ->
-            if (s.latitude != null && s.longitude != null) {
-                if (!s.isAddressFound) s.copy(isAddressFound = true) else s
-            } else {
-                val geo = geocodeRoughCoordinates(
-                    context = context,
-                    address = s.address,
-                    isOnline = true,
-                    nearLat = resolvedStartLat ?: nearLat,
-                    nearLng = resolvedStartLng ?: nearLng,
-                    personalApiKey = personalApiKey
-                )
-                if (geo != null) {
-                    s.copy(latitude = geo.first, longitude = geo.second, isAddressFound = true)
-                } else {
-                    s.copy(isAddressFound = false)
+        // 2. Resolve missing stop coordinates & active icy-road endpoints concurrently (bounded Semaphore(4))
+        val geocodeSemaphore = Semaphore(4)
+        val resolvedStops: List<DeliveryStopEntity>
+        val resolvedIcyRoads: List<IcyRoadEntity>
+        coroutineScope {
+            val stopJobs = stops.map { s ->
+                async {
+                    if (s.latitude != null && s.longitude != null) {
+                        if (!s.isAddressFound) s.copy(isAddressFound = true) else s
+                    } else {
+                        val geo = geocodeSemaphore.withPermit {
+                            geocodeRoughCoordinates(
+                                context = context,
+                                address = s.address,
+                                isOnline = true,
+                                nearLat = biasLat,
+                                nearLng = biasLng,
+                                personalApiKey = personalApiKey
+                            )
+                        }
+                        if (geo != null) {
+                            s.copy(latitude = geo.first, longitude = geo.second, isAddressFound = true)
+                        } else {
+                            s.copy(isAddressFound = false)
+                        }
+                    }
                 }
             }
-        }
 
-        // 3. Best-effort geocode any active icy roads missing segment coords
-        val resolvedIcyRoads = icyRoads.map { road ->
-            if (!road.isActive || (road.latA != null && road.lngA != null && road.latB != null && road.lngB != null)) {
-                road
-            } else {
-                val a = geocodeRoughCoordinates(context, road.pointA, true, resolvedStartLat ?: nearLat, resolvedStartLng ?: nearLng, personalApiKey)
-                val b = geocodeRoughCoordinates(context, road.pointB, true, resolvedStartLat ?: nearLat, resolvedStartLng ?: nearLng, personalApiKey)
-                road.copy(
-                    latA = road.latA ?: a?.first,
-                    lngA = road.lngA ?: a?.second,
-                    latB = road.latB ?: b?.first,
-                    lngB = road.lngB ?: b?.second
-                )
+            val icyJobs = icyRoads.map { road ->
+                async {
+                    if (!road.isActive || (road.latA != null && road.lngA != null && road.latB != null && road.lngB != null)) {
+                        road
+                    } else {
+                        val a = if (road.latA == null || road.lngA == null) {
+                            geocodeSemaphore.withPermit {
+                                geocodeRoughCoordinates(context, road.pointA, true, biasLat, biasLng, personalApiKey)
+                            }
+                        } else null
+                        val b = if (road.latB == null || road.lngB == null) {
+                            geocodeSemaphore.withPermit {
+                                geocodeRoughCoordinates(context, road.pointB, true, biasLat, biasLng, personalApiKey)
+                            }
+                        } else null
+                        road.copy(
+                            latA = road.latA ?: a?.first,
+                            lngA = road.lngA ?: a?.second,
+                            latB = road.latB ?: b?.first,
+                            lngB = road.lngB ?: b?.second
+                        )
+                    }
+                }
             }
+
+            resolvedStops = stopJobs.awaitAll()
+            resolvedIcyRoads = icyJobs.awaitAll()
         }
 
         val unfoundStops = resolvedStops.filter { !it.isAddressFound || it.latitude == null || it.longitude == null }
@@ -817,12 +902,23 @@ class WayStoneAiService {
             )
         }
 
-        val hasStart = resolvedStartLat != null && resolvedStartLng != null
-        val hasEnd = resolvedEndLat != null && resolvedEndLng != null
+        val startPair = if (resolvedStartLat != null && resolvedStartLng != null) {
+            resolvedStartLat to resolvedStartLng
+        } else null
+        val endPair = if (resolvedEndLat != null && resolvedEndLng != null) {
+            resolvedEndLat to resolvedEndLng
+        } else null
+        val hasStart = startPair != null
+        val hasEnd = endPair != null
+
         val matrixNodes = buildList {
-            if (hasStart) add(resolvedStartLat!! to resolvedStartLng!!)
-            foundStops.forEach { add(it.latitude!! to it.longitude!!) }
-            if (hasEnd) add(resolvedEndLat!! to resolvedEndLng!!)
+            if (startPair != null) add(startPair)
+            foundStops.forEach { s ->
+                val lat = s.latitude
+                val lng = s.longitude
+                if (lat != null && lng != null) add(lat to lng)
+            }
+            if (endPair != null) add(endPair)
         }
 
         val osrmMatrix = RoadRoutingEngine.fetchOsrmTable(matrixNodes)
@@ -841,9 +937,13 @@ class WayStoneAiService {
         val orderedFound = orderIndices.map { foundStops[it] }
 
         val orderedWaypoints = buildList {
-            if (hasStart) add(resolvedStartLat!! to resolvedStartLng!!)
-            orderedFound.forEach { add(it.latitude!! to it.longitude!!) }
-            if (hasEnd) add(resolvedEndLat!! to resolvedEndLng!!)
+            if (startPair != null) add(startPair)
+            orderedFound.forEach { s ->
+                val lat = s.latitude
+                val lng = s.longitude
+                if (lat != null && lng != null) add(lat to lng)
+            }
+            if (endPair != null) add(endPair)
         }
 
         val osrmRoute = RoadRoutingEngine.fetchOsrmRoutePolyline(
@@ -907,9 +1007,10 @@ class WayStoneAiService {
         address: String,
         nearLat: Double?,
         nearLng: Double?,
-        personalApiKey: String = ""
+        personalApiKey: String = "",
+        context: Context? = null
     ): Pair<Double, Double>? {
-        val normalizedKey = address.trim().lowercase(Locale.ITALIAN).replace(Regex("\\s+"), " ")
+        val normalizedKey = geocodeCacheKey(address)
         if (normalizedKey.isBlank()) return null
         geocodeCache.get(normalizedKey)?.let { return it }
         if (personalApiKey.isBlank()) return null
@@ -917,7 +1018,8 @@ class WayStoneAiService {
         val nearHint = if (nearLat != null && nearLng != null) {
             " (vicino ${String.format(Locale.US, "%.2f,%.2f", nearLat, nearLng)})"
         } else ""
-        val prompt = "Coord lat/lng per indirizzo IT$nearHint: \"$address\""
+        val cleanAddr = RoadRoutingEngine.normalizeItalianAddress(address).ifBlank { address.trim() }
+        val prompt = "Coord lat/lng per indirizzo IT$nearHint: \"$cleanAddr\""
 
         val raw = callPersonalGeminiJson(
             apiKey = personalApiKey,
@@ -934,15 +1036,16 @@ class WayStoneAiService {
         return if (!lat.isNaN() && !lng.isNaN()) {
             val pair = lat to lng
             geocodeCache.put(normalizedKey, pair)
+            saveGeocodeToDisk(context, normalizedKey, pair)
             pair
         } else null
     }
 
     /**
      * Token-free hierarchical geocoder:
-     * 1. In-memory LRU cache.
-     * 2. Android native Geocoder (0 AI tokens).
-     * 3. OpenStreetMap Nominatim (0 AI tokens).
+     * 1. Persistent disk & in-memory LRU cache.
+     * 2. Android native Geocoder with normalized Italian address (0 AI tokens).
+     * 3. OpenStreetMap Nominatim with viewbox bias (0 AI tokens).
      * 4. Personal Gemini API key fallback ONLY if user configured one & steps 1-3 found nothing.
      */
     @Suppress("DEPRECATION")
@@ -954,10 +1057,13 @@ class WayStoneAiService {
         nearLng: Double?,
         personalApiKey: String = ""
     ): Pair<Double, Double>? {
-        val normalizedKey = address.trim().lowercase(Locale.ITALIAN).replace(Regex("\\s+"), " ")
+        loadGeocodeDiskCacheIfNeeded(context)
+        val normalizedKey = geocodeCacheKey(address)
         if (normalizedKey.length < 4) return null
         geocodeCache.get(normalizedKey)?.let { return it }
         if (!isOnline) return null
+
+        val cleanQuery = RoadRoutingEngine.normalizeItalianAddress(address).ifBlank { address.trim() }
 
         val nativeResult: Pair<Double, Double>? = try {
             if (Geocoder.isPresent()) {
@@ -966,7 +1072,7 @@ class WayStoneAiService {
                     withTimeout(4_000L) {
                         suspendCancellableCoroutine { cont ->
                             try {
-                                geocoder.getFromLocationName(address, 1) { results ->
+                                geocoder.getFromLocationName(cleanQuery, 1) { results ->
                                     val first = results.firstOrNull()
                                     if (cont.isActive) {
                                         cont.resume(first?.let { it.latitude to it.longitude })
@@ -980,7 +1086,7 @@ class WayStoneAiService {
                 } else {
                     withTimeout(4_000L) {
                         withContext(Dispatchers.IO) {
-                            val list = geocoder.getFromLocationName(address, 1)
+                            val list = geocoder.getFromLocationName(cleanQuery, 1)
                             list?.firstOrNull()?.let { it.latitude to it.longitude }
                         }
                     }
@@ -994,12 +1100,13 @@ class WayStoneAiService {
 
         if (nativeResult != null) {
             geocodeCache.put(normalizedKey, nativeResult)
+            saveGeocodeToDisk(context, normalizedKey, nativeResult)
             return nativeResult
         }
 
         val nominatimResult = try {
             withTimeout(5_000L) {
-                RoadRoutingEngine.geocodeWithNominatim(address)
+                RoadRoutingEngine.geocodeWithNominatim(cleanQuery, nearLat, nearLng)
             }
         } catch (e: CancellationException) {
             throw e
@@ -1008,13 +1115,14 @@ class WayStoneAiService {
         }
         if (nominatimResult != null) {
             geocodeCache.put(normalizedKey, nominatimResult)
+            saveGeocodeToDisk(context, normalizedKey, nominatimResult)
             return nominatimResult
         }
 
         if (personalApiKey.isBlank()) return null
 
         return try {
-            geocodeSingleAddress(address, nearLat, nearLng, personalApiKey)
+            geocodeSingleAddress(address, nearLat, nearLng, personalApiKey, context)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -1063,12 +1171,18 @@ class WayStoneAiService {
             )
         }
 
-        val hasStart = startLat != null && startLng != null
-        val hasEnd = endLat != null && endLng != null
+        val startPair = if (startLat != null && startLng != null) startLat to startLng else null
+        val endPair = if (endLat != null && endLng != null) endLat to endLng else null
+        val hasStart = startPair != null
+        val hasEnd = endPair != null
         val matrixNodes = buildList {
-            if (hasStart) add(startLat!! to startLng!!)
-            found.forEach { add(it.latitude!! to it.longitude!!) }
-            if (hasEnd) add(endLat!! to endLng!!)
+            if (startPair != null) add(startPair)
+            found.forEach { s ->
+                val lat = s.latitude
+                val lng = s.longitude
+                if (lat != null && lng != null) add(lat to lng)
+            }
+            if (endPair != null) add(endPair)
         }
 
         val costMatrix = RoadRoutingEngine.buildOfflineCostMatrix(matrixNodes, icyRoads)
@@ -1081,9 +1195,13 @@ class WayStoneAiService {
         val orderedFound = orderIndices.map { found[it] }
 
         val waypoints = buildList {
-            if (hasStart) add(startLat!! to startLng!!)
-            orderedFound.forEach { add(it.latitude!! to it.longitude!!) }
-            if (hasEnd) add(endLat!! to endLng!!)
+            if (startPair != null) add(startPair)
+            orderedFound.forEach { s ->
+                val lat = s.latitude
+                val lng = s.longitude
+                if (lat != null && lng != null) add(lat to lng)
+            }
+            if (endPair != null) add(endPair)
         }
 
         val offlinePolyline = RoadRoutingEngine.buildOfflineRoutePolyline(waypoints, icyRoads, context)

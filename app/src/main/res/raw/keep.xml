@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@string/recaptcha_site_key,@drawable/bg_notif_*,@drawable/ic_ws_notif_stone,@layout/notification_waystone_*" />

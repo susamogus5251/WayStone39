@@ -25,8 +25,8 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.Search
+import com.example.ui.components.AppIcons
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -220,7 +220,7 @@ fun PhonebookScreen(
                     .fillMaxWidth()
                     .testTag("find_duplicates_button")
             ) {
-                Icon(Icons.Filled.MergeType, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(AppIcons.MergeType, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Cerca Duplicati", softWrap = false, fontWeight = FontWeight.SemiBold)
             }

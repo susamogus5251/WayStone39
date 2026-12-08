@@ -127,8 +127,10 @@ class VoiceNavigationHelper(
             try {
                 speechRecognizer?.stopListening()
                 speechRecognizer?.cancel()
+                speechRecognizer?.destroy()
             } catch (_: Exception) {
             }
+            speechRecognizer = null
         }
     }
 

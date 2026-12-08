@@ -31,7 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Remove
+import com.example.ai.AppNetwork
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -91,12 +91,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.util.Collections
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
@@ -111,13 +109,12 @@ import kotlin.math.tan
 
 private object OsmTileLoader {
     private const val MAX_DISK_CACHE_BYTES = 18L * 1024L * 1024L
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .build()
-    private val memCache = LruCache<String, ImageBitmap>(84)
+    private val memCache = LruCache<String, ImageBitmap>(72)
     private val failedTiles = Collections.synchronizedSet(mutableSetOf<String>())
     private val netSemaphore = Semaphore(4)
+    private val rgb565Options = BitmapFactory.Options().apply {
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
     @Volatile
     private var writesSincePrune = 0
 
@@ -138,7 +135,7 @@ private object OsmTileLoader {
         return withContext(Dispatchers.IO) {
             val diskFile = File(context.cacheDir, "osm_tiles/$z/$wrappedX/$y.png")
             if (diskFile.exists()) {
-                val bmp = BitmapFactory.decodeFile(diskFile.absolutePath)?.asImageBitmap()
+                val bmp = BitmapFactory.decodeFile(diskFile.absolutePath, rgb565Options)?.asImageBitmap()
                 if (bmp != null) {
                     memCache.put(key, bmp)
                     return@withContext bmp
@@ -171,13 +168,14 @@ private object OsmTileLoader {
                         .url("https://tile.openstreetmap.org/$z/$wrappedX/$y.png")
                         .header("User-Agent", "WayStone39/1.0 (waystone39mailbox@gmail.com)")
                         .build()
-                    client.newCall(req).execute().use { resp ->
+                    AppNetwork.tileClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) {
                             if (resp.code in 400..499) failedTiles.add(key)
                             return@withContext null
                         }
                         val bytes = resp.body?.bytes() ?: return@withContext null
-                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, rgb565Options)
+                            ?: return@withContext null
                         val imgBmp = bmp.asImageBitmap()
                         diskDir.mkdirs()
                         diskFile.writeBytes(bytes)
@@ -324,6 +322,9 @@ fun InAppMapPreview(
 
     val tileCache = remember { mutableStateMapOf<String, ImageBitmap>() }
     val routePath = remember { Path() }
+    val icyDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f) }
+    val routeOuterStroke = remember { Stroke(width = 16f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
+    val routeInnerStroke = remember { Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
     val tileSizePx = remember(density) {
         (256f * (density * 0.65f).coerceIn(1.0f, 2.0f)).toInt().coerceAtLeast(256)
     }
@@ -381,8 +382,16 @@ fun InAppMapPreview(
         val minTileY = floor((centerWYBounds - viewHeightPx / 2.0) / renderedTilePx).toInt()
         val maxTileY = floor((centerWYBounds + viewHeightPx / 2.0) / renderedTilePx).toInt()
 
-        // 1. Immediate disk & memory hydration for all visible viewport tiles
+        // 1. Immediate disk & memory hydration for all visible viewport tiles + memory pruning
         LaunchedEffect(tileZoom, minTileX, maxTileX, minTileY, maxTileY) {
+            if (tileCache.size > 64) {
+                val visiblePrefix = "$tileZoom/"
+                val staleKeys = tileCache.keys.filter { !it.startsWith(visiblePrefix) }.take(tileCache.size - 48)
+                staleKeys.forEach { tileCache.remove(it) }
+                if (tileCache.size > 64) {
+                    tileCache.keys.take(tileCache.size - 48).forEach { tileCache.remove(it) }
+                }
+            }
             val missing = mutableListOf<Pair<Int, Int>>()
             for (tx in minTileX..maxTileX) {
                 for (ty in minTileY..maxTileY) {
@@ -411,10 +420,10 @@ fun InAppMapPreview(
             }
         }
 
-        // 2. Debounced network fetch covering the viewport
+        // 2. Debounced network fetch covering the viewport (saves cellular data & battery on pinch-zoom)
         LaunchedEffect(tileZoom, minTileX, maxTileX, minTileY, maxTileY, isOnline) {
             if (!isOnline) return@LaunchedEffect
-            delay(160L)
+            delay(220L)
             val toFetch = mutableListOf<Pair<Int, Int>>()
             for (tx in minTileX..maxTileX) {
                 for (ty in minTileY..maxTileY) {
@@ -584,7 +593,7 @@ fun InAppMapPreview(
                         end = pB,
                         strokeWidth = 8f,
                         cap = StrokeCap.Round,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
+                        pathEffect = icyDashEffect
                     )
                 }
 
@@ -610,12 +619,12 @@ fun InAppMapPreview(
                 drawPath(
                     path = routePath,
                     color = primaryGreen.copy(alpha = 0.32f),
-                    style = Stroke(width = 16f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = routeOuterStroke
                 )
                 drawPath(
                     path = routePath,
                     color = primaryGreen,
-                    style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = routeInnerStroke
                 )
             }
 
@@ -768,7 +777,7 @@ fun InAppMapPreview(
                             .testTag("map_zoom_out_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Remove,
+                            imageVector = AppIcons.Remove,
                             contentDescription = stringResource(R.string.zoom_out_cd)
                         )
                     }

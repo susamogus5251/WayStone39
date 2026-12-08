@@ -21,13 +21,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AddRoad
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Deselect
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -69,7 +65,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.ScannedParcelEntity
 import com.example.data.local.WayStoneRepository
+import androidx.compose.runtime.LaunchedEffect
 import com.example.ui.WayStoneViewModel
+import com.example.ui.components.AppIcons
 import com.example.ui.components.CreditsWatermarkFooter
 import com.example.ui.components.WayStoneArtIcon
 import com.example.ui.components.WayStoneIcon
@@ -98,6 +96,11 @@ fun CodesScreen(
     var searchQuery by remember { mutableStateOf("") }
     val selectedIds = remember { mutableStateListOf<Long>() }
     var editingParcel by remember { mutableStateOf<ScannedParcelEntity?>(null) }
+
+    LaunchedEffect(allParcels) {
+        val valid = allParcels.mapTo(HashSet(allParcels.size)) { it.id }
+        selectedIds.removeAll { it !in valid }
+    }
 
     val filtered = remember(allParcels, searchQuery) {
         val q = searchQuery.trim()
@@ -194,7 +197,7 @@ fun CodesScreen(
                                     .weight(1f)
                                     .testTag("select_all_codes_button")
                             ) {
-                                Icon(Icons.Filled.SelectAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(AppIcons.SelectAll, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Seleziona tutti", softWrap = false)
                             }
@@ -205,7 +208,7 @@ fun CodesScreen(
                                     .weight(1f)
                                     .testTag("deselect_all_codes_button")
                             ) {
-                                Icon(Icons.Filled.Deselect, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(AppIcons.Deselect, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Deseleziona", softWrap = false)
                             }
@@ -226,7 +229,7 @@ fun CodesScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.Filled.AddRoad, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(AppIcons.AddRoad, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Al giro (${selectedIds.size})", softWrap = false)
                                 }
@@ -427,7 +430,7 @@ private fun SavedParcelRowCard(
                     }
                 }
                 IconButton(onClick = onEdit) { Icon(Icons.Filled.Edit, contentDescription = "Modifica codice") }
-                IconButton(onClick = onExportPng) { Icon(Icons.Filled.Download, contentDescription = "Esporta PNG") }
+                IconButton(onClick = onExportPng) { Icon(AppIcons.Download, contentDescription = "Esporta PNG") }
             }
 
             Row(

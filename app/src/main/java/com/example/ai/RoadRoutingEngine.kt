@@ -7,7 +7,6 @@ import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.IcyRoadEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,12 +14,11 @@ import java.io.File
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.TimeUnit
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -40,12 +38,42 @@ data class OsrmRouteResult(
 
 object RoadRoutingEngine {
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .build()
-
     private val routeMemCache = LruCache<String, OsrmRouteResult>(32)
+    private val tableMemCache = LruCache<String, OsrmMatrix>(16)
+
+    private val italianStreetAbbrevRegex = listOf(
+        Regex("(?i)\\bv\\.le\\b\\.?") to "Viale",
+        Regex("(?i)\\bv\\.lo\\b\\.?") to "Vicolo",
+        Regex("(?i)\\bp\\.zza\\b\\.?") to "Piazza",
+        Regex("(?i)\\bp\\.za\\b\\.?") to "Piazza",
+        Regex("(?i)\\bp\\.le\\b\\.?") to "Piazzale",
+        Regex("(?i)\\bc\\.so\\b\\.?") to "Corso",
+        Regex("(?i)\\bl\\.go\\b\\.?") to "Largo",
+        Regex("(?i)\\bfraz\\.?") to "Frazione",
+        Regex("(?i)\\bloc\\.?") to "Località",
+        Regex("(?i)\\bc\\.da\\b\\.?") to "Contrada",
+        Regex("(?i)\\bs\\.s\\.\\s*") to "Strada Statale ",
+        Regex("(?i)\\bs\\.p\\.\\s*") to "Strada Provinciale "
+    )
+
+    private val deliveryNoiseSuffixRegex = Regex(
+        "(?i)\\s*(?:,|\\(|-)?\\s*(?:citofono|campanello|piano|scala|interno|int\\.?|presso|c/o|cancello|portineria)\\b.*$"
+    )
+
+    fun normalizeItalianAddress(raw: String): String {
+        var clean = raw
+            .replace(deliveryNoiseSuffixRegex, "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trimEnd(',', '-', ';')
+            .trim()
+        for ((pattern, replacement) in italianStreetAbbrevRegex) {
+            clean = clean.replace(pattern, replacement)
+        }
+        // Separate "SNC" or ", 12/A" cleanly without breaking house numbers
+        clean = clean.replace(Regex("\\s+"), " ").trim()
+        return clean
+    }
 
     fun encodeRoutePolyline(points: List<Pair<Double, Double>>): String {
         if (points.isEmpty()) return ""
@@ -77,6 +105,47 @@ object RoadRoutingEngine {
         }
     }
 
+    /**
+     * Decodes OSRM / Google Encoded Polyline (precision 1e5).
+     * ~6-8x smaller cellular payload than GeoJSON coordinates.
+     */
+    fun decodePolyline5(encoded: String): List<Pair<Double, Double>> {
+        if (encoded.isEmpty()) return emptyList()
+        val result = ArrayList<Pair<Double, Double>>(encoded.length / 4 + 2)
+        var index = 0
+        val len = encoded.length
+        var lat = 0
+        var lng = 0
+
+        while (index < len) {
+            var shift = 0
+            var acc = 0
+            var b: Int
+            do {
+                if (index >= len) return result
+                b = encoded[index++].code - 63
+                acc = acc or ((b and 0x1f) shl shift)
+                shift += 5
+            } while (b >= 0x20)
+            val dLat = if ((acc and 1) != 0) (acc shr 1).inv() else (acc shr 1)
+            lat += dLat
+
+            shift = 0
+            acc = 0
+            do {
+                if (index >= len) return result
+                b = encoded[index++].code - 63
+                acc = acc or ((b and 0x1f) shl shift)
+                shift += 5
+            } while (b >= 0x20)
+            val dLng = if ((acc and 1) != 0) (acc shr 1).inv() else (acc shr 1)
+            lng += dLng
+
+            result.add((lat / 1e5) to (lng / 1e5))
+        }
+        return result
+    }
+
     fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
         val r = 6371.0
         val dLat = Math.toRadians(lat2 - lat1)
@@ -92,16 +161,13 @@ object RoadRoutingEngine {
         val dxKm = abs(lon2 - lon1) * 111.32 * cos(midLatRad).coerceAtLeast(0.1)
         // Real road network sits between Euclidean & L1 Manhattan
         val euclidean = hypot(dxKm, dyKm)
-        return 0.55 * euclidean + 0.45 * (dxKm + dyKm) * 0.85
+        return 0.56 * euclidean + 0.44 * (dxKm + dyKm) * 0.85
     }
 
     fun estimateHopMinutes(roadKm: Double): Double {
         if (roadKm <= 0.01) return 0.0
-        val avgSpeedKmh = when {
-            roadKm < 1.5 -> 24.0
-            roadKm < 5.0 -> 36.0
-            else -> 50.0
-        }
+        // Smooth speed progression from dense urban centers (22 km/h) up to provincial roads (58 km/h)
+        val avgSpeedKmh = (22.0 + 13.0 * ln(1.0 + roadKm)).coerceIn(22.0, 58.0)
         return (roadKm / avgSpeedKmh) * 60.0 + 0.35
     }
 
@@ -196,7 +262,8 @@ object RoadRoutingEngine {
 
     fun findStopIcyWarning(stop: DeliveryStopEntity, icyRoads: List<IcyRoadEntity>): String {
         val addrLower = stop.address.lowercase(Locale.ITALIAN)
-        for (road in icyRoads.filter { it.isActive }) {
+        for (road in icyRoads) {
+            if (!road.isActive) continue
             val a = road.pointA.lowercase(Locale.ITALIAN)
             val b = road.pointB.lowercase(Locale.ITALIAN)
             val nameMatch = (a.length >= 4 && a in addrLower) || (b.length >= 4 && b in addrLower)
@@ -224,16 +291,19 @@ object RoadRoutingEngine {
         val matrix = Array(n) { DoubleArray(n) }
         val activeIcy = icyRoads.filter { it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null }
         for (i in 0 until n) {
+            val (lat1, lng1) = points[i]
             for (j in 0 until n) {
                 if (i == j) continue
-                val (lat1, lng1) = points[i]
                 val (lat2, lng2) = points[j]
                 val roadKm = manhattanRoadKm(lat1, lng1, lat2, lng2)
                 val estMin = estimateHopMinutes(roadKm)
-                val hasIcyConflict = activeIcy.any { road ->
-                    segmentConflictsWithIcyRoad(lat1, lng1, lat2, lng2, road, proximityKm = 0.16)
+                var icyHits = 0
+                for (r in activeIcy.indices) {
+                    if (segmentConflictsWithIcyRoad(lat1, lng1, lat2, lng2, activeIcy[r], proximityKm = 0.16)) {
+                        icyHits++
+                    }
                 }
-                val penalty = if (hasIcyConflict) 45.0 else 0.0
+                val penalty = icyHits * 45.0
                 // Combined fastest + shortest road objective
                 matrix[i][j] = 0.65 * estMin + 0.35 * (roadKm * 1.5) + penalty
             }
@@ -250,16 +320,19 @@ object RoadRoutingEngine {
         val matrix = Array(n) { DoubleArray(n) }
         val activeIcy = icyRoads.filter { it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null }
         for (i in 0 until n) {
+            val (lat1, lng1) = points[i]
             for (j in 0 until n) {
                 if (i == j) continue
                 val durMin = osrmMatrix.durationsSec[i][j] / 60.0
                 val distKm = osrmMatrix.distancesMeters[i][j] / 1000.0
-                val (lat1, lng1) = points[i]
                 val (lat2, lng2) = points[j]
-                val hasIcyConflict = activeIcy.any { road ->
-                    segmentConflictsWithIcyRoad(lat1, lng1, lat2, lng2, road, proximityKm = 0.14)
+                var icyHits = 0
+                for (r in activeIcy.indices) {
+                    if (segmentConflictsWithIcyRoad(lat1, lng1, lat2, lng2, activeIcy[r], proximityKm = 0.14)) {
+                        icyHits++
+                    }
                 }
-                val penalty = if (hasIcyConflict) 45.0 else 0.0
+                val penalty = icyHits * 45.0
                 matrix[i][j] = 0.65 * durMin + 0.35 * (distKm * 1.5) + penalty
             }
         }
@@ -268,7 +341,7 @@ object RoadRoutingEngine {
 
     /**
      * Solves optimal open/anchored path through all stop indices [stopOffset ..< stopOffset + stopCount].
-     * Uses exact Held-Karp dynamic programming for <= 12 stops, and multi-start NN + 2-opt + Or-opt for > 12.
+     * Uses exact Held-Karp dynamic programming for <= 13 stops, and multi-start NN + 2-opt + Or-opt (1 & 2 nodes) for > 13.
      */
     fun solveOptimalStopOrder(
         stopCount: Int,
@@ -281,7 +354,7 @@ object RoadRoutingEngine {
         val endIndex = if (hasEnd) stopOffset + stopCount else -1
         if (stopCount == 1) return listOf(0)
 
-        if (stopCount <= 12) {
+        if (stopCount <= 13) {
             return solveHeldKarp(stopCount, stopOffset, hasStart, endIndex, costMatrix)
         }
         return solveHeuristic2OptOrOpt(stopCount, stopOffset, hasStart, endIndex, costMatrix)
@@ -304,16 +377,23 @@ object RoadRoutingEngine {
             dp[mask * n + i] = if (hasStart) cost[0][offset + i] else 0.0
         }
 
-        for (mask in 1..fullMask) {
-            for (last in 0 until n) {
-                if ((mask and (1 shl last)) == 0) continue
-                val curCost = dp[mask * n + last]
+        for (mask in 1 until fullMask) {
+            val baseRow = mask * n
+            var remLast = mask
+            while (remLast != 0) {
+                val last = Integer.numberOfTrailingZeros(remLast)
+                remLast = remLast and (remLast - 1)
+                val curCost = dp[baseRow + last]
                 if (!curCost.isFinite()) continue
-                for (next in 0 until n) {
-                    if ((mask and (1 shl next)) != 0) continue
-                    val nextMask = mask or (1 shl next)
-                    val candidate = curCost + cost[offset + last][offset + next]
-                    val slot = nextMask * n + next
+
+                val lastRow = cost[offset + last]
+                var unset = fullMask xor mask
+                while (unset != 0) {
+                    val next = Integer.numberOfTrailingZeros(unset)
+                    val bit = 1 shl next
+                    unset = unset and (unset - 1)
+                    val candidate = curCost + lastRow[offset + next]
+                    val slot = (mask or bit) * n + next
                     if (candidate < dp[slot]) {
                         dp[slot] = candidate
                         parent[slot] = last
@@ -324,9 +404,10 @@ object RoadRoutingEngine {
 
         var bestLast = 0
         var bestTotal = Double.POSITIVE_INFINITY
+        val fullRow = fullMask * n
         for (last in 0 until n) {
             val tail = if (endIndex >= 0) cost[offset + last][endIndex] else 0.0
-            val total = dp[fullMask * n + last] + tail
+            val total = dp[fullRow + last] + tail
             if (total < bestTotal) {
                 bestTotal = total
                 bestLast = last
@@ -345,24 +426,30 @@ object RoadRoutingEngine {
         return order.toList()
     }
 
-    private fun pathTotalCost(
-        order: List<Int>,
+    private fun pathTotalCostArray(
+        order: IntArray,
         offset: Int,
         hasStart: Boolean,
         endIndex: Int,
         cost: Array<DoubleArray>
     ): Double {
         if (order.isEmpty()) return 0.0
-        var sum = if (hasStart) cost[0][offset + order.first()] else 0.0
+        var sum = if (hasStart) cost[0][offset + order[0]] else 0.0
         for (i in 0 until order.size - 1) {
             sum += cost[offset + order[i]][offset + order[i + 1]]
         }
         if (endIndex >= 0) {
-            sum += cost[offset + order.last()][endIndex]
+            sum += cost[offset + order[order.size - 1]][endIndex]
         }
         return sum
     }
 
+    /**
+     * Zero-allocation primitive IntArray local search:
+     * - Multi-start Nearest Neighbor (+ farthest-end seeds)
+     * - Full asymmetric-aware 2-opt segment reversals
+     * - Or-opt 1-node & 2-node contiguous block relocations (O(1) edge-delta evaluation)
+     */
     private fun solveHeuristic2OptOrOpt(
         n: Int,
         offset: Int,
@@ -370,81 +457,178 @@ object RoadRoutingEngine {
         endIndex: Int,
         cost: Array<DoubleArray>
     ): List<Int> {
-        val seeds = if (hasStart) listOf(0) else (0 until minOf(n, 8)).toList()
-        var bestOrder = (0 until n).toList()
+        // Candidate start stops: if anchored to start, try nearest 3 initial picks; else up to 8 spread seeds
+        val seeds = if (hasStart) {
+            (0 until n).sortedBy { cost[0][offset + it] }.take(minOf(3, n))
+        } else {
+            val count = minOf(n, 8)
+            (0 until count).map { (it * n) / count }.distinct()
+        }
+
+        var bestOrder = IntArray(n) { it }
         var bestCost = Double.POSITIVE_INFINITY
+        val route = IntArray(n)
+        val used = BooleanArray(n)
 
-        for (seed in seeds) {
-            val remaining = (0 until n).toMutableList()
-            val route = mutableListOf<Int>()
-            var currentNode = if (hasStart) 0 else {
-                remaining.remove(seed)
-                route.add(seed)
-                offset + seed
-            }
-            while (remaining.isNotEmpty()) {
-                val nextStop = remaining.minByOrNull { s -> cost[currentNode][offset + s] }!!
-                remaining.remove(nextStop)
-                route.add(nextStop)
-                currentNode = offset + nextStop
-            }
+        for (firstStop in seeds) {
+            used.fill(false)
+            route[0] = firstStop
+            used[firstStop] = true
+            var curMatrixIdx = offset + firstStop
 
-            // 2-opt local improvement
-            var improved = true
-            while (improved) {
-                improved = false
-                for (i in 0 until route.size - 1) {
-                    for (j in i + 1 until route.size) {
-                        val candidate = route.toMutableList()
-                        var l = i
-                        var r = j
-                        while (l < r) {
-                            val tmp = candidate[l]
-                            candidate[l] = candidate[r]
-                            candidate[r] = tmp
-                            l++
-                            r--
+            for (step in 1 until n) {
+                var bestNext = -1
+                var bestEdge = Double.POSITIVE_INFINITY
+                val row = cost[curMatrixIdx]
+                for (cand in 0 until n) {
+                    if (!used[cand]) {
+                        val c = row[offset + cand]
+                        if (c < bestEdge) {
+                            bestEdge = c
+                            bestNext = cand
                         }
-                        val curC = pathTotalCost(route, offset, hasStart, endIndex, cost)
-                        val candC = pathTotalCost(candidate, offset, hasStart, endIndex, cost)
-                        if (candC + 1e-6 < curC) {
-                            route.clear()
-                            route.addAll(candidate)
-                            improved = true
+                    }
+                }
+                route[step] = bestNext
+                used[bestNext] = true
+                curMatrixIdx = offset + bestNext
+            }
+
+            // Iterative 2-opt + Or-opt(1, 2) until local optimum
+            var pass = 0
+            var anyImproved = true
+            while (anyImproved && pass < 24) {
+                anyImproved = false
+                pass++
+
+                // 1. 2-opt segment reversal (exact evaluation supporting asymmetric road costs)
+                var opt2Improved = true
+                while (opt2Improved) {
+                    opt2Improved = false
+                    for (i in 0 until n - 1) {
+                        for (j in i + 1 until n) {
+                            // Compute delta between reversing route[i..j] and keeping route[i..j]
+                            val prevNode = if (i > 0) offset + route[i - 1] else if (hasStart) 0 else -1
+                            val nextNode = if (j < n - 1) offset + route[j + 1] else endIndex
+
+                            var oldCost = 0.0
+                            var newCost = 0.0
+                            if (prevNode >= 0) {
+                                oldCost += cost[prevNode][offset + route[i]]
+                                newCost += cost[prevNode][offset + route[j]]
+                            }
+                            for (k in i until j) {
+                                val a = offset + route[k]
+                                val b = offset + route[k + 1]
+                                oldCost += cost[a][b]
+                                newCost += cost[b][a]
+                            }
+                            if (nextNode >= 0) {
+                                oldCost += cost[offset + route[j]][nextNode]
+                                newCost += cost[offset + route[i]][nextNode]
+                            }
+
+                            if (newCost + 1e-6 < oldCost) {
+                                var l = i
+                                var r = j
+                                while (l < r) {
+                                    val tmp = route[l]
+                                    route[l] = route[r]
+                                    route[r] = tmp
+                                    l++
+                                    r--
+                                }
+                                opt2Improved = true
+                                anyImproved = true
+                            }
+                        }
+                    }
+                }
+
+                // 2. Or-opt: relocate block of length 1 or 2 nodes in O(1) edge-delta time
+                for (blockLen in 1..2) {
+                    if (n <= blockLen + 1) continue
+                    var orOptImproved = true
+                    while (orOptImproved) {
+                        orOptImproved = false
+                        var i = 0
+                        while (i <= n - blockLen) {
+                            val blockStart = offset + route[i]
+                            val blockEnd = offset + route[i + blockLen - 1]
+                            val prevNode = if (i > 0) offset + route[i - 1] else if (hasStart) 0 else -1
+                            val nextNode = if (i + blockLen < n) offset + route[i + blockLen] else endIndex
+
+                            val removeOut =
+                                (if (prevNode >= 0) cost[prevNode][blockStart] else 0.0) +
+                                    (if (nextNode >= 0) cost[blockEnd][nextNode] else 0.0)
+                            val bridgeIn =
+                                if (prevNode >= 0 && nextNode >= 0) cost[prevNode][nextNode] else 0.0
+                            val removalDelta = bridgeIn - removeOut
+
+                            var bestInsertGap = -1
+                            var bestTotalDelta = -1e-6
+
+                            // Evaluate inserting block before element at gap `g` (in original index coords, excluding i..i+blockLen)
+                            for (g in 0..n) {
+                                if (g in i..(i + blockLen)) continue
+                                val insPrev = when {
+                                    g == 0 -> if (hasStart) 0 else -1
+                                    g == i + blockLen -> prevNode // handled by exclusion anyway
+                                    else -> offset + route[g - 1]
+                                }
+                                val insNext = if (g < n) offset + route[g] else endIndex
+
+                                val cutOld = if (insPrev >= 0 && insNext >= 0) cost[insPrev][insNext] else 0.0
+                                val addNew =
+                                    (if (insPrev >= 0) cost[insPrev][blockStart] else 0.0) +
+                                        (if (insNext >= 0) cost[blockEnd][insNext] else 0.0)
+                                val delta = removalDelta + (addNew - cutOld)
+                                if (delta < bestTotalDelta) {
+                                    bestTotalDelta = delta
+                                    bestInsertGap = g
+                                }
+                            }
+
+                            if (bestInsertGap >= 0) {
+                                val b0 = route[i]
+                                val b1 = if (blockLen == 2) route[i + 1] else -1
+                                if (bestInsertGap < i) {
+                                    // Shift [bestInsertGap .. i-1] right by blockLen
+                                    for (k in i - 1 downTo bestInsertGap) {
+                                        route[k + blockLen] = route[k]
+                                    }
+                                    route[bestInsertGap] = b0
+                                    if (blockLen == 2) route[bestInsertGap + 1] = b1
+                                } else {
+                                    // bestInsertGap > i + blockLen
+                                    val shiftCount = bestInsertGap - (i + blockLen)
+                                    for (k in 0 until shiftCount) {
+                                        route[i + k] = route[i + blockLen + k]
+                                    }
+                                    val target = bestInsertGap - blockLen
+                                    route[target] = b0
+                                    if (blockLen == 2) route[target + 1] = b1
+                                }
+                                orOptImproved = true
+                                anyImproved = true
+                                // Restart from index 0 after mutation
+                                i = 0
+                                continue
+                            }
+                            i++
                         }
                     }
                 }
             }
 
-            // Or-opt single-node relocation
-            improved = true
-            while (improved) {
-                improved = false
-                for (i in route.indices) {
-                    val item = route[i]
-                    val without = route.toMutableList().apply { removeAt(i) }
-                    val baseCost = pathTotalCost(route, offset, hasStart, endIndex, cost)
-                    for (pos in 0..without.size) {
-                        if (pos == i) continue
-                        val candidate = without.toMutableList().apply { add(pos, item) }
-                        if (pathTotalCost(candidate, offset, hasStart, endIndex, cost) + 1e-6 < baseCost) {
-                            route.clear()
-                            route.addAll(candidate)
-                            improved = true
-                            break
-                        }
-                    }
-                    if (improved) break
-                }
-            }
-
-            val finalCost = pathTotalCost(route, offset, hasStart, endIndex, cost)
+            val finalCost = pathTotalCostArray(route, offset, hasStart, endIndex, cost)
             if (finalCost < bestCost) {
                 bestCost = finalCost
-                bestOrder = route
+                bestOrder = route.copyOf()
             }
         }
-        return bestOrder
+
+        return bestOrder.toList()
     }
 
     fun buildOfflineRoutePolyline(
@@ -453,14 +637,14 @@ object RoadRoutingEngine {
         context: Context? = null
     ): List<Pair<Double, Double>> {
         if (waypoints.size < 2) return waypoints
-        // Check if exact sequence was previously cached from OSRM
-        getCachedOsrmRoute(context, waypoints)?.let { cached ->
-            if (cached.polyline.size >= 2) return cached.polyline
-        }
-
         val activeIcy = icyRoads.filter {
             it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null
         }
+        // Check if exact sequence + active icy state was previously cached from OSRM
+        getCachedOsrmRoute(context, waypoints, activeIcy)?.let { cached ->
+            if (cached.polyline.size >= 2) return cached.polyline
+        }
+
         val result = mutableListOf<Pair<Double, Double>>()
         result.add(waypoints.first())
 
@@ -481,6 +665,10 @@ object RoadRoutingEngine {
         return result
     }
 
+    /**
+     * Evaluates detours past BOTH ends of the blocked segment (plus a perpendicular mid-offset if needed)
+     * and returns the shortest non-intersecting detour waypoint.
+     */
     private fun computeDetourAroundBlockedRoad(
         p1: Pair<Double, Double>,
         p2: Pair<Double, Double>,
@@ -491,23 +679,42 @@ object RoadRoutingEngine {
         val bLat = road.latB ?: return null
         val bLng = road.lngB ?: return null
 
-        val midP1P2Lat = (p1.first + p2.first) / 2.0
-        val midP1P2Lng = (p1.second + p2.second) / 2.0
-        val distA = haversineKm(midP1P2Lat, midP1P2Lng, aLat, aLng)
-        val distB = haversineKm(midP1P2Lat, midP1P2Lng, bLat, bLng)
-        // Detour outward past whichever endpoint of the blocked road is closer to the corridor
-        val anchor = if (distA <= distB) (aLat to aLng) else (bLat to bLng)
-        val other = if (distA <= distB) (bLat to bLng) else (aLat to aLng)
-        val dLat = anchor.first - other.first
-        val dLng = anchor.second - other.second
+        val dLat = aLat - bLat
+        val dLng = aLng - bLng
         val mag = hypot(dLat, dLng).coerceAtLeast(1e-5)
-        // ~240m (~0.0022 deg) past the blocked endpoint
-        val step = 0.0022
-        return (anchor.first + (dLat / mag) * step) to (anchor.second + (dLng / mag) * step)
+        val step = 0.0024 // ~260m clearance past blocked endpoint
+
+        val candA = (aLat + (dLat / mag) * step) to (aLng + (dLng / mag) * step)
+        val candB = (bLat - (dLat / mag) * step) to (bLng - (dLng / mag) * step)
+
+        val candidates = listOf(candA, candB)
+        var bestCand: Pair<Double, Double>? = null
+        var bestScore = Double.POSITIVE_INFINITY
+
+        for (cand in candidates) {
+            val leg1Bad = segmentsIntersect(p1.first, p1.second, cand.first, cand.second, aLat, aLng, bLat, bLng)
+            val leg2Bad = segmentsIntersect(cand.first, cand.second, p2.first, p2.second, aLat, aLng, bLat, bLng)
+            val totalLen = manhattanRoadKm(p1.first, p1.second, cand.first, cand.second) +
+                manhattanRoadKm(cand.first, cand.second, p2.first, p2.second)
+            val score = totalLen + (if (leg1Bad || leg2Bad) 50.0 else 0.0)
+            if (score < bestScore) {
+                bestScore = score
+                bestCand = cand
+            }
+        }
+        return bestCand
     }
+
+    private fun tableCacheKey(points: List<Pair<Double, Double>>): String =
+        points.joinToString(";") { (lat, lng) ->
+            String.format(Locale.US, "%.4f,%.4f", lat, lng)
+        }
 
     suspend fun fetchOsrmTable(points: List<Pair<Double, Double>>): OsrmMatrix? {
         if (points.size < 2 || points.size > 60) return null
+        val key = tableCacheKey(points)
+        tableMemCache.get(key)?.let { return it }
+
         return withContext(Dispatchers.IO) {
             try {
                 val coordsStr = points.joinToString(";") { (lat, lng) ->
@@ -518,7 +725,7 @@ object RoadRoutingEngine {
                     .url(url)
                     .header("User-Agent", "WayStone39/1.0 (waystone39mailbox@gmail.com)")
                     .build()
-                httpClient.newCall(req).execute().use { resp ->
+                AppNetwork.routingClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext null
                     val body = resp.body?.string() ?: return@withContext null
                     val json = JSONObject(body)
@@ -547,7 +754,7 @@ object RoadRoutingEngine {
                             }
                         }
                     }
-                    OsrmMatrix(durations, distances)
+                    OsrmMatrix(durations, distances).also { tableMemCache.put(key, it) }
                 }
             } catch (e: Exception) {
                 Log.w(ROUTING_TAG, "OSRM table fetch failed, will use fallback", e)
@@ -566,27 +773,32 @@ object RoadRoutingEngine {
             it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null
         }
 
+        // Cache hit: zero network bandwidth & instant response!
+        getCachedOsrmRoute(context, waypoints, activeIcy)?.let { cached ->
+            if (cached.polyline.size >= 2) return cached
+        }
+
         return withContext(Dispatchers.IO) {
             try {
                 val combinedPolyline = mutableListOf<Pair<Double, Double>>()
                 var totalDurSec = 0.0
                 var totalDistM = 0.0
 
-                // Chunk waypoints into overlapping legs of max 25 coords to stay well within URL limits
-                var startIdx = 0
-                while (startIdx < waypoints.size - 1) {
-                    val endIdx = minOf(startIdx + 24, waypoints.size - 1)
-                    val chunk = waypoints.subList(startIdx, endIdx + 1)
+                // Query alternatives ONLY when active icy roads exist so normal routes transfer ~75% less data
+                val requestAlternatives = activeIcy.isNotEmpty()
+
+                fun queryOsrmChunk(chunk: List<Pair<Double, Double>>, askAlts: Boolean): Triple<List<Pair<Double, Double>>, Double, Double>? {
                     val coordsStr = chunk.joinToString(";") { (lat, lng) ->
                         String.format(Locale.US, "%.6f,%.6f", lng, lat)
                     }
-                    val url = "https://router.project-osrm.org/route/v1/driving/$coordsStr?overview=full&geometries=geojson&alternatives=true"
+                    // overview=simplified + geometries=polyline cuts JSON payload size by ~6x vs overview=full&geometries=geojson
+                    val url = "https://router.project-osrm.org/route/v1/driving/$coordsStr?overview=simplified&geometries=polyline&alternatives=$askAlts"
                     val req = Request.Builder()
                         .url(url)
                         .header("User-Agent", "WayStone39/1.0 (waystone39mailbox@gmail.com)")
                         .build()
 
-                    val chunkResult = httpClient.newCall(req).execute().use { resp ->
+                    return AppNetwork.routingClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use null
                         val body = resp.body?.string() ?: return@use null
                         val json = JSONObject(body)
@@ -594,7 +806,6 @@ object RoadRoutingEngine {
                         val routesArr = json.optJSONArray("routes") ?: return@use null
                         if (routesArr.length() == 0) return@use null
 
-                        // Pick route that avoids active icy roads best while preserving speed
                         var bestPoly: List<Pair<Double, Double>>? = null
                         var bestScore = Double.POSITIVE_INFINITY
                         var bestDur = 0.0
@@ -604,19 +815,11 @@ object RoadRoutingEngine {
                             val rObj = routesArr.optJSONObject(rIdx) ?: continue
                             val dur = rObj.optDouble("duration", 0.0)
                             val dist = rObj.optDouble("distance", 0.0)
-                            val geom = rObj.optJSONObject("geometry") ?: continue
-                            val coords = geom.optJSONArray("coordinates") ?: continue
-                            val pts = buildList(coords.length()) {
-                                for (c in 0 until coords.length()) {
-                                    val pt = coords.optJSONArray(c) ?: continue
-                                    if (pt.length() >= 2) {
-                                        add(pt.getDouble(1) to pt.getDouble(0))
-                                    }
-                                }
-                            }
+                            val encodedGeom = rObj.optString("geometry", "")
+                            val pts = decodePolyline5(encodedGeom)
                             if (pts.size < 2) continue
                             val conflicts = countPolylineIcyConflicts(pts, activeIcy)
-                            val score = (dur / 60.0) + conflicts * 100.0
+                            val score = (dur / 60.0) + conflicts * 120.0
                             if (score < bestScore) {
                                 bestScore = score
                                 bestPoly = pts
@@ -624,11 +827,30 @@ object RoadRoutingEngine {
                                 bestDist = dist
                             }
                         }
+                        bestPoly?.let { Triple(it, bestDur, bestDist) }
+                    }
+                }
 
-                        if (bestPoly != null) {
-                            Triple(bestPoly, bestDur, bestDist)
-                        } else null
-                    } ?: return@withContext null
+                // Chunk waypoints into overlapping legs of max 25 coords to stay well within URL limits
+                var startIdx = 0
+                while (startIdx < waypoints.size - 1) {
+                    val endIdx = minOf(startIdx + 24, waypoints.size - 1)
+                    val chunk = waypoints.subList(startIdx, endIdx + 1)
+
+                    var chunkResult = queryOsrmChunk(chunk, requestAlternatives) ?: return@withContext null
+
+                    // If an active icy road still intersects the best OSRM route, attempt detour via clear waypoint(s)
+                    if (activeIcy.isNotEmpty() && countPolylineIcyConflicts(chunkResult.first, activeIcy) > 0 && chunk.size <= 16) {
+                        val detouredChunk = buildDetouredWaypointsForOsrm(chunk, activeIcy)
+                        if (detouredChunk.size > chunk.size && detouredChunk.size <= 25) {
+                            val altResult = queryOsrmChunk(detouredChunk, askAlts = false)
+                            if (altResult != null &&
+                                countPolylineIcyConflicts(altResult.first, activeIcy) < countPolylineIcyConflicts(chunkResult.first, activeIcy)
+                            ) {
+                                chunkResult = altResult
+                            }
+                        }
+                    }
 
                     val (pts, dur, dist) = chunkResult
                     if (combinedPolyline.isEmpty()) {
@@ -643,17 +865,37 @@ object RoadRoutingEngine {
 
                 if (combinedPolyline.size < 2) return@withContext null
                 val result = OsrmRouteResult(
-                    polyline = downsampleIfTooDense(combinedPolyline, maxPoints = 420),
+                    polyline = downsampleIfTooDense(combinedPolyline, maxPoints = 400),
                     durationMinutes = (totalDurSec / 60.0).toInt().coerceAtLeast(1),
                     distanceKm = totalDistM / 1000.0
                 )
-                cacheOsrmRoute(context, waypoints, result)
+                cacheOsrmRoute(context, waypoints, activeIcy, result)
                 result
             } catch (e: Exception) {
                 Log.w(ROUTING_TAG, "OSRM route fetch failed", e)
                 null
             }
         }
+    }
+
+    private fun buildDetouredWaypointsForOsrm(
+        chunk: List<Pair<Double, Double>>,
+        activeIcy: List<IcyRoadEntity>
+    ): List<Pair<Double, Double>> {
+        val out = ArrayList<Pair<Double, Double>>(chunk.size + 4)
+        out.add(chunk.first())
+        for (i in 0 until chunk.size - 1) {
+            val p1 = chunk[i]
+            val p2 = chunk[i + 1]
+            val conflicting = activeIcy.firstOrNull { road ->
+                segmentConflictsWithIcyRoad(p1.first, p1.second, p2.first, p2.second, road, proximityKm = 0.16)
+            }
+            if (conflicting != null) {
+                computeDetourAroundBlockedRoad(p1, p2, conflicting)?.let { out.add(it) }
+            }
+            out.add(p2)
+        }
+        return out
     }
 
     private fun countPolylineIcyConflicts(
@@ -690,7 +932,7 @@ object RoadRoutingEngine {
         maxPoints: Int
     ): List<Pair<Double, Double>> {
         if (points.size <= maxPoints) return points
-        val result = mutableListOf<Pair<Double, Double>>()
+        val result = ArrayList<Pair<Double, Double>>(maxPoints)
         val step = (points.size - 1).toDouble() / (maxPoints - 1)
         for (i in 0 until maxPoints - 1) {
             result.add(points[(i * step).toInt()])
@@ -699,10 +941,20 @@ object RoadRoutingEngine {
         return result
     }
 
-    private fun routeCacheKey(waypoints: List<Pair<Double, Double>>): String {
-        val raw = waypoints.joinToString(";") { (lat, lng) ->
+    private fun routeCacheKey(
+        waypoints: List<Pair<Double, Double>>,
+        activeIcy: List<IcyRoadEntity> = emptyList()
+    ): String {
+        val wpStr = waypoints.joinToString(";") { (lat, lng) ->
             String.format(Locale.US, "%.4f,%.4f", lat, lng)
         }
+        val icyStr = activeIcy
+            .filter { it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null }
+            .sortedBy { it.id }
+            .joinToString("|") {
+                String.format(Locale.US, "%.3f,%.3f-%.3f,%.3f", it.latA, it.lngA, it.latB, it.lngB)
+            }
+        val raw = if (icyStr.isEmpty()) wpStr else "$wpStr#$icyStr"
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
         return digest.take(12).joinToString("") { "%02x".format(it) }
     }
@@ -710,13 +962,20 @@ object RoadRoutingEngine {
     private fun cacheOsrmRoute(
         context: Context?,
         waypoints: List<Pair<Double, Double>>,
+        activeIcy: List<IcyRoadEntity>,
         result: OsrmRouteResult
     ) {
-        val key = routeCacheKey(waypoints)
+        val key = routeCacheKey(waypoints, activeIcy)
         routeMemCache.put(key, result)
         if (context == null) return
         try {
             val dir = File(context.cacheDir, "osrm_routes").apply { mkdirs() }
+            val existingFiles = dir.listFiles()
+            if (existingFiles != null && existingFiles.size > 32) {
+                existingFiles.sortedBy { it.lastModified() }
+                    .take(existingFiles.size - 24)
+                    .forEach { it.delete() }
+            }
             val file = File(dir, "$key.json")
             val obj = JSONObject().apply {
                 put("durationMinutes", result.durationMinutes)
@@ -730,9 +989,10 @@ object RoadRoutingEngine {
 
     private fun getCachedOsrmRoute(
         context: Context?,
-        waypoints: List<Pair<Double, Double>>
+        waypoints: List<Pair<Double, Double>>,
+        activeIcy: List<IcyRoadEntity> = emptyList()
     ): OsrmRouteResult? {
-        val key = routeCacheKey(waypoints)
+        val key = routeCacheKey(waypoints, activeIcy)
         routeMemCache.get(key)?.let { return it }
         if (context == null) return null
         return try {
@@ -751,31 +1011,58 @@ object RoadRoutingEngine {
         }
     }
 
-    suspend fun geocodeWithNominatim(address: String): Pair<Double, Double>? {
+    suspend fun geocodeWithNominatim(
+        address: String,
+        nearLat: Double? = null,
+        nearLng: Double? = null
+    ): Pair<Double, Double>? {
         val trimmed = address.trim()
         if (trimmed.length < 3) return null
+        val normalized = normalizeItalianAddress(trimmed)
+        val queries = if (normalized.isNotBlank() && !normalized.equals(trimmed, ignoreCase = true)) {
+            listOf(normalized, trimmed)
+        } else {
+            listOf(trimmed)
+        }
+
+        val viewboxParam = if (nearLat != null && nearLng != null) {
+            val dLat = 0.65
+            val dLng = 0.85
+            String.format(
+                Locale.US,
+                "&viewbox=%.4f,%.4f,%.4f,%.4f&bounded=0",
+                nearLng - dLng,
+                nearLat + dLat,
+                nearLng + dLng,
+                nearLat - dLat
+            )
+        } else ""
+
         return withContext(Dispatchers.IO) {
-            try {
-                val encoded = URLEncoder.encode(trimmed, "UTF-8")
-                val url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=$encoded"
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "WayStone39/1.0 (waystone39mailbox@gmail.com)")
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext null
-                    val body = resp.body?.string() ?: return@withContext null
-                    val arr = JSONArray(body)
-                    if (arr.length() == 0) return@withContext null
-                    val first = arr.optJSONObject(0) ?: return@withContext null
-                    val lat = first.optString("lat").toDoubleOrNull() ?: return@withContext null
-                    val lng = first.optString("lon").toDoubleOrNull() ?: return@withContext null
-                    lat to lng
+            for (q in queries) {
+                try {
+                    val encoded = URLEncoder.encode(q, "UTF-8")
+                    val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=it$viewboxParam&q=$encoded"
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "WayStone39/1.0 (waystone39mailbox@gmail.com)")
+                        .build()
+                    val hit = AppNetwork.routingClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val body = resp.body?.string() ?: return@use null
+                        val arr = JSONArray(body)
+                        if (arr.length() == 0) return@use null
+                        val first = arr.optJSONObject(0) ?: return@use null
+                        val lat = first.optString("lat").toDoubleOrNull() ?: return@use null
+                        val lng = first.optString("lon").toDoubleOrNull() ?: return@use null
+                        lat to lng
+                    }
+                    if (hit != null) return@withContext hit
+                } catch (e: Exception) {
+                    Log.w(ROUTING_TAG, "Nominatim geocode failed for $q", e)
                 }
-            } catch (e: Exception) {
-                Log.w(ROUTING_TAG, "Nominatim geocode failed for $trimmed", e)
-                null
             }
+            null
         }
     }
 }

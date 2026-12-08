@@ -367,6 +367,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             return@collectLatest
                         }
 
+                        var nextDelayMs = 15_000L
                         val coords = DeviceHelpers.getCurrentCoordinates(app)
                         if (coords != null) {
                             _userLocation.value = coords
@@ -381,11 +382,21 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                                 if (arrivedChimeStopIds.add(target.stop.id)) {
                                     _destinationReachedEvent.tryEmit(target)
                                 }
-                            } else if (_arrivedAtStopId.value == target.stop.id) {
-                                _arrivedAtStopId.value = null
+                                nextDelayMs = 15_000L
+                            } else {
+                                if (_arrivedAtStopId.value == target.stop.id) {
+                                    _arrivedAtStopId.value = null
+                                }
+                                nextDelayMs = when {
+                                    distMeters > 1500.0 -> 30_000L
+                                    distMeters > 350.0 -> 15_000L
+                                    else -> 8_000L
+                                }
                             }
+                        } else {
+                            nextDelayMs = 20_000L
                         }
-                        delay(12_000L)
+                        delay(nextDelayMs)
                     }
                 }
         }
@@ -1515,6 +1526,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     fun addSelectedParcelsToActiveRoute(parcels: List<ScannedParcelEntity>) {
         viewModelScope.launch {
             val route = currentRoute.value ?: repository.ensureInitialRoute()
+            val isOnline = preferences.value.isOnlineMode
             parcels.forEach { p ->
                 repository.addOrMergeStopWithParcel(
                     routeId = route.id,
@@ -1528,6 +1540,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     ambiguousPositions = p.ambiguousPositions
                 ).also { stopId ->
                     repository.updateParcel(p.copy(routeId = route.id, stopId = stopId))
+                    if (isOnline && p.parcelName.isNotBlank()) {
+                        geocodeAndPinStopInBackground(stopId, p.parcelName)
+                    }
                 }
             }
             _actionState.value = AsyncActionState.Success("${parcels.size} invii aggiunti al giro attivo.")

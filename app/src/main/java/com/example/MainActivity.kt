@@ -67,7 +67,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Error
+import com.example.ui.components.AppIcons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -553,7 +553,7 @@ private fun ActionStatusBanner(
                     modifier = Modifier.size(18.dp)
                 )
                 is AsyncActionState.Error -> Icon(
-                    Icons.Filled.Error,
+                    AppIcons.Error,
                     contentDescription = null,
                     tint = fg,
                     modifier = Modifier.size(18.dp)

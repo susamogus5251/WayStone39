@@ -26,19 +26,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.NotificationsOff
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -173,7 +163,7 @@ fun WayStoneTopBar(
                                 .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.NotificationsOff,
+                                imageVector = AppIcons.NotificationsOff,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(10.dp)
@@ -226,7 +216,7 @@ fun WayStoneTopBar(
                             )
                         } else {
                             Icon(
-                                imageVector = Icons.Filled.CloudOff,
+                                imageVector = AppIcons.CloudOff,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -251,7 +241,7 @@ fun WayStoneTopBar(
                 Spacer(Modifier.width(8.dp))
 
                 TopSquareIconButton(
-                    icon = if (prefs.isDarkMode) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                    icon = if (prefs.isDarkMode) AppIcons.LightMode else AppIcons.DarkMode,
                     contentDescription = "Cambia tema chiaro/scuro",
                     onClick = {
                         sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
@@ -577,7 +567,7 @@ fun WayStoneDrawerContent(
                             WayStoneArtIcon(icon = WayStoneIcon.ONLINE, modifier = Modifier.size(24.dp))
                         } else {
                             Icon(
-                                imageVector = Icons.Filled.CloudOff,
+                                imageVector = AppIcons.CloudOff,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
@@ -617,7 +607,7 @@ fun WayStoneDrawerContent(
                             .padding(vertical = 4.dp)
                     ) {
                         Icon(
-                            imageVector = if (prefs.isDarkMode) Icons.Filled.DarkMode else Icons.Filled.LightMode,
+                            imageVector = if (prefs.isDarkMode) AppIcons.DarkMode else AppIcons.LightMode,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
@@ -657,9 +647,9 @@ fun WayStoneDrawerContent(
                     ) {
                         Icon(
                             imageVector = if (prefs.soundEffectsEnabled) {
-                                Icons.AutoMirrored.Filled.VolumeUp
+                                AppIcons.VolumeUp
                             } else {
-                                Icons.AutoMirrored.Filled.VolumeOff
+                                AppIcons.VolumeOff
                             },
                             contentDescription = null,
                             tint = if (prefs.soundEffectsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -764,7 +754,7 @@ fun WayStoneDrawerContent(
                                     .weight(1f)
                                     .testTag("drawer_configure_ai_key_button")
                             ) {
-                                Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(AppIcons.Key, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text(if (hasPersonalApiKey) "Chiave AI" else "Imposta AI", softWrap = false, maxLines = 1, fontSize = 12.sp)
                             }
@@ -1132,7 +1122,7 @@ fun PersonalAiKeyDialog(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Icon(
-                        imageVector = Icons.Filled.Key,
+                        imageVector = AppIcons.Key,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(24.dp)
@@ -1168,7 +1158,7 @@ fun PersonalAiKeyDialog(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Crea / copia chiave su Google AI Studio", softWrap = false)
                 }
@@ -1182,7 +1172,7 @@ fun PersonalAiKeyDialog(
                     trailingIcon = {
                         IconButton(onClick = { revealKey = !revealKey }) {
                             Icon(
-                                imageVector = if (revealKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                imageVector = if (revealKey) AppIcons.VisibilityOff else AppIcons.Visibility,
                                 contentDescription = if (revealKey) "Nascondi chiave" else "Mostra chiave"
                             )
                         }

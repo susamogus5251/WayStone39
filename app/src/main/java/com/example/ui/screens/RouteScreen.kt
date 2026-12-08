@@ -30,25 +30,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Directions
-import androidx.compose.material.icons.filled.EditLocationAlt
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Luggage
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Navigation
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -96,6 +80,7 @@ import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.UserPreferences
 import com.example.ui.StopWithParcels
 import com.example.ui.WayStoneViewModel
+import com.example.ui.components.AppIcons
 import com.example.ui.components.CreditsWatermarkFooter
 import com.example.ui.components.InAppMapPreview
 import com.example.ui.components.MapPinPickerDialog
@@ -106,7 +91,6 @@ import com.example.util.DeviceHelpers
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
 import com.example.util.playSfx
-import androidx.compose.material.icons.filled.Key
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -281,7 +265,7 @@ fun RouteScreen(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
                             ) {
                                 Icon(
-                                    Icons.Filled.AutoAwesome,
+                                    AppIcons.AutoAwesome,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp)
@@ -347,7 +331,7 @@ fun RouteScreen(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Filled.Key,
+                                        imageVector = AppIcons.Key,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(18.dp)
@@ -751,7 +735,7 @@ private fun RouteSelectorStrip(
                 .fillMaxWidth()
                 .testTag("archive_route_button")
         ) {
-            Icon(Icons.Filled.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
+            Icon(AppIcons.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text("Archivia giro attivo nello Storico", softWrap = false)
         }
@@ -808,7 +792,7 @@ private fun RouteMetricsAndConfigCard(
                     onClick = onToggleConfig,
                     modifier = Modifier.testTag("toggle_route_config_button")
                 ) {
-                    Icon(Icons.Filled.Tune, contentDescription = "Configura giro", tint = MaterialTheme.colorScheme.primary)
+                    Icon(AppIcons.Tune, contentDescription = "Configura giro", tint = MaterialTheme.colorScheme.primary)
                 }
             }
 
@@ -876,7 +860,7 @@ private fun RouteMetricsAndConfigCard(
                         )
                         Spacer(Modifier.width(6.dp))
                         IconButton(onClick = { onUpdateConfig(nameInput, startInput, endInput, true) }) {
-                            Icon(Icons.Filled.MyLocation, contentDescription = "Usa posizione attuale", tint = MaterialTheme.colorScheme.primary)
+                            Icon(AppIcons.MyLocation, contentDescription = "Usa posizione attuale", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -889,7 +873,7 @@ private fun RouteMetricsAndConfigCard(
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(AppIcons.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Durata media fermata:", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                         IconButton(onClick = { onUpdateAvgStopMinutes(prefs.avgStopMinutes - 1) }) {
@@ -959,7 +943,7 @@ private fun GoogleMapsAttributionCard(
                 Text("Google Maps", fontSize = 13.sp, fontWeight = FontWeight.Normal, maxLines = 1)
                 Spacer(Modifier.weight(1f))
                 Text("${sources.size} luoghi", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
+                Icon(if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore, contentDescription = null)
             }
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 6.dp)) {
@@ -981,7 +965,7 @@ private fun GoogleMapsAttributionCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Icon(Icons.Filled.OpenInNew, contentDescription = "Apri fonte Google Maps", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                            Icon(AppIcons.OpenInNew, contentDescription = "Apri fonte Google Maps", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -1071,7 +1055,7 @@ private fun NavigationAndVoiceControlBar(
                         .testTag("toggle_in_app_navigation_button")
                 ) {
                     if (isNavigating) {
-                        Icon(Icons.Filled.Navigation, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(AppIcons.Navigation, contentDescription = null, modifier = Modifier.size(18.dp))
                     } else {
                         WayStoneArtIcon(
                             icon = WayStoneIcon.AVVIA,
@@ -1110,7 +1094,7 @@ private fun NavigationAndVoiceControlBar(
                 ) {
                     if (isVoiceListening) {
                         Icon(
-                            imageVector = Icons.Filled.Mic,
+                            imageVector = AppIcons.Mic,
                             contentDescription = "Assistente vocale mani libere",
                             modifier = Modifier.size(18.dp)
                         )
@@ -1139,7 +1123,7 @@ private fun NavigationAndVoiceControlBar(
                         .fillMaxWidth()
                         .testTag("open_multistop_gmaps_button")
                 ) {
-                    Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Apri giro multi-tappa su Google Maps", softWrap = false, maxLines = 1)
                 }
@@ -1171,7 +1155,7 @@ private fun NavigationAndVoiceControlBar(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Filled.SkipPrevious, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(AppIcons.SkipPrevious, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Precedente", softWrap = false, maxLines = 1)
                     }
@@ -1184,7 +1168,7 @@ private fun NavigationAndVoiceControlBar(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Filled.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(AppIcons.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Prossima", softWrap = false, maxLines = 1)
                     }
@@ -1363,7 +1347,7 @@ private fun StopChecklistCard(
                                 selected = parcel.inTrunk,
                                 onClick = { onToggleParcelTrunk(parcel) },
                                 label = { Text("Nel baule", fontSize = 11.sp, softWrap = false) },
-                                leadingIcon = { Icon(Icons.Filled.Luggage, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                leadingIcon = { Icon(AppIcons.Luggage, contentDescription = null, modifier = Modifier.size(14.dp)) },
                                 modifier = Modifier.testTag("trunk_toggle_${parcel.id}")
                             )
                         }
@@ -1396,7 +1380,7 @@ private fun StopChecklistCard(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Filled.EditLocationAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(AppIcons.EditLocationAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Posiziona su mappa", softWrap = false)
                     }
@@ -1415,7 +1399,7 @@ private fun StopChecklistCard(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Filled.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(AppIcons.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = if (preferredNavEngine == "GOOGLE_MAPS") "Naviga Maps" else "In-App",
@@ -1425,7 +1409,7 @@ private fun StopChecklistCard(
                     }
                 }
                 IconButton(onClick = onFixOnMap) {
-                    Icon(Icons.Filled.EditLocationAlt, contentDescription = "Modifica pin su mappa")
+                    Icon(AppIcons.EditLocationAlt, contentDescription = "Modifica pin su mappa")
                 }
                 IconButton(onClick = onDeleteStop) {
                     Icon(Icons.Filled.Delete, contentDescription = "Rimuovi fermata")
@@ -1471,7 +1455,7 @@ private fun ActiveDeliveryPopupBanner(
                 )
                 IconButton(onClick = onToggleVoice, modifier = Modifier.size(36.dp)) {
                     Icon(
-                        imageVector = if (isVoiceListening) Icons.Filled.Mic else Icons.Filled.MicOff,
+                        imageVector = if (isVoiceListening) AppIcons.Mic else AppIcons.MicOff,
                         contentDescription = "Microfono comandi vocali",
                         tint = if (isVoiceListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1524,7 +1508,7 @@ private fun ActiveDeliveryPopupBanner(
                         .weight(1f)
                         .testTag("popup_previous_stop_button")
                 ) {
-                    Icon(Icons.Filled.SkipPrevious, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.SkipPrevious, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Precedente", softWrap = false, maxLines = 1)
                 }
@@ -1539,7 +1523,7 @@ private fun ActiveDeliveryPopupBanner(
                         .weight(1f)
                         .testTag("popup_next_stop_button")
                 ) {
-                    Icon(Icons.Filled.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Prossima", softWrap = false, maxLines = 1)
                 }
