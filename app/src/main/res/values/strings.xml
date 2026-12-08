@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">WayStone39</string>
+    <string name="credits_author">Autore : Scarafia G.</string>
+    <string name="credits_email_prefix">info e suggerimenti:</string>
+    <string name="credits_email">waystone39mailbox@gmail.com</string>
+    <string name="nav_route">Giro</string>
+    <string name="nav_scanner">Scansione</string>
+    <string name="nav_codes">Codici</string>
+    <string name="nav_icy_roads">Strade bloccate/da evitare</string>
+    <string name="nav_history">Storico</string>
+    <string name="nav_phonebook">Rubrica</string>
+    <string name="open_menu_cd">Apri menù laterale</string>
+    <string name="center_on_me_cd">Centra mappa sulla mia posizione</string>
+    <string name="zoom_in_cd">Ingrandisci mappa</string>
+    <string name="zoom_out_cd">Riduci zoom mappa</string>
+    <string name="credits_disclaimer_label">Crediti e disclaimer</string>
+    <string name="credits_disclaimer_mascot_cd">Mascotte WayStone39</string>
+    <string name="credits_disclaimer_body">Questa applicazione è stata creata interamente utilizzando l\'IA.\nL\'intento è quello di fornire ai colleghi corrieri un applicazione completa, intuitiva e rapida, che migliora più la si usa.\nSe volete contribuire o l\'applicazione dà problemi, inviatemi una mail all indirizzo waystone39mailbox@gmail.com e nei giorni successivi risponderò e cercherò di correggere eventuali errori.</string>
+    <string name="credits_disclaimer_close">Chiudi</string>
+    <string name="sound_effects_label">Suoni tasti</string>
+    <string name="notif_channel_name">Stato giro WayStone39</string>
+    <string name="notif_channel_desc">Mostra la fermata selezionata durante il giro o una scorciatoia rapida per scansionare pacchi</string>
+    <string name="notif_toggle_on_cd">Notifica persistente attiva: tocca la mascotte per disattivarla</string>
+    <string name="notif_toggle_off_cd">Notifica persistente disattivata: tocca la mascotte per riattivarla</string>
+</resources>

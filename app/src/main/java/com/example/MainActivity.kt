@@ -1,0 +1,477 @@
+package com.example
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ai.configureAppCheck
+import com.example.notifications.WayStoneNotificationHelper
+import com.example.ui.AsyncActionState
+import com.example.ui.NavSection
+import com.example.ui.WayStoneViewModel
+import com.example.ui.components.AppTutorial
+import com.example.ui.components.CreditsDisclaimerDialog
+import com.example.ui.components.FloatingContextualTutorialCard
+import com.example.ui.components.WayStoneDrawerContent
+import com.example.ui.components.WayStoneTopBar
+import com.example.ui.components.shouldShowTutorial
+import com.example.ui.screens.CodesScreen
+import com.example.ui.screens.HistoryAnalyticsScreen
+import com.example.ui.screens.IcyRoadsScreen
+import com.example.ui.screens.PhonebookScreen
+import com.example.ui.screens.RouteScreen
+import com.example.ui.screens.ScannerCode39Screen
+import com.example.ui.theme.WayStoneTheme
+import com.example.util.LocalWayStoneSound
+import com.example.util.WayStoneSfx
+import com.example.util.WayStoneSoundController
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    private var latestIntentState by mutableStateOf<Intent?>(null)
+    private var intentDispatchNonce by mutableIntStateOf(0)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // STEP 1: Configure App Check with launch intent before any UI or Firebase operations
+        configureAppCheck(this, intent)
+        latestIntentState = intent
+        intentDispatchNonce++
+
+        enableEdgeToEdge()
+        setContent {
+            val vm: WayStoneViewModel = viewModel()
+            val prefs by vm.preferences.collectAsStateWithLifecycle()
+
+            LaunchedEffect(intentDispatchNonce) {
+                val targetSection = latestIntentState?.getStringExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
+                when (targetSection) {
+                    WayStoneNotificationHelper.SECTION_SCANNER -> {
+                        vm.selectSection(NavSection.SCANNER)
+                        latestIntentState?.removeExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
+                    }
+                    WayStoneNotificationHelper.SECTION_ROUTE -> {
+                        vm.selectSection(NavSection.ROUTE)
+                        latestIntentState?.removeExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
+                    }
+                }
+            }
+
+            WayStoneTheme(darkTheme = prefs.isDarkMode) {
+                WayStoneApp(viewModel = vm)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        latestIntentState = intent
+        intentDispatchNonce++
+    }
+}
+
+@Composable
+fun WayStoneApp(viewModel: WayStoneViewModel) {
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val selectedSection by viewModel.selectedSection.collectAsStateWithLifecycle()
+    val actionState by viewModel.actionState.collectAsStateWithLifecycle()
+    val stopsWithParcels by viewModel.stopsWithParcels.collectAsStateWithLifecycle()
+    val activeScanResult by viewModel.activeScanResult.collectAsStateWithLifecycle()
+
+    var scannerEditorOpen by remember { mutableStateOf(false) }
+    var showCreditsDisclaimer by remember { mutableStateOf(false) }
+    var requestedInitialNotifPermission by rememberSaveable { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val soundController = remember(context) { WayStoneSoundController(context) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.setPersistentNotificationEnabled(true)
+            viewModel.refreshPersistentNotification()
+            Toast.makeText(context, "Notifica persistente attivata", Toast.LENGTH_SHORT).show()
+        } else {
+            viewModel.setPersistentNotificationEnabled(false)
+            Toast.makeText(context, "Permesso notifiche non concesso", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(prefs.persistentNotificationEnabled) {
+        if (prefs.persistentNotificationEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !WayStoneNotificationHelper.hasNotificationPermission(context) &&
+            !requestedInitialNotifPermission
+        ) {
+            requestedInitialNotifPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (prefs.persistentNotificationEnabled) {
+            viewModel.refreshPersistentNotification()
+        }
+    }
+
+    fun handleTogglePersistentNotification() {
+        if (prefs.persistentNotificationEnabled) {
+            viewModel.setPersistentNotificationEnabled(false)
+            Toast.makeText(context, "Notifica persistente disattivata", Toast.LENGTH_SHORT).show()
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !WayStoneNotificationHelper.hasNotificationPermission(context)
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                viewModel.setPersistentNotificationEnabled(true)
+                Toast.makeText(context, "Notifica persistente attivata", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    LaunchedEffect(prefs.soundEffectsEnabled) {
+        soundController.enabled = prefs.soundEffectsEnabled
+    }
+    LaunchedEffect(viewModel) {
+        viewModel.destinationReachedEvent.collect {
+            soundController.play(WayStoneSfx.DESTINATION_REACHED)
+        }
+    }
+    DisposableEffect(soundController) {
+        onDispose { soundController.release() }
+    }
+
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val saveableStateHolder = rememberSaveableStateHolder()
+
+    val activeTutorial: AppTutorial? = remember(
+        prefs,
+        selectedSection,
+        stopsWithParcels,
+        scannerEditorOpen,
+        activeScanResult,
+        drawerState.isOpen
+    ) {
+        if (drawerState.isOpen || prefs.tutorialsDisabledAll) {
+            null
+        } else {
+            when (selectedSection) {
+                NavSection.ROUTE -> when {
+                    stopsWithParcels.any { !it.stop.isAddressFound } &&
+                        prefs.shouldShowTutorial(AppTutorial.ROUTE_UNFOUND_FIX) -> AppTutorial.ROUTE_UNFOUND_FIX
+                    prefs.shouldShowTutorial(AppTutorial.ROUTE_OVERVIEW) -> AppTutorial.ROUTE_OVERVIEW
+                    stopsWithParcels.isNotEmpty() &&
+                        prefs.shouldShowTutorial(AppTutorial.ROUTE_CHECKLIST_VOICE) -> AppTutorial.ROUTE_CHECKLIST_VOICE
+                    else -> null
+                }
+                NavSection.SCANNER -> when {
+                    (scannerEditorOpen || activeScanResult != null) &&
+                        prefs.shouldShowTutorial(AppTutorial.SCANNER_EDITOR_TIPS) -> AppTutorial.SCANNER_EDITOR_TIPS
+                    prefs.shouldShowTutorial(AppTutorial.SCANNER_INTRO) -> AppTutorial.SCANNER_INTRO
+                    else -> null
+                }
+                NavSection.CODES -> if (prefs.shouldShowTutorial(AppTutorial.CODES_INTRO)) AppTutorial.CODES_INTRO else null
+                NavSection.ICY_ROADS -> if (prefs.shouldShowTutorial(AppTutorial.ICY_ROADS_INTRO)) AppTutorial.ICY_ROADS_INTRO else null
+                NavSection.HISTORY -> if (prefs.shouldShowTutorial(AppTutorial.HISTORY_INTRO)) AppTutorial.HISTORY_INTRO else null
+                NavSection.PHONEBOOK -> if (prefs.shouldShowTutorial(AppTutorial.PHONEBOOK_INTRO)) AppTutorial.PHONEBOOK_INTRO else null
+            }
+        }
+    }
+
+    BackHandler(enabled = drawerState.isOpen || selectedSection != NavSection.ROUTE) {
+        if (drawerState.isOpen) {
+            scope.launch { drawerState.close() }
+        } else {
+            viewModel.selectSection(NavSection.ROUTE)
+        }
+    }
+
+    LaunchedEffect(actionState) {
+        if (actionState is AsyncActionState.Success) {
+            delay(4000L)
+            viewModel.clearActionState()
+        }
+    }
+
+    val drawerLayoutDirection = if (prefs.drawerOnRight) LayoutDirection.Rtl else LayoutDirection.Ltr
+
+    CompositionLocalProvider(
+        LocalWayStoneSound provides soundController,
+        LocalLayoutDirection provides drawerLayoutDirection
+    ) {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            gesturesEnabled = true,
+            drawerContent = {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    WayStoneDrawerContent(
+                        selectedSection = selectedSection,
+                        prefs = prefs,
+                        onSelectSection = { section ->
+                            viewModel.selectSection(section)
+                            scope.launch { drawerState.close() }
+                        },
+                        onCloseDrawer = {
+                            scope.launch { drawerState.close() }
+                        },
+                        onToggleDarkMode = { viewModel.toggleDarkMode() },
+                        onToggleOnline = { viewModel.toggleOnlineMode() },
+                        onToggleSoundEffects = { viewModel.toggleSoundEffects() },
+                        onSetDrawerSide = { onRight -> viewModel.setDrawerOnRight(onRight) },
+                        onDismissDrawerTutorial = { viewModel.markTutorialSeen(AppTutorial.DRAWER_INTRO.id) },
+                        onSkipAllTutorials = { viewModel.skipAllTutorials() },
+                        onResetTutorials = {
+                            viewModel.resetTutorials()
+                            scope.launch { drawerState.close() }
+                        },
+                        onOpenCreditsDisclaimer = {
+                            scope.launch { drawerState.close() }
+                            showCreditsDisclaimer = true
+                        }
+                    )
+                }
+            }
+        ) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                val swipeThresholdPx = with(LocalDensity.current) { 42.dp.toPx() }
+                Scaffold(
+                    topBar = {
+                        WayStoneTopBar(
+                            prefs = prefs,
+                            onOpenDrawer = {
+                                scope.launch {
+                                    if (drawerState.isOpen) drawerState.close() else drawerState.open()
+                                }
+                            },
+                            onToggleOnline = { viewModel.toggleOnlineMode() },
+                            onToggleDarkMode = { viewModel.toggleDarkMode() },
+                            onTogglePersistentNotification = { handleTogglePersistentNotification() }
+                        )
+                    },
+                    containerColor = MaterialTheme.colorScheme.background
+                ) { innerPadding ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .pointerInput(drawerState, prefs.drawerOnRight) {
+                                var cumulativeDx = 0f
+                                var triggered = false
+                                val openRightward = !prefs.drawerOnRight
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        cumulativeDx = 0f
+                                        triggered = false
+                                    },
+                                    onDragEnd = {
+                                        cumulativeDx = 0f
+                                        triggered = false
+                                    },
+                                    onDragCancel = {
+                                        cumulativeDx = 0f
+                                        triggered = false
+                                    },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        if (!triggered && drawerState.isClosed) {
+                                            cumulativeDx += dragAmount
+                                            val matches = if (openRightward) {
+                                                cumulativeDx > swipeThresholdPx
+                                            } else {
+                                                cumulativeDx < -swipeThresholdPx
+                                            }
+                                            if (matches) {
+                                                triggered = true
+                                                soundController.play(WayStoneSfx.MENU_OPEN)
+                                                scope.launch { drawerState.open() }
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                    ) {
+                        AnimatedVisibility(visible = actionState !is AsyncActionState.Idle) {
+                            ActionStatusBanner(
+                                state = actionState,
+                                onDismiss = { viewModel.clearActionState() }
+                            )
+                        }
+
+                        Box(modifier = Modifier.weight(1f)) {
+                            Crossfade(
+                                targetState = selectedSection,
+                                animationSpec = tween(durationMillis = 90),
+                                label = "section_crossfade"
+                            ) { section ->
+                                saveableStateHolder.SaveableStateProvider(section.name) {
+                                    when (section) {
+                                        NavSection.ROUTE -> RouteScreen(
+                                            viewModel = viewModel,
+                                            onNavigateToScanner = { viewModel.selectSection(NavSection.SCANNER) }
+                                        )
+                                        NavSection.SCANNER -> ScannerCode39Screen(
+                                            viewModel = viewModel,
+                                            onEditorVisibilityChanged = { scannerEditorOpen = it }
+                                        )
+                                        NavSection.CODES -> CodesScreen(
+                                            viewModel = viewModel,
+                                            onNavigateToScanner = { viewModel.selectSection(NavSection.SCANNER) }
+                                        )
+                                        NavSection.PHONEBOOK -> PhonebookScreen(viewModel = viewModel)
+                                        NavSection.ICY_ROADS -> IcyRoadsScreen(viewModel = viewModel)
+                                        NavSection.HISTORY -> HistoryAnalyticsScreen(viewModel = viewModel)
+                                    }
+                                }
+                            }
+
+                            FloatingContextualTutorialCard(
+                                tutorial = activeTutorial,
+                                onDismissCurrent = { tut -> viewModel.markTutorialSeen(tut.id) },
+                                onSkipAll = { viewModel.skipAllTutorials() },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreditsDisclaimer) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            CreditsDisclaimerDialog(onDismiss = { showCreditsDisclaimer = false })
+        }
+    }
+}
+
+@Composable
+private fun ActionStatusBanner(
+    state: AsyncActionState,
+    onDismiss: () -> Unit
+) {
+    val (bg, fg) = when (state) {
+        is AsyncActionState.Loading -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        is AsyncActionState.Success -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        is AsyncActionState.Error -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        AsyncActionState.Idle -> return
+    }
+
+    val text = when (state) {
+        is AsyncActionState.Loading -> state.message
+        is AsyncActionState.Success -> state.message
+        is AsyncActionState.Error -> state.message
+        AsyncActionState.Idle -> ""
+    }
+
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            when (state) {
+                is AsyncActionState.Loading -> CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = fg,
+                    modifier = Modifier.size(18.dp)
+                )
+                is AsyncActionState.Success -> Icon(
+                    Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(18.dp)
+                )
+                is AsyncActionState.Error -> Icon(
+                    Icons.Filled.Error,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(18.dp)
+                )
+                AsyncActionState.Idle -> {}
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = fg,
+                modifier = Modifier.weight(1f)
+            )
+            if (state !is AsyncActionState.Loading) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Chiudi avviso",
+                        tint = fg,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}

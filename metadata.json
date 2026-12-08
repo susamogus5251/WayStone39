@@ -1,0 +1,6 @@
+{
+  "name": "WayStone39",
+  "description": "App per corrieri in italiano con scansione etichette AI, ricostruzione codici CODE39, rubrica telefonica, blacklist strade ghiacciate e ottimizzazione itinerari su mappa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

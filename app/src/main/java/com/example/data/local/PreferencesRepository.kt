@@ -1,0 +1,118 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "waystone39_prefs")
+
+data class UserPreferences(
+    val isDarkMode: Boolean = false,
+    val isOnlineMode: Boolean = true,
+    val drawerOnRight: Boolean = false,
+    val avgStopMinutes: Int = 4,
+    val autoArchiveEnabled: Boolean = true,
+    val autoArchiveHour: Int = 20,
+    val autoArchiveMinute: Int = 0,
+    val lastAutoArchivedDayKey: String = "",
+    val tutorialsDisabledAll: Boolean = false,
+    val seenTutorials: Set<String> = emptySet(),
+    val soundEffectsEnabled: Boolean = true,
+    val persistentNotificationEnabled: Boolean = true
+)
+
+class PreferencesRepository(private val context: Context) {
+    private object Keys {
+        val DARK_MODE = booleanPreferencesKey("dark_mode")
+        val ONLINE_MODE = booleanPreferencesKey("online_mode")
+        val DRAWER_ON_RIGHT = booleanPreferencesKey("drawer_on_right")
+        val AVG_STOP_MINUTES = intPreferencesKey("avg_stop_minutes")
+        val AUTO_ARCHIVE_ENABLED = booleanPreferencesKey("auto_archive_enabled")
+        val AUTO_ARCHIVE_HOUR = intPreferencesKey("auto_archive_hour")
+        val AUTO_ARCHIVE_MINUTE = intPreferencesKey("auto_archive_minute")
+        val LAST_AUTO_ARCHIVED_DAY = stringPreferencesKey("last_auto_archived_day")
+        val TUTORIALS_DISABLED_ALL = booleanPreferencesKey("tutorials_disabled_all")
+        val SEEN_TUTORIALS = stringSetPreferencesKey("seen_tutorials")
+        val SOUND_EFFECTS_ENABLED = booleanPreferencesKey("sound_effects_enabled")
+        val PERSISTENT_NOTIFICATION_ENABLED = booleanPreferencesKey("persistent_notification_enabled")
+    }
+
+    val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
+        UserPreferences(
+            isDarkMode = prefs[Keys.DARK_MODE] ?: false,
+            isOnlineMode = prefs[Keys.ONLINE_MODE] ?: true,
+            drawerOnRight = prefs[Keys.DRAWER_ON_RIGHT] ?: false,
+            avgStopMinutes = prefs[Keys.AVG_STOP_MINUTES] ?: 4,
+            autoArchiveEnabled = prefs[Keys.AUTO_ARCHIVE_ENABLED] ?: true,
+            autoArchiveHour = prefs[Keys.AUTO_ARCHIVE_HOUR] ?: 20,
+            autoArchiveMinute = prefs[Keys.AUTO_ARCHIVE_MINUTE] ?: 0,
+            lastAutoArchivedDayKey = prefs[Keys.LAST_AUTO_ARCHIVED_DAY] ?: "",
+            tutorialsDisabledAll = prefs[Keys.TUTORIALS_DISABLED_ALL] ?: false,
+            seenTutorials = prefs[Keys.SEEN_TUTORIALS] ?: emptySet(),
+            soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS_ENABLED] ?: true,
+            persistentNotificationEnabled = prefs[Keys.PERSISTENT_NOTIFICATION_ENABLED] ?: true
+        )
+    }
+
+    suspend fun setDarkMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DARK_MODE] = enabled }
+    }
+
+    suspend fun setOnlineMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ONLINE_MODE] = enabled }
+    }
+
+    suspend fun setDrawerOnRight(onRight: Boolean) {
+        context.dataStore.edit { it[Keys.DRAWER_ON_RIGHT] = onRight }
+    }
+
+    suspend fun setAvgStopMinutes(minutes: Int) {
+        context.dataStore.edit { it[Keys.AVG_STOP_MINUTES] = minutes.coerceIn(1, 45) }
+    }
+
+    suspend fun setAutoArchive(enabled: Boolean, hour: Int, minute: Int) {
+        context.dataStore.edit {
+            it[Keys.AUTO_ARCHIVE_ENABLED] = enabled
+            it[Keys.AUTO_ARCHIVE_HOUR] = hour.coerceIn(0, 23)
+            it[Keys.AUTO_ARCHIVE_MINUTE] = minute.coerceIn(0, 59)
+        }
+    }
+
+    suspend fun setLastAutoArchivedDayKey(dayKey: String) {
+        context.dataStore.edit { it[Keys.LAST_AUTO_ARCHIVED_DAY] = dayKey }
+    }
+
+    suspend fun markTutorialSeen(tutorialId: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.SEEN_TUTORIALS] ?: emptySet()
+            prefs[Keys.SEEN_TUTORIALS] = current + tutorialId
+        }
+    }
+
+    suspend fun disableAllTutorials() {
+        context.dataStore.edit { it[Keys.TUTORIALS_DISABLED_ALL] = true }
+    }
+
+    suspend fun resetAllTutorials() {
+        context.dataStore.edit {
+            it[Keys.TUTORIALS_DISABLED_ALL] = false
+            it[Keys.SEEN_TUTORIALS] = emptySet()
+        }
+    }
+
+    suspend fun setSoundEffectsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SOUND_EFFECTS_ENABLED] = enabled }
+    }
+
+    suspend fun setPersistentNotificationEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PERSISTENT_NOTIFICATION_ENABLED] = enabled }
+    }
+}

@@ -1,0 +1,758 @@
+package com.example.ui.components
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.R
+import com.example.data.local.DeliveryStopEntity
+import com.example.data.local.IcyRoadEntity
+import com.example.ui.StopWithParcels
+import com.example.util.LocalWayStoneSound
+import com.example.util.UserCoordinates
+import com.example.util.WayStoneSfx
+import com.example.util.playSfx
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.util.Collections
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.PI
+import kotlin.math.atan
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.sinh
+import kotlin.math.tan
+
+private object OsmTileLoader {
+    private const val MAX_DISK_CACHE_BYTES = 18L * 1024L * 1024L
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .build()
+    private val memCache = LruCache<String, ImageBitmap>(72)
+    private val failedTiles = Collections.synchronizedSet(mutableSetOf<String>())
+    private val netSemaphore = Semaphore(4)
+    @Volatile
+    private var writesSincePrune = 0
+
+    fun getMemCached(z: Int, x: Int, y: Int): ImageBitmap? {
+        val n = 1 shl z
+        val wrappedX = ((x % n) + n) % n
+        if (y < 0 || y >= n) return null
+        return memCache.get("$z/$wrappedX/$y")
+    }
+
+    suspend fun getTileFromDisk(context: Context, z: Int, x: Int, y: Int): ImageBitmap? {
+        val n = 1 shl z
+        val wrappedX = ((x % n) + n) % n
+        if (y < 0 || y >= n) return null
+        val key = "$z/$wrappedX/$y"
+        memCache.get(key)?.let { return it }
+
+        return withContext(Dispatchers.IO) {
+            val diskFile = File(context.cacheDir, "osm_tiles/$z/$wrappedX/$y.png")
+            if (diskFile.exists()) {
+                val bmp = BitmapFactory.decodeFile(diskFile.absolutePath)?.asImageBitmap()
+                if (bmp != null) {
+                    memCache.put(key, bmp)
+                    return@withContext bmp
+                }
+            }
+            null
+        }
+    }
+
+    suspend fun fetchTileFromNetwork(
+        context: Context,
+        z: Int,
+        x: Int,
+        y: Int
+    ): ImageBitmap? {
+        val n = 1 shl z
+        val wrappedX = ((x % n) + n) % n
+        if (y < 0 || y >= n) return null
+        val key = "$z/$wrappedX/$y"
+        memCache.get(key)?.let { return it }
+        if (key in failedTiles) return null
+
+        return netSemaphore.withPermit {
+            withContext(Dispatchers.IO) {
+                memCache.get(key)?.let { return@withContext it }
+                val diskDir = File(context.cacheDir, "osm_tiles/$z/$wrappedX")
+                val diskFile = File(diskDir, "$y.png")
+                try {
+                    val req = Request.Builder()
+                        .url("https://tile.openstreetmap.org/$z/$wrappedX/$y.png")
+                        .header("User-Agent", "WayStone39/1.0 (waystone39mailbox@gmail.com)")
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            if (resp.code in 400..499) failedTiles.add(key)
+                            return@withContext null
+                        }
+                        val bytes = resp.body?.bytes() ?: return@withContext null
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
+                        val imgBmp = bmp.asImageBitmap()
+                        diskDir.mkdirs()
+                        diskFile.writeBytes(bytes)
+                        memCache.put(key, imgBmp)
+                        writesSincePrune++
+                        if (writesSincePrune >= 24) {
+                            writesSincePrune = 0
+                            pruneDiskCache(File(context.cacheDir, "osm_tiles"))
+                        }
+                        imgBmp
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+    }
+
+    private fun pruneDiskCache(root: File) {
+        if (!root.exists()) return
+        val files = root.walkTopDown().filter { it.isFile }.toList()
+        var totalSize = files.sumOf { it.length() }
+        if (totalSize <= MAX_DISK_CACHE_BYTES) return
+        val sortedOldest = files.sortedBy { it.lastModified() }
+        for (file in sortedOldest) {
+            if (totalSize <= MAX_DISK_CACHE_BYTES * 3 / 4) break
+            val len = file.length()
+            if (file.delete()) {
+                totalSize -= len
+            }
+        }
+    }
+}
+
+private fun lonToWorldX(lon: Double, zoom: Int, tilePx: Double): Double =
+    ((lon + 180.0) / 360.0) * (1 shl zoom) * tilePx
+
+private fun latToWorldY(lat: Double, zoom: Int, tilePx: Double): Double {
+    val rad = Math.toRadians(lat.coerceIn(-85.0511, 85.0511))
+    return (1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0 * (1 shl zoom) * tilePx
+}
+
+private fun worldXToLon(worldX: Double, zoom: Int, tilePx: Double): Double =
+    (worldX / ((1 shl zoom) * tilePx)) * 360.0 - 180.0
+
+private fun worldYToLat(worldY: Double, zoom: Int, tilePx: Double): Double {
+    val n = PI - 2.0 * PI * (worldY / ((1 shl zoom) * tilePx))
+    return Math.toDegrees(atan(sinh(n)))
+}
+
+@Composable
+fun InAppMapPreview(
+    stops: List<StopWithParcels>,
+    icyRoads: List<IcyRoadEntity>,
+    startLat: Double?,
+    startLng: Double?,
+    endLat: Double?,
+    endLng: Double?,
+    userLocation: UserCoordinates?,
+    isOnline: Boolean,
+    isDarkTheme: Boolean,
+    onCenterOnUserRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 18.dp,
+    pickerMode: Boolean = false,
+    pickedLat: Double? = null,
+    pickedLng: Double? = null,
+    onMapTapCoordinates: ((Double, Double) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val sfx = LocalWayStoneSound.current
+    val density = LocalDensity.current.density
+
+    val initialLat = pickedLat
+        ?: stops.firstOrNull { it.stop.latitude != null }?.stop?.latitude
+        ?: userLocation?.latitude
+        ?: startLat
+        ?: 45.0703 // Torino / Piemonte default
+    val initialLng = pickedLng
+        ?: stops.firstOrNull { it.stop.longitude != null }?.stop?.longitude
+        ?: userLocation?.longitude
+        ?: startLng
+        ?: 7.6869
+
+    var centerLat by remember { mutableDoubleStateOf(initialLat) }
+    var centerLng by remember { mutableDoubleStateOf(initialLng) }
+    var zoom by remember { mutableIntStateOf(13) }
+    var userHasPanned by remember { mutableStateOf(false) }
+
+    val firstGeoStop = stops.firstOrNull { it.stop.latitude != null && it.stop.longitude != null }
+
+    LaunchedEffect(
+        firstGeoStop?.stop?.id,
+        firstGeoStop?.stop?.latitude,
+        firstGeoStop?.stop?.longitude
+    ) {
+        val lat = firstGeoStop?.stop?.latitude
+        val lng = firstGeoStop?.stop?.longitude
+        if (!pickerMode && !userHasPanned && lat != null && lng != null) {
+            centerLat = lat
+            centerLng = lng
+        }
+    }
+
+    LaunchedEffect(userLocation) {
+        if (!userHasPanned && userLocation != null && pickedLat == null && firstGeoStop == null) {
+            centerLat = userLocation.latitude
+            centerLng = userLocation.longitude
+        }
+    }
+
+    val tileCache = remember { mutableStateMapOf<String, ImageBitmap>() }
+    val routePath = remember { Path() }
+    val tileSizePx = remember(density) {
+        (256f * (density * 0.65f).coerceIn(1.0f, 2.0f)).toInt().coerceAtLeast(256)
+    }
+    val tilePxDouble = tileSizePx.toDouble()
+
+    val primaryGreen = MaterialTheme.colorScheme.primary
+    val bgColor = if (isDarkTheme) Color(0xFF1A2022) else Color(0xFFEFF5F2)
+    val gridColor = if (isDarkTheme) Color(0xFF2B3538) else Color(0xFFCDE0D7)
+    val labelBgColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+    val clipShape = RoundedCornerShape(cornerRadius)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .clip(clipShape)
+            .background(bgColor)
+            .then(
+                if (cornerRadius > 0.dp) {
+                    Modifier.border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), clipShape)
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        val viewWidthPx = constraints.maxWidth.coerceAtLeast(1)
+        val viewHeightPx = constraints.maxHeight.coerceAtLeast(1)
+        val centerWXBounds = lonToWorldX(centerLng, zoom, tilePxDouble)
+        val centerWYBounds = latToWorldY(centerLat, zoom, tilePxDouble)
+        val minTileX = floor((centerWXBounds - viewWidthPx / 2.0) / tilePxDouble).toInt()
+        val maxTileX = floor((centerWXBounds + viewWidthPx / 2.0) / tilePxDouble).toInt()
+        val minTileY = floor((centerWYBounds - viewHeightPx / 2.0) / tilePxDouble).toInt()
+        val maxTileY = floor((centerWYBounds + viewHeightPx / 2.0) / tilePxDouble).toInt()
+
+        // 1. Immediate disk & memory hydration for all visible viewport tiles without waiting
+        LaunchedEffect(zoom, minTileX, maxTileX, minTileY, maxTileY) {
+            val missing = mutableListOf<Pair<Int, Int>>()
+            for (tx in minTileX..maxTileX) {
+                for (ty in minTileY..maxTileY) {
+                    val key = "$zoom/$tx/$ty"
+                    if (!tileCache.containsKey(key)) {
+                        val mem = OsmTileLoader.getMemCached(zoom, tx, ty)
+                        if (mem != null) {
+                            tileCache[key] = mem
+                        } else {
+                            missing.add(tx to ty)
+                        }
+                    }
+                }
+            }
+            if (missing.isNotEmpty()) {
+                coroutineScope {
+                    missing.map { (tx, ty) ->
+                        async {
+                            val diskTile = OsmTileLoader.getTileFromDisk(context, zoom, tx, ty)
+                            if (diskTile != null) {
+                                tileCache["$zoom/$tx/$ty"] = diskTile
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+        }
+
+        // 2. Debounced network fetch (160ms) covering the entire viewport cleanly
+        LaunchedEffect(zoom, minTileX, maxTileX, minTileY, maxTileY, isOnline) {
+            if (!isOnline) return@LaunchedEffect
+            delay(160L)
+            val toFetch = mutableListOf<Pair<Int, Int>>()
+            for (tx in minTileX..maxTileX) {
+                for (ty in minTileY..maxTileY) {
+                    val key = "$zoom/$tx/$ty"
+                    if (!tileCache.containsKey(key) && OsmTileLoader.getMemCached(zoom, tx, ty) == null) {
+                        toFetch.add(tx to ty)
+                    }
+                }
+            }
+            if (toFetch.isNotEmpty()) {
+                coroutineScope {
+                    toFetch.map { (tx, ty) ->
+                        async {
+                            val netTile = OsmTileLoader.fetchTileFromNetwork(context, zoom, tx, ty)
+                            if (netTile != null) {
+                                tileCache["$zoom/$tx/$ty"] = netTile
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(zoom, tilePxDouble) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        userHasPanned = true
+                        val curWX = lonToWorldX(centerLng, zoom, tilePxDouble) - dragAmount.x
+                        val curWY = latToWorldY(centerLat, zoom, tilePxDouble) - dragAmount.y
+                        centerLng = worldXToLon(curWX, zoom, tilePxDouble)
+                        centerLat = worldYToLat(curWY, zoom, tilePxDouble)
+                    }
+                }
+                .pointerInput(pickerMode, zoom, centerLat, centerLng, tilePxDouble) {
+                    if (pickerMode && onMapTapCoordinates != null) {
+                        detectTapGestures { offset ->
+                            val centerWX = lonToWorldX(centerLng, zoom, tilePxDouble)
+                            val centerWY = latToWorldY(centerLat, zoom, tilePxDouble)
+                            val targetWX = centerWX + (offset.x - size.width / 2f)
+                            val targetWY = centerWY + (offset.y - size.height / 2f)
+                            onMapTapCoordinates(
+                                worldYToLat(targetWY, zoom, tilePxDouble),
+                                worldXToLon(targetWX, zoom, tilePxDouble)
+                            )
+                        }
+                    }
+                }
+        ) {
+            val centerWX = lonToWorldX(centerLng, zoom, tilePxDouble)
+            val centerWY = latToWorldY(centerLat, zoom, tilePxDouble)
+            val halfW = size.width / 2f
+            val halfH = size.height / 2f
+
+            fun toScreen(lat: Double, lng: Double): Offset {
+                val wx = lonToWorldX(lng, zoom, tilePxDouble)
+                val wy = latToWorldY(lat, zoom, tilePxDouble)
+                return Offset(
+                    x = (wx - centerWX + halfW).toFloat(),
+                    y = (wy - centerWY + halfH).toFloat()
+                )
+            }
+
+            // 1. Offline / backdrop topographic grid
+            val step = 64f
+            var gx = (-(centerWX % step)).toFloat()
+            while (gx < size.width) {
+                drawLine(gridColor, Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 1f)
+                gx += step
+            }
+            var gy = (-(centerWY % step)).toFloat()
+            while (gy < size.height) {
+                drawLine(gridColor, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f)
+                gy += step
+            }
+
+            // 2. Render cached/online OpenStreetMap tiles across full viewport bounds
+            val drawMinX = floor((centerWX - halfW) / tilePxDouble).toInt()
+            val drawMaxX = floor((centerWX + halfW) / tilePxDouble).toInt()
+            val drawMinY = floor((centerWY - halfH) / tilePxDouble).toInt()
+            val drawMaxY = floor((centerWY + halfH) / tilePxDouble).toInt()
+            for (tx in drawMinX..drawMaxX) {
+                for (ty in drawMinY..drawMaxY) {
+                    val key = "$zoom/$tx/$ty"
+                    val img = tileCache[key] ?: OsmTileLoader.getMemCached(zoom, tx, ty) ?: continue
+                    val screenLeft = (tx * tilePxDouble - centerWX + halfW).toInt()
+                    val screenTop = (ty * tilePxDouble - centerWY + halfH).toInt()
+                    drawImage(
+                        image = img,
+                        dstOffset = IntOffset(screenLeft, screenTop),
+                        dstSize = IntSize(tileSizePx + 1, tileSizePx + 1),
+                        alpha = if (isDarkTheme) 0.78f else 0.96f
+                    )
+                }
+            }
+
+            // 3. Draw blacklisted icy roads
+            icyRoads.filter { it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null }
+                .forEach { road ->
+                    val pA = toScreen(road.latA!!, road.lngA!!)
+                    val pB = toScreen(road.latB!!, road.lngB!!)
+                    drawLine(
+                        color = Color(0xFF0284C7),
+                        start = pA,
+                        end = pB,
+                        strokeWidth = 8f,
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
+                    )
+                }
+
+            // 4. Draw route polyline (reusing Path instance)
+            val routePoints = buildList {
+                if (startLat != null && startLng != null) add(toScreen(startLat, startLng))
+                stops.filter { it.stop.isAddressFound && it.stop.latitude != null && it.stop.longitude != null }
+                    .sortedBy { it.stop.orderIndex }
+                    .forEach { add(toScreen(it.stop.latitude!!, it.stop.longitude!!)) }
+                if (endLat != null && endLng != null) add(toScreen(endLat, endLng))
+            }
+
+            if (routePoints.size >= 2) {
+                routePath.reset()
+                routePath.moveTo(routePoints.first().x, routePoints.first().y)
+                for (i in 1 until routePoints.size) {
+                    routePath.lineTo(routePoints[i].x, routePoints[i].y)
+                }
+                drawPath(
+                    path = routePath,
+                    color = primaryGreen.copy(alpha = 0.35f),
+                    style = Stroke(width = 14f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    path = routePath,
+                    color = primaryGreen,
+                    style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
+
+            // 5. Draw Start & End markers
+            if (startLat != null && startLng != null) {
+                val sp = toScreen(startLat, startLng)
+                drawCircle(Color(0xFF059669), radius = 14f, center = sp)
+                drawCircle(Color.White, radius = 6f, center = sp)
+            }
+            if (endLat != null && endLng != null) {
+                val ep = toScreen(endLat, endLng)
+                drawCircle(Color(0xFF334155), radius = 14f, center = ep)
+                drawCircle(Color.White, radius = 6f, center = ep)
+            }
+
+            // 6. Draw Stop Pins
+            stops.forEachIndexed { idx, item ->
+                val lat = item.stop.latitude ?: return@forEachIndexed
+                val lng = item.stop.longitude ?: return@forEachIndexed
+                val pos = toScreen(lat, lng)
+                val pinColor = when {
+                    !item.stop.isAddressFound -> Color(0xFFDC2626)
+                    item.stop.isDelivered -> Color(0xFF6B7280)
+                    else -> primaryGreen
+                }
+                drawCircle(Color.White, radius = 18f, center = pos)
+                drawCircle(pinColor, radius = 14f, center = pos)
+            }
+
+            // 7. Draw Courier GPS User Location dot
+            if (userLocation != null) {
+                val up = toScreen(userLocation.latitude, userLocation.longitude)
+                drawCircle(Color(0xFF2563EB).copy(alpha = 0.25f), radius = 26f, center = up)
+                drawCircle(Color.White, radius = 12f, center = up)
+                drawCircle(Color(0xFF2563EB), radius = 9f, center = up)
+            }
+
+            // 8. Draw Picker Pin if in Picker Mode
+            if (pickerMode && pickedLat != null && pickedLng != null) {
+                val pp = toScreen(pickedLat, pickedLng)
+                drawCircle(Color(0xFFD97706).copy(alpha = 0.28f), radius = 32f, center = pp)
+                drawCircle(Color.White, radius = 16f, center = pp)
+                drawCircle(Color(0xFFD97706), radius = 12f, center = pp)
+            }
+        }
+
+        // Top-left status pill
+        Surface(
+            color = labelBgColor,
+            shape = RoundedCornerShape(12.dp),
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(10.dp)
+        ) {
+            Text(
+                text = if (pickerMode) {
+                    "Tocca la mappa per posizionare la fermata"
+                } else if (isOnline) {
+                    "Anteprima Mappa • Zoom $zoom"
+                } else {
+                    "Mappa Offline • Zoom $zoom"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // Bottom-right stacked Map Controls:
+        // "Centra su di me" button positioned ABOVE Zoom + and Zoom - with clean spacing and zero overlap
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("map_center_user_button")
+            ) {
+                IconButton(
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                        userHasPanned = true
+                        onCenterOnUserRequest()
+                        userLocation?.let {
+                            centerLat = it.latitude
+                            centerLng = it.longitude
+                            zoom = 15
+                        }
+                    }
+                ) {
+                    WayStoneArtIcon(
+                        icon = WayStoneIcon.GPS,
+                        contentDescription = stringResource(R.string.center_on_me_cd),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shadowElevation = 4.dp
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.SOFT_POP)
+                            zoom = (zoom + 1).coerceAtMost(18)
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("map_zoom_in_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = stringResource(R.string.zoom_in_cd)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(28.dp)
+                            .height(1.dp)
+                            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                    )
+                    IconButton(
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.SOFT_POP)
+                            zoom = (zoom - 1).coerceAtLeast(5)
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("map_zoom_out_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Remove,
+                            contentDescription = stringResource(R.string.zoom_out_cd)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MapPinPickerDialog(
+    stop: DeliveryStopEntity,
+    userLocation: UserCoordinates?,
+    isOnline: Boolean,
+    isDarkTheme: Boolean,
+    onCenterOnUserRequest: () -> Unit,
+    onConfirmCoordinates: (Double, Double) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var pickedLat by remember {
+        mutableDoubleStateOf(stop.latitude ?: userLocation?.latitude ?: 45.0703)
+    }
+    var pickedLng by remember {
+        mutableDoubleStateOf(stop.longitude ?: userLocation?.longitude ?: 7.6869)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .padding(vertical = 16.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Posiziona fermata su mappa",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = stop.address,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                InAppMapPreview(
+                    stops = emptyList(),
+                    icyRoads = emptyList(),
+                    startLat = null,
+                    startLng = null,
+                    endLat = null,
+                    endLng = null,
+                    userLocation = userLocation,
+                    isOnline = isOnline,
+                    isDarkTheme = isDarkTheme,
+                    onCenterOnUserRequest = onCenterOnUserRequest,
+                    pickerMode = true,
+                    pickedLat = pickedLat,
+                    pickedLng = pickedLng,
+                    onMapTapCoordinates = { lat, lng ->
+                        pickedLat = lat
+                        pickedLng = lng
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(360.dp)
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                Text(
+                    text = "Coordinate selezionate: ${String.format(Locale.US, "%.5f, %.5f", pickedLat, pickedLng)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.outlinedButtonColors(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Annulla")
+                    }
+                    Button(
+                        onClick = { onConfirmCoordinates(pickedLat, pickedLng) },
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .testTag("confirm_map_pin_button")
+                    ) {
+                        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("OK, Conferma", fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+    }
+}

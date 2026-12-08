@@ -1,0 +1,61 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
+@Database(
+    entities = [
+        CourierRouteEntity::class,
+        DeliveryStopEntity::class,
+        ScannedParcelEntity::class,
+        PhoneContactEntity::class,
+        IcyRoadEntity::class,
+        DeliveryHistoryEntity::class
+    ],
+    version = 2,
+    exportSchema = false
+)
+abstract class WayStoneDatabase : RoomDatabase() {
+    abstract fun courierRouteDao(): CourierRouteDao
+    abstract fun deliveryStopDao(): DeliveryStopDao
+    abstract fun scannedParcelDao(): ScannedParcelDao
+    abstract fun phoneContactDao(): PhoneContactDao
+    abstract fun icyRoadDao(): IcyRoadDao
+    abstract fun deliveryHistoryDao(): DeliveryHistoryDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: WayStoneDatabase? = null
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_courier_routes_archived_active` ON `courier_routes` (`isArchived`, `isActive`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_delivery_stops_route_order` ON `delivery_stops` (`routeId`, `orderIndex`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_delivery_stops_route_delivered` ON `delivery_stops` (`routeId`, `isDelivered`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_scanned_parcels_route` ON `scanned_parcels` (`routeId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_scanned_parcels_stop` ON `scanned_parcels` (`stopId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_scanned_parcels_day` ON `scanned_parcels` (`dayKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_icy_roads_active` ON `icy_roads` (`isActive`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_delivery_history_day_completed` ON `delivery_history` (`dayKey`, `completedAt`)")
+            }
+        }
+
+        fun getInstance(context: Context): WayStoneDatabase {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    WayStoneDatabase::class.java,
+                    "waystone39.db"
+                )
+                    .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
+            }
+        }
+    }
+}

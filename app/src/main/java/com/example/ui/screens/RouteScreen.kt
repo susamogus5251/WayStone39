@@ -1,0 +1,1502 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Directions
+import androidx.compose.material.icons.filled.EditLocationAlt
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Luggage
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.MapsSourceLink
+import com.example.data.local.CourierRouteEntity
+import com.example.data.local.DeliveryStopEntity
+import com.example.data.local.UserPreferences
+import com.example.ui.StopWithParcels
+import com.example.ui.WayStoneViewModel
+import com.example.ui.components.CreditsWatermarkFooter
+import com.example.ui.components.InAppMapPreview
+import com.example.ui.components.MapPinPickerDialog
+import com.example.ui.components.WayStoneArtIcon
+import com.example.ui.components.WayStoneIcon
+import com.example.ui.theme.LocalWayStoneColors
+import com.example.util.DeviceHelpers
+import com.example.util.LocalWayStoneSound
+import com.example.util.WayStoneSfx
+import com.example.util.playSfx
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RouteScreen(
+    viewModel: WayStoneViewModel,
+    onNavigateToScanner: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val sfx = LocalWayStoneSound.current
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val routes by viewModel.activeRoutes.collectAsStateWithLifecycle()
+    val currentRoute by viewModel.currentRoute.collectAsStateWithLifecycle()
+    val stopsWithParcels by viewModel.stopsWithParcels.collectAsStateWithLifecycle()
+    val icyRoads by viewModel.allIcyRoads.collectAsStateWithLifecycle()
+    val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
+    val isNavigating by viewModel.isNavigatingRoute.collectAsStateWithLifecycle()
+    val activePopupStop by viewModel.showDeliveryPopupForStop.collectAsStateWithLifecycle()
+    val arrivedAtStopId by viewModel.arrivedAtStopId.collectAsStateWithLifecycle()
+    val mapsSources by viewModel.mapsSources.collectAsStateWithLifecycle()
+    val needsReoptimize by viewModel.needsReoptimizeAfterFix.collectAsStateWithLifecycle()
+
+    val isVoiceListening by viewModel.voiceHelper.isListening.collectAsStateWithLifecycle()
+    val lastHeardSpeech by viewModel.voiceHelper.lastHeardText.collectAsStateWithLifecycle()
+    val voiceError by viewModel.voiceHelper.voiceError.collectAsStateWithLifecycle()
+
+    var showRoutesList by remember { mutableStateOf(false) }
+    var showConfigPanel by remember { mutableStateOf(false) }
+    var showAddStopDialog by remember { mutableStateOf(false) }
+    var showNewRouteDialog by remember { mutableStateOf(false) }
+    var stopToPickOnMap by remember { mutableStateOf<DeliveryStopEntity?>(null) }
+    var showMapsSourcesExpanded by remember { mutableStateOf(false) }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) viewModel.refreshUserLocation()
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) viewModel.voiceHelper.startListening(continuous = true)
+    }
+
+    fun requestCenterOnUser() {
+        val hasFine = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasFine || hasCoarse) {
+            viewModel.refreshUserLocation()
+        } else {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    fun toggleVoiceAssistant() {
+        if (isVoiceListening) {
+            viewModel.voiceHelper.stopListening()
+        } else {
+            val hasAudio = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasAudio) {
+                viewModel.voiceHelper.startListening(continuous = true)
+            } else {
+                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    val pendingStops = stopsWithParcels.filter { !it.stop.isDelivered }
+    val unfoundCount = stopsWithParcels.count { !it.stop.isAddressFound }
+    val totalPacchi = stopsWithParcels.sumOf { it.pacchiCount }
+    val totalRaccomandate = stopsWithParcels.sumOf { it.raccomandateCount }
+
+    val estimatedStopMinutesTotal = pendingStops.size * prefs.avgStopMinutes
+    val driveMinutes = currentRoute?.estimatedDriveMinutes ?: (pendingStops.size * 4)
+    val totalRemainingMinutes = driveMinutes + estimatedStopMinutesTotal
+    val etaFormatted = remember(totalRemainingMinutes) {
+        val cal = Calendar.getInstance().apply { add(Calendar.MINUTE, totalRemainingMinutes) }
+        SimpleDateFormat("HH:mm", Locale.ITALY).format(cal.time)
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            contentPadding = PaddingValues(bottom = 24.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            // 1. Hero Map Preview (full-bleed width filling top-to-sheet edge)
+            item {
+                InAppMapPreview(
+                    stops = stopsWithParcels,
+                    icyRoads = icyRoads,
+                    startLat = currentRoute?.startLat,
+                    startLng = currentRoute?.startLng,
+                    endLat = currentRoute?.endLat,
+                    endLng = currentRoute?.endLng,
+                    userLocation = userLocation,
+                    isOnline = prefs.isOnlineMode,
+                    isDarkTheme = prefs.isDarkMode,
+                    onCenterOnUserRequest = { requestCenterOnUser() },
+                    cornerRadius = 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                )
+            }
+
+            // 2. Rounded-Top Sheet Container overlapping bottom edge of map
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .offset(y = (-18).dp)
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        // Subtle sheet drag handle pill
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .width(42.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.outline)
+                        )
+
+                        // Bordered AI Optimize card (matching Screenshot 1)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                    viewModel.optimizeCurrentRoute()
+                                }
+                                .testTag("optimize_route_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = if (needsReoptimize) {
+                                        "Fermate corrette! Tocca qui per ricalcolare il giro con l'AI."
+                                    } else {
+                                        "Ottimizza l'ordine ed evita le strade bloccate."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        // Primary full-width bright mint-emerald button (+ Nuovo giro) & spacious secondary row
+                        Button(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                showNewRouteDialog = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("new_route_button")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Nuovo giro",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                softWrap = false
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            WayStoneArtIcon(
+                                icon = WayStoneIcon.ROAD_PIN,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                sfx.playSfx(if (!showRoutesList) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
+                                showRoutesList = !showRoutesList
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            WayStoneArtIcon(
+                                icon = WayStoneIcon.LIST,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "I miei giri (${routes.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                softWrap = false
+                            )
+                        }
+
+                        AnimatedVisibility(visible = showRoutesList) {
+                            RouteSelectorStrip(
+                                routes = routes,
+                                currentRoute = currentRoute,
+                                onSelectRoute = {
+                                    sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                                    viewModel.switchRoute(it)
+                                },
+                                onArchiveRoute = { viewModel.archiveCurrentRouteNow() },
+                                onDeleteRoute = { r -> viewModel.deleteRoute(r) }
+                            )
+                        }
+
+                        // 2-column spacious action row (every key displays full text!)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                    showAddStopDialog = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("add_stop_button")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Nuova fermata", softWrap = false, maxLines = 1, fontSize = 13.sp)
+                                Spacer(Modifier.width(6.dp))
+                                WayStoneArtIcon(
+                                    icon = WayStoneIcon.FERMATA_PIN,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.SCAN_SHUTTER)
+                                    onNavigateToScanner()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("quick_scan_button")
+                            ) {
+                                WayStoneArtIcon(
+                                    icon = WayStoneIcon.CODE_BTN,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Scansiona", softWrap = false, maxLines = 1, fontSize = 13.sp)
+                            }
+                        }
+
+                        // Route metrics & configuration card
+                        RouteMetricsAndConfigCard(
+                            route = currentRoute,
+                            prefs = prefs,
+                            pendingCount = pendingStops.size,
+                            totalCount = stopsWithParcels.size,
+                            totalPacchi = totalPacchi,
+                            totalRaccomandate = totalRaccomandate,
+                            totalRemainingMinutes = totalRemainingMinutes,
+                            etaFormatted = etaFormatted,
+                            showConfig = showConfigPanel,
+                            onToggleConfig = { showConfigPanel = !showConfigPanel },
+                            onUpdateConfig = { name, start, end, useGps ->
+                                if (useGps) requestCenterOnUser()
+                                viewModel.updateCurrentRouteConfig(name, start, end, useGps)
+                            },
+                            onUpdateAvgStopMinutes = { viewModel.setAvgStopMinutes(it) },
+                            onUpdateAutoArchive = { enabled, h, m -> viewModel.setAutoArchive(enabled, h, m) }
+                        )
+
+                        // Navigation + Voice Helper card
+                        NavigationAndVoiceControlBar(
+                            isNavigating = isNavigating,
+                            isVoiceListening = isVoiceListening,
+                            lastHeardSpeech = lastHeardSpeech,
+                            voiceError = voiceError,
+                            activeStop = activePopupStop,
+                            hasPendingStops = pendingStops.isNotEmpty(),
+                            onStartNavigation = { viewModel.startInAppNavigation() },
+                            onStopNavigation = { viewModel.stopInAppNavigation() },
+                            onToggleVoice = { toggleVoiceAssistant() },
+                            onConfirmDelivery = { viewModel.confirmActiveStopDelivery() },
+                            onPreviousStop = { viewModel.goToPreviousStop() },
+                            onNextStop = { viewModel.advanceToNextStop() }
+                        )
+
+                        if (mapsSources.isNotEmpty()) {
+                            GoogleMapsAttributionCard(
+                                sources = mapsSources,
+                                expanded = showMapsSourcesExpanded,
+                                onToggleExpand = { showMapsSourcesExpanded = !showMapsSourcesExpanded }
+                            )
+                        }
+
+                        if (unfoundCount > 0) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = "$unfoundCount indirizzi non trovati sono in cima. Toccali per posizionarli sulla mappa.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Stops Checklist
+            if (stopsWithParcels.isEmpty()) {
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        EmptyStopsCard(
+                            onAddStop = { showAddStopDialog = true },
+                            onScanLabel = onNavigateToScanner
+                        )
+                    }
+                }
+            } else {
+                itemsIndexed(
+                    items = stopsWithParcels,
+                    key = { _, item -> item.stop.id },
+                    contentType = { _, _ -> "stop_card" }
+                ) { index, item ->
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
+                        StopChecklistCard(
+                            displayIndex = index + 1,
+                            item = item,
+                            isSelectedStop = isNavigating && activePopupStop?.stop?.id == item.stop.id,
+                            onSelectStop = if (isNavigating && !item.stop.isDelivered && item.stop.isAddressFound) {
+                                {
+                                    sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                    viewModel.selectActiveStop(item)
+                                }
+                            } else null,
+                            onToggleDelivered = {
+                                sfx.playSfx(if (!item.stop.isDelivered) WayStoneSfx.DELIVERY_DING else WayStoneSfx.PEBBLE_TAP)
+                                viewModel.toggleStopDelivered(item.stop)
+                            },
+                            onToggleParcelTrunk = { parcel ->
+                                sfx.playSfx(WayStoneSfx.SOFT_POP)
+                                viewModel.toggleParcelInTrunk(parcel)
+                            },
+                            onOpenGoogleMaps = {
+                                DeviceHelpers.openInGoogleMaps(
+                                    context = context,
+                                    latitude = item.stop.latitude,
+                                    longitude = item.stop.longitude,
+                                    address = item.stop.address,
+                                    navigationMode = false
+                                )
+                            },
+                            onNavigateGoogleMaps = {
+                                DeviceHelpers.openInGoogleMaps(
+                                    context = context,
+                                    latitude = item.stop.latitude,
+                                    longitude = item.stop.longitude,
+                                    address = item.stop.address,
+                                    navigationMode = true
+                                )
+                            },
+                            onFixOnMap = { stopToPickOnMap = item.stop },
+                            onDeleteStop = { viewModel.deleteStop(item.stop) }
+                        )
+                    }
+                }
+            }
+
+            item {
+                Spacer(Modifier.height(10.dp))
+                CreditsWatermarkFooter()
+            }
+        }
+
+        // Dynamic "Consegna effettuata" Floating Popup during active navigation
+        if (isNavigating && activePopupStop != null) {
+            ActiveDeliveryPopupBanner(
+                item = activePopupStop!!,
+                isAtDestination = arrivedAtStopId == activePopupStop!!.stop.id,
+                isVoiceListening = isVoiceListening,
+                onToggleVoice = { toggleVoiceAssistant() },
+                onMarkDelivered = { viewModel.confirmActiveStopDelivery() },
+                onPreviousStop = { viewModel.goToPreviousStop() },
+                onNextStop = { viewModel.advanceToNextStop() },
+                onOpenGoogleMaps = {
+                    DeviceHelpers.openInGoogleMaps(
+                        context = context,
+                        latitude = activePopupStop!!.stop.latitude,
+                        longitude = activePopupStop!!.stop.longitude,
+                        address = activePopupStop!!.stop.address,
+                        navigationMode = true
+                    )
+                },
+                onClose = { viewModel.stopInAppNavigation() },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(12.dp)
+            )
+        }
+    }
+
+    stopToPickOnMap?.let { targetStop ->
+        MapPinPickerDialog(
+            stop = targetStop,
+            userLocation = userLocation,
+            isOnline = prefs.isOnlineMode,
+            isDarkTheme = prefs.isDarkMode,
+            onCenterOnUserRequest = { requestCenterOnUser() },
+            onConfirmCoordinates = { lat, lng ->
+                viewModel.fixStopCoordinatesOnMap(targetStop, lat, lng)
+                stopToPickOnMap = null
+            },
+            onDismiss = { stopToPickOnMap = null }
+        )
+    }
+
+    if (showAddStopDialog) {
+        AddManualStopDialog(
+            onDismiss = { showAddStopDialog = false },
+            onConfirm = { addr, rec, phone, type, trunk, details ->
+                sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                viewModel.addManualStop(addr, rec, phone, type, trunk, details = details)
+                showAddStopDialog = false
+            }
+        )
+    }
+
+    if (showNewRouteDialog) {
+        NewRouteDialog(
+            onDismiss = { showNewRouteDialog = false },
+            onCreate = { name, start, end ->
+                sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                viewModel.createNewRoute(name, start, end)
+                showNewRouteDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun RouteSelectorStrip(
+    routes: List<CourierRouteEntity>,
+    currentRoute: CourierRouteEntity?,
+    onSelectRoute: (Long) -> Unit,
+    onArchiveRoute: () -> Unit,
+    onDeleteRoute: (CourierRouteEntity) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
+            routes.forEach { route ->
+                val selected = route.id == currentRoute?.id
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectRoute(route.id) },
+                    label = { Text(route.name, softWrap = false) },
+                    trailingIcon = if (selected && routes.size > 1) {
+                        {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = "Elimina giro",
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { onDeleteRoute(route) }
+                            )
+                        }
+                    } else null
+                )
+            }
+        }
+        OutlinedButton(
+            onClick = onArchiveRoute,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("archive_route_button")
+        ) {
+            Icon(Icons.Filled.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Archivia giro attivo nello Storico", softWrap = false)
+        }
+    }
+}
+
+@Composable
+private fun RouteMetricsAndConfigCard(
+    route: CourierRouteEntity?,
+    prefs: UserPreferences,
+    pendingCount: Int,
+    totalCount: Int,
+    totalPacchi: Int,
+    totalRaccomandate: Int,
+    totalRemainingMinutes: Int,
+    etaFormatted: String,
+    showConfig: Boolean,
+    onToggleConfig: () -> Unit,
+    onUpdateConfig: (String, String, String, Boolean) -> Unit,
+    onUpdateAvgStopMinutes: (Int) -> Unit,
+    onUpdateAutoArchive: (Boolean, Int, Int) -> Unit
+) {
+    val semantic = LocalWayStoneColors.current
+    var nameInput by remember(route?.id, route?.name) { mutableStateOf(route?.name.orEmpty()) }
+    var startInput by remember(route?.id, route?.startAddress) { mutableStateOf(route?.startAddress.orEmpty()) }
+    var endInput by remember(route?.id, route?.endAddress) { mutableStateOf(route?.endAddress.orEmpty()) }
+    var archiveHour by remember(prefs.autoArchiveHour) { mutableIntStateOf(prefs.autoArchiveHour) }
+    var archiveMinute by remember(prefs.autoArchiveMinute) { mutableIntStateOf(prefs.autoArchiveMinute) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = route?.name ?: "Giro Principale",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "$pendingCount fermate rimaste su $totalCount • Fine stimata: $etaFormatted (~${totalRemainingMinutes} min)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                IconButton(
+                    onClick = onToggleConfig,
+                    modifier = Modifier.testTag("toggle_route_config_button")
+                ) {
+                    Icon(Icons.Filled.Tune, contentDescription = "Configura giro", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    color = semantic.paccoContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        WayStoneArtIcon(
+                            icon = WayStoneIcon.PACCO,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pacchi: $totalPacchi", style = MaterialTheme.typography.labelMedium, color = semantic.paccoAccent, softWrap = false)
+                    }
+                }
+                Surface(
+                    color = semantic.raccomandataContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        WayStoneArtIcon(
+                            icon = WayStoneIcon.RACCOMANDATA,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Raccomandate: $totalRaccomandate", style = MaterialTheme.typography.labelMedium, color = semantic.raccomandataAccent, softWrap = false)
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = showConfig) {
+                Column(modifier = Modifier.padding(top = 12.dp)) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("Nome del giro") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = startInput,
+                            onValueChange = { startInput = it },
+                            label = { Text("Partenza") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        IconButton(onClick = { onUpdateConfig(nameInput, startInput, endInput, true) }) {
+                            Icon(Icons.Filled.MyLocation, contentDescription = "Usa posizione attuale", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = endInput,
+                        onValueChange = { endInput = it },
+                        label = { Text("Arrivo / Deposito finale") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Durata media fermata:", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { onUpdateAvgStopMinutes(prefs.avgStopMinutes - 1) }) {
+                            Text("-", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        }
+                        Text("${prefs.avgStopMinutes} min", style = MaterialTheme.typography.labelLarge)
+                        IconButton(onClick = { onUpdateAvgStopMinutes(prefs.avgStopMinutes + 1) }) {
+                            Text("+", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Archiviazione automatica", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Ogni giorno alle ${String.format(Locale.ITALY, "%02d:%02d", archiveHour, archiveMinute)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = {
+                            archiveHour = (archiveHour + 1) % 24
+                            onUpdateAutoArchive(prefs.autoArchiveEnabled, archiveHour, archiveMinute)
+                        }) {
+                            Text("+1h", style = MaterialTheme.typography.labelMedium)
+                        }
+                        Switch(
+                            checked = prefs.autoArchiveEnabled,
+                            onCheckedChange = { onUpdateAutoArchive(it, archiveHour, archiveMinute) }
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { onUpdateConfig(nameInput, startInput, endInput, false) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Salva configurazione giro")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoogleMapsAttributionCard(
+    sources: List<MapsSourceLink>,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit
+) {
+    val context = LocalContext.current
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpand)
+            ) {
+                Icon(Icons.Filled.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Fonti • ", style = MaterialTheme.typography.bodySmall)
+                Text("Google Maps", fontSize = 13.sp, fontWeight = FontWeight.Normal, maxLines = 1)
+                Spacer(Modifier.weight(1f))
+                Text("${sources.size} luoghi", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    sources.forEach { src ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { DeviceHelpers.openUrl(context, src.uri) }
+                                .padding(vertical = 4.dp, horizontal = 4.dp)
+                        ) {
+                            Text(
+                                text = src.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                textDecoration = TextDecoration.Underline,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(Icons.Filled.OpenInNew, contentDescription = "Apri fonte Google Maps", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavigationAndVoiceControlBar(
+    isNavigating: Boolean,
+    isVoiceListening: Boolean,
+    lastHeardSpeech: String,
+    voiceError: String?,
+    activeStop: StopWithParcels?,
+    hasPendingStops: Boolean,
+    onStartNavigation: () -> Unit,
+    onStopNavigation: () -> Unit,
+    onToggleVoice: () -> Unit,
+    onConfirmDelivery: () -> Unit,
+    onPreviousStop: () -> Unit,
+    onNextStop: () -> Unit
+) {
+    val sfx = LocalWayStoneSound.current
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(
+            1.dp,
+            if (isNavigating) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Button(
+                    onClick = {
+                        sfx.playSfx(if (isNavigating) WayStoneSfx.PEBBLE_TAP else WayStoneSfx.ROUTE_SPARK)
+                        if (isNavigating) onStopNavigation() else onStartNavigation()
+                    },
+                    enabled = isNavigating || hasPendingStops,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    colors = if (isNavigating) {
+                        ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    } else ButtonDefaults.buttonColors(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("toggle_in_app_navigation_button")
+                ) {
+                    if (isNavigating) {
+                        Icon(Icons.Filled.Navigation, contentDescription = null, modifier = Modifier.size(18.dp))
+                    } else {
+                        WayStoneArtIcon(
+                            icon = WayStoneIcon.AVVIA,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isNavigating) "Termina giro" else "Avvia giro", softWrap = false, maxLines = 1)
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.SOFT_POP)
+                        onToggleVoice()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    colors = if (isVoiceListening) {
+                        ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else ButtonDefaults.filledTonalButtonColors(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("voice_assistant_toggle_button")
+                ) {
+                    if (isVoiceListening) {
+                        Icon(
+                            imageVector = Icons.Filled.Mic,
+                            contentDescription = "Assistente vocale mani libere",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        WayStoneArtIcon(
+                            icon = WayStoneIcon.VOCE,
+                            contentDescription = "Assistente vocale mani libere",
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isVoiceListening) "Voce attiva" else "Voce guida", softWrap = false, maxLines = 1)
+                }
+            }
+
+            if (isVoiceListening || lastHeardSpeech.isNotBlank() || voiceError != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = voiceError
+                        ?: if (lastHeardSpeech.isNotBlank()) "Rilevato: \"$lastHeardSpeech\""
+                        else "Comandi: \"Consegna fatta\", \"Consegnato\", \"Prossima fermata\", \"Baule\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (voiceError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (isNavigating && activeStop != null) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                            onPreviousStop()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.SkipPrevious, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Precedente", softWrap = false, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                            onNextStop()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Prossima", softWrap = false, maxLines = 1)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.DELIVERY_DING)
+                        onConfirmDelivery()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(vertical = 11.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Consegna fatta", softWrap = false, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StopChecklistCard(
+    displayIndex: Int,
+    item: StopWithParcels,
+    isSelectedStop: Boolean,
+    onSelectStop: (() -> Unit)?,
+    onToggleDelivered: () -> Unit,
+    onToggleParcelTrunk: (com.example.data.local.ScannedParcelEntity) -> Unit,
+    onOpenGoogleMaps: () -> Unit,
+    onNavigateGoogleMaps: () -> Unit,
+    onFixOnMap: () -> Unit,
+    onDeleteStop: () -> Unit
+) {
+    val stop = item.stop
+    val semantic = LocalWayStoneColors.current
+    val isUnfound = !stop.isAddressFound
+
+    val borderStroke = when {
+        isUnfound -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.error)
+        isSelectedStop -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        stop.isDelivered -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        border = borderStroke,
+        colors = CardDefaults.cardColors(
+            containerColor = when {
+                isUnfound -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                isSelectedStop -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                stop.isDelivered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                else -> MaterialTheme.colorScheme.surface
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                when {
+                    isUnfound -> Modifier.clickable(onClick = onFixOnMap)
+                    onSelectStop != null -> Modifier.clickable(onClick = onSelectStop)
+                    else -> Modifier
+                }
+            )
+            .testTag("stop_card_${stop.id}")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = when {
+                        isUnfound -> MaterialTheme.colorScheme.error
+                        stop.isDelivered -> MaterialTheme.colorScheme.outline
+                        else -> MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (isUnfound) "!" else "#$displayIndex",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    if (isUnfound) {
+                        Text(
+                            text = "INDIRIZZO NON TROVATO • TOCCA PER PIAZZARE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = stop.address,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            textDecoration = if (!isUnfound) TextDecoration.Underline else TextDecoration.None
+                        ),
+                        color = when {
+                            stop.isDelivered -> MaterialTheme.colorScheme.onSurfaceVariant
+                            isUnfound -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier.clickable(onClick = if (isUnfound) onFixOnMap else onOpenGoogleMaps)
+                    )
+                    if (stop.recipientName.isNotBlank()) {
+                        Text(
+                            text = stop.recipientName + if (stop.phoneNumber.isNotBlank()) " • ${stop.phoneNumber}" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Checkbox(
+                    checked = stop.isDelivered,
+                    onCheckedChange = { onToggleDelivered() },
+                    modifier = Modifier.testTag("stop_checkbox_${stop.id}")
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(color = semantic.paccoContainer, shape = RoundedCornerShape(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        WayStoneArtIcon(icon = WayStoneIcon.PACCO, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Pacchi: ${item.pacchiCount}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = semantic.paccoAccent,
+                            softWrap = false
+                        )
+                    }
+                }
+                Surface(color = semantic.raccomandataContainer, shape = RoundedCornerShape(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        WayStoneArtIcon(icon = WayStoneIcon.RACCOMANDATA, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Raccomandate: ${item.raccomandateCount}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = semantic.raccomandataAccent,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            if (item.parcels.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                item.parcels.forEach { parcel ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "${parcel.parcelType} • ${parcel.code39}",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (parcel.parcelType == "PACCO") {
+                            FilterChip(
+                                selected = parcel.inTrunk,
+                                onClick = { onToggleParcelTrunk(parcel) },
+                                label = { Text("Nel baule", fontSize = 11.sp, softWrap = false) },
+                                leadingIcon = { Icon(Icons.Filled.Luggage, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                modifier = Modifier.testTag("trunk_toggle_${parcel.id}")
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (stop.iceWarning.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = stop.iceWarning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (isUnfound) {
+                    Button(
+                        onClick = onFixOnMap,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.EditLocationAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Posiziona su mappa", softWrap = false)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onOpenGoogleMaps,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Maps", softWrap = false)
+                    }
+                    FilledTonalButton(
+                        onClick = onNavigateGoogleMaps,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Naviga", softWrap = false)
+                    }
+                }
+                IconButton(onClick = onFixOnMap) {
+                    Icon(Icons.Filled.EditLocationAlt, contentDescription = "Modifica pin su mappa")
+                }
+                IconButton(onClick = onDeleteStop) {
+                    Icon(Icons.Filled.Delete, contentDescription = "Rimuovi fermata")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveDeliveryPopupBanner(
+    item: StopWithParcels,
+    isAtDestination: Boolean,
+    isVoiceListening: Boolean,
+    onToggleVoice: () -> Unit,
+    onMarkDelivered: () -> Unit,
+    onPreviousStop: () -> Unit,
+    onNextStop: () -> Unit,
+    onOpenGoogleMaps: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sfx = LocalWayStoneSound.current
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 8.dp,
+        shadowElevation = 10.dp,
+        border = BorderStroke(
+            2.dp,
+            if (isAtDestination) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+        ),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (isAtDestination) "DESTINAZIONE RAGGIUNTA" else "NAVIGAZIONE ATTIVA",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isAtDestination) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onToggleVoice, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = if (isVoiceListening) Icons.Filled.Mic else Icons.Filled.MicOff,
+                        contentDescription = "Microfono comandi vocali",
+                        tint = if (isVoiceListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onClose) { Text("Chiudi") }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.stop.address,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Pacchi: ${item.pacchiCount} • Raccomandate: ${item.raccomandateCount}" +
+                            if (item.trunkCount > 0) " • ${item.trunkCount} nel baule!" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                        onOpenGoogleMaps()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Maps", softWrap = false, maxLines = 1)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                        onPreviousStop()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("popup_previous_stop_button")
+                ) {
+                    Icon(Icons.Filled.SkipPrevious, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Precedente", softWrap = false, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                        onNextStop()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("popup_next_stop_button")
+                ) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Prossima", softWrap = false, maxLines = 1)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    sfx.playSfx(WayStoneSfx.DELIVERY_DING)
+                    onMarkDelivered()
+                },
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("popup_delivery_done_button")
+            ) {
+                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Consegna effettuata", softWrap = false, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyStopsCard(
+    onAddStop: () -> Unit,
+    onScanLabel: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp)
+        ) {
+            WayStoneArtIcon(
+                icon = WayStoneIcon.MASCOT_PLUS,
+                contentDescription = null,
+                modifier = Modifier.size(52.dp)
+            )
+            Spacer(Modifier.height(10.dp))
+            Text("Nessuna fermata nel giro attivo", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Scansiona le etichette con la fotocamera o aggiungi una fermata manuale.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = onAddStop, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
+                    Text("Inserisci", softWrap = false)
+                }
+                Button(onClick = onScanLabel, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
+                    Text("Scansiona", softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddManualStopDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String, String, String, String, Boolean, String) -> Unit
+) {
+    var address by remember { mutableStateOf("") }
+    var recipient by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var parcelType by remember { mutableStateOf("PACCO") }
+    var inTrunk by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Aggiungi fermata") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Indirizzo completo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = recipient, onValueChange = { recipient = it }, label = { Text("Destinatario (opzionale)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Telefono (opzionale)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(selected = parcelType == "PACCO", onClick = { parcelType = "PACCO" }, shape = SegmentedButtonDefaults.itemShape(0, 2)) {
+                        Text("Pacco", softWrap = false)
+                    }
+                    SegmentedButton(selected = parcelType == "RACCOMANDATA", onClick = { parcelType = "RACCOMANDATA"; inTrunk = false }, shape = SegmentedButtonDefaults.itemShape(1, 2)) {
+                        Text("Raccomandata", softWrap = false)
+                    }
+                }
+                if (parcelType == "PACCO") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = inTrunk, onCheckedChange = { inTrunk = it })
+                        Text("Pacco nel baule")
+                    }
+                }
+                OutlinedTextField(value = details, onValueChange = { details = it }, label = { Text("Dettagli (citofono, note)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            Button(onClick = { if (address.isNotBlank()) onConfirm(address, recipient, phone, parcelType, inTrunk, details) }) {
+                Text("Aggiungi")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } }
+    )
+}
+
+@Composable
+private fun NewRouteDialog(
+    onDismiss: () -> Unit,
+    onCreate: (String, String, String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var start by remember { mutableStateOf("") }
+    var end by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Crea nuovo giro") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nome giro (es. Zona Valle)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = start, onValueChange = { start = it }, label = { Text("Punto di partenza") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = end, onValueChange = { end = it }, label = { Text("Punto di arrivo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = { Button(onClick = { onCreate(name, start, end) }) { Text("Crea Giro") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } }
+    )
+}

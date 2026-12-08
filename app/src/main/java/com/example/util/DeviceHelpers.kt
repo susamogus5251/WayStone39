@@ -1,0 +1,157 @@
+package com.example.util
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import com.google.android.gms.location.CurrentLocationRequest
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+
+data class UserCoordinates(
+    val latitude: Double,
+    val longitude: Double
+)
+
+object DeviceHelpers {
+    private const val FRESH_LOCATION_AGE_MS = 45_000L
+
+    @SuppressLint("MissingPermission")
+    suspend fun getCurrentCoordinates(context: Context): UserCoordinates? {
+        val client = LocationServices.getFusedLocationProviderClient(context)
+        return suspendCancellableCoroutine { cont ->
+            val cts = CancellationTokenSource()
+            cont.invokeOnCancellation { cts.cancel() }
+
+            fun fetchBalancedOrHigh() {
+                val request = CurrentLocationRequest.Builder()
+                    .setPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY)
+                    .setMaxUpdateAgeMillis(FRESH_LOCATION_AGE_MS)
+                    .setDurationMillis(6_000L)
+                    .build()
+                client.getCurrentLocation(request, cts.token)
+                    .addOnSuccessListener { loc ->
+                        if (loc != null) {
+                            cont.resume(UserCoordinates(loc.latitude, loc.longitude))
+                        } else {
+                            val highReq = CurrentLocationRequest.Builder()
+                                .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+                                .setDurationMillis(5_000L)
+                                .build()
+                            client.getCurrentLocation(highReq, cts.token)
+                                .addOnSuccessListener { highLoc ->
+                                    cont.resume(highLoc?.let { UserCoordinates(it.latitude, it.longitude) })
+                                }
+                                .addOnFailureListener { cont.resume(null) }
+                        }
+                    }
+                    .addOnFailureListener { cont.resume(null) }
+            }
+
+            client.lastLocation
+                .addOnSuccessListener { last ->
+                    val now = System.currentTimeMillis()
+                    if (last != null && (now - last.time) in 0..FRESH_LOCATION_AGE_MS) {
+                        cont.resume(UserCoordinates(last.latitude, last.longitude))
+                    } else {
+                        fetchBalancedOrHigh()
+                    }
+                }
+                .addOnFailureListener {
+                    fetchBalancedOrHigh()
+                }
+        }
+    }
+
+    fun openInGoogleMaps(
+        context: Context,
+        latitude: Double?,
+        longitude: Double?,
+        address: String,
+        navigationMode: Boolean = false
+    ) {
+        val uri = if (latitude != null && longitude != null) {
+            if (navigationMode) {
+                Uri.parse("google.navigation:q=$latitude,$longitude&mode=d")
+            } else {
+                Uri.parse("geo:$latitude,$longitude?q=$latitude,$longitude(${Uri.encode(address)})")
+            }
+        } else {
+            if (navigationMode) {
+                Uri.parse("google.navigation:q=${Uri.encode(address)}&mode=d")
+            } else {
+                Uri.parse("geo:0,0?q=${Uri.encode(address)}")
+            }
+        }
+
+        val mapsIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage("com.google.android.apps.maps")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(mapsIntent)
+        } catch (_: Exception) {
+            val webUrl = if (latitude != null && longitude != null) {
+                "https://www.google.com/maps/search/?api=1&query=$latitude,$longitude"
+            } else {
+                "https://www.google.com/maps/search/?api=1&query=${Uri.encode(address)}"
+            }
+            val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(fallbackIntent)
+            } catch (_: Exception) {
+                Toast.makeText(context, "Nessuna app mappe disponibile.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun openUrl(context: Context, url: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(context, "Impossibile aprire il link.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun openGmailFeedback(context: Context, email: String = "waystone39mailbox@gmail.com") {
+        val mailtoUri = Uri.parse("mailto:$email?subject=${Uri.encode("WayStone39 - Info e suggerimenti")}")
+        val gmailIntent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
+            setPackage("com.google.android.gm")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(gmailIntent)
+        } catch (_: Exception) {
+            val fallback = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(Intent.createChooser(fallback, "Invia email a $email"))
+            } catch (_: Exception) {
+                Toast.makeText(context, "Nessuna app email trovata.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun dialPhoneNumber(context: Context, phone: String) {
+        val clean = phone.filter { it.isDigit() || it == '+' }
+        if (clean.isBlank()) return
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(context, "Impossibile avviare la chiamata.", Toast.LENGTH_SHORT).show()
+        }
+    }
+}

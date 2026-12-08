@@ -1,0 +1,1522 @@
+package com.example.ui
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.AmbiguousChar
+import com.example.ai.LabelScanResult
+import com.example.ai.MapsSourceLink
+import com.example.ai.WayStoneAiService
+import com.example.data.local.CourierRouteEntity
+import com.example.data.local.DeliveryHistoryEntity
+import com.example.data.local.DeliveryStopEntity
+import com.example.data.local.DuplicateContactPair
+import com.example.data.local.IcyRoadEntity
+import com.example.data.local.PhoneContactEntity
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.ScannedParcelEntity
+import com.example.data.local.UserPreferences
+import com.example.data.local.WayStoneDatabase
+import com.example.data.local.WayStoneRepository
+import com.example.notifications.WayStoneNotificationHelper
+import com.example.util.DeviceHelpers
+import com.example.util.UserCoordinates
+import com.example.util.VoiceCommand
+import com.example.util.VoiceNavigationHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import java.util.Calendar
+import java.util.Locale
+
+private const val TAG = "WayStoneViewModel"
+
+enum class NavSection {
+    ROUTE,
+    SCANNER,
+    CODES,
+    ICY_ROADS,
+    HISTORY,
+    PHONEBOOK
+}
+
+sealed interface AsyncActionState {
+    data object Idle : AsyncActionState
+    data class Loading(val message: String) : AsyncActionState
+    data class Success(val message: String) : AsyncActionState
+    data class Error(val message: String) : AsyncActionState
+}
+
+data class PendingContactSuggestion(
+    val name: String,
+    val phoneNumber: String,
+    val address: String,
+    val details: String
+)
+
+data class StopWithParcels(
+    val stop: DeliveryStopEntity,
+    val parcels: List<ScannedParcelEntity>
+) {
+    val pacchiCount: Int
+        get() = parcels.count { it.parcelType == "PACCO" }.let { count ->
+            if (parcels.isEmpty()) 1 else count
+        }
+
+    val raccomandateCount: Int
+        get() = parcels.count { it.parcelType == "RACCOMANDATA" }
+
+    val trunkCount: Int
+        get() = parcels.count { it.inTrunk }
+}
+
+data class ScannerDraftState(
+    val savedParcelId: Long? = null,
+    val isEditorOpen: Boolean = false,
+    val code39: String = "",
+    val addressName: String = "",
+    val parcelType: String = "PACCO",
+    val inTrunk: Boolean = false,
+    val recipientName: String = "",
+    val phoneNumber: String = "",
+    val details: String = "",
+    val ambiguousChars: List<AmbiguousChar> = emptyList(),
+    val addToActiveRoute: Boolean = true
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class WayStoneViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val db = WayStoneDatabase.getInstance(application)
+    private val repository = WayStoneRepository(db)
+    private val prefsRepo = PreferencesRepository(application)
+    private val aiService = WayStoneAiService()
+
+    val preferences: StateFlow<UserPreferences> = prefsRepo.preferencesFlow
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
+
+    val activeRoutes: StateFlow<List<CourierRouteEntity>> = repository.activeRoutes
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(10_000), emptyList())
+
+    val currentRoute: StateFlow<CourierRouteEntity?> = repository.currentRoute
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(10_000), null)
+
+    val currentStops: StateFlow<List<DeliveryStopEntity>> = currentRoute
+        .flatMapLatest { route ->
+            if (route == null) flowOf(emptyList()) else repository.observeStopsForRoute(route.id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val currentRouteParcels: StateFlow<List<ScannedParcelEntity>> = currentRoute
+        .flatMapLatest { route ->
+            if (route == null) flowOf(emptyList()) else repository.observeParcelsForRoute(route.id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val stopsWithParcels: StateFlow<List<StopWithParcels>> = combine(
+        currentStops,
+        currentRouteParcels
+    ) { stops, parcels ->
+        val byStop = parcels.groupBy { it.stopId }
+        // Highlight & keep unfound addresses at the very top, then pending, then delivered
+        stops.sortedWith(
+            compareBy<DeliveryStopEntity> { it.isAddressFound }
+                .thenBy { it.isDelivered }
+                .thenBy { it.orderIndex }
+        ).map { stop ->
+            StopWithParcels(
+                stop = stop,
+                parcels = byStop[stop.id].orEmpty()
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allParcels: StateFlow<List<ScannedParcelEntity>> = repository.allParcels
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allContacts: StateFlow<List<PhoneContactEntity>> = repository.allContacts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allIcyRoads: StateFlow<List<IcyRoadEntity>> = repository.allIcyRoads
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allHistory: StateFlow<List<DeliveryHistoryEntity>> = repository.allHistory
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _selectedSection = MutableStateFlow(NavSection.ROUTE)
+    val selectedSection: StateFlow<NavSection> = _selectedSection.asStateFlow()
+
+    private val _actionState = MutableStateFlow<AsyncActionState>(AsyncActionState.Idle)
+    val actionState: StateFlow<AsyncActionState> = _actionState.asStateFlow()
+
+    private val _userLocation = MutableStateFlow<UserCoordinates?>(null)
+    val userLocation: StateFlow<UserCoordinates?> = _userLocation.asStateFlow()
+
+    private val _activeScanResult = MutableStateFlow<LabelScanResult?>(null)
+    val activeScanResult: StateFlow<LabelScanResult?> = _activeScanResult.asStateFlow()
+
+    private val _scannerDraft = MutableStateFlow(ScannerDraftState())
+    val scannerDraft: StateFlow<ScannerDraftState> = _scannerDraft.asStateFlow()
+
+    private var draftSyncJob: Job? = null
+
+    private val _batchQueueCount = MutableStateFlow(0)
+    val batchQueueCount: StateFlow<Int> = _batchQueueCount.asStateFlow()
+
+    private val _pendingContactSuggestion = MutableStateFlow<PendingContactSuggestion?>(null)
+    val pendingContactSuggestion: StateFlow<PendingContactSuggestion?> = _pendingContactSuggestion.asStateFlow()
+
+    private val _duplicatePairs = MutableStateFlow<List<DuplicateContactPair>>(emptyList())
+    val duplicatePairs: StateFlow<List<DuplicateContactPair>> = _duplicatePairs.asStateFlow()
+
+    private val _isNavigatingRoute = MutableStateFlow(false)
+    val isNavigatingRoute: StateFlow<Boolean> = _isNavigatingRoute.asStateFlow()
+
+    private val _showDeliveryPopupForStop = MutableStateFlow<StopWithParcels?>(null)
+    val showDeliveryPopupForStop: StateFlow<StopWithParcels?> = _showDeliveryPopupForStop.asStateFlow()
+
+    private val _mapsSources = MutableStateFlow<List<MapsSourceLink>>(emptyList())
+    val mapsSources: StateFlow<List<MapsSourceLink>> = _mapsSources.asStateFlow()
+
+    private val _needsReoptimizeAfterFix = MutableStateFlow(false)
+    val needsReoptimizeAfterFix: StateFlow<Boolean> = _needsReoptimizeAfterFix.asStateFlow()
+
+    private val _destinationReachedEvent = MutableSharedFlow<StopWithParcels>(extraBufferCapacity = 4)
+    val destinationReachedEvent: SharedFlow<StopWithParcels> = _destinationReachedEvent.asSharedFlow()
+
+    private val _arrivedAtStopId = MutableStateFlow<Long?>(null)
+    val arrivedAtStopId: StateFlow<Long?> = _arrivedAtStopId.asStateFlow()
+
+    private val arrivedChimeStopIds = mutableSetOf<Long>()
+
+    val voiceHelper = VoiceNavigationHelper(application) { cmd ->
+        handleVoiceCommand(cmd)
+    }
+
+    init {
+        viewModelScope.launch {
+            repository.ensureInitialRoute()
+            startAutoArchiveWatcher()
+        }
+        observePersistentNotificationState()
+        observeArrivalProximity()
+    }
+
+    private data class NotificationSyncSnapshot(
+        val enabled: Boolean,
+        val isDarkMode: Boolean,
+        val isNavigating: Boolean,
+        val activeStop: StopWithParcels?,
+        val pendingCount: Int
+    )
+
+    private fun observePersistentNotificationState() {
+        viewModelScope.launch {
+            combine(
+                preferences,
+                isNavigatingRoute,
+                showDeliveryPopupForStop,
+                stopsWithParcels
+            ) { prefs, navigating, selectedPopupStop, stops ->
+                val pending = stops.filter { !it.stop.isDelivered }
+                val resolvedActiveStop = if (navigating) {
+                    val matched = selectedPopupStop?.let { current ->
+                        stops.firstOrNull { it.stop.id == current.stop.id && !it.stop.isDelivered }
+                    }
+                    matched ?: pending.firstOrNull()
+                } else {
+                    null
+                }
+                NotificationSyncSnapshot(
+                    enabled = prefs.persistentNotificationEnabled,
+                    isDarkMode = prefs.isDarkMode,
+                    isNavigating = navigating && resolvedActiveStop != null,
+                    activeStop = resolvedActiveStop,
+                    pendingCount = pending.size
+                )
+            }
+                .distinctUntilChanged()
+                .collectLatest { snap ->
+                    if (snap.isNavigating && _showDeliveryPopupForStop.value != snap.activeStop) {
+                        _showDeliveryPopupForStop.value = snap.activeStop
+                    }
+                    WayStoneNotificationHelper.syncNotification(
+                        context = getApplication(),
+                        enabled = snap.enabled,
+                        isDarkMode = snap.isDarkMode,
+                        isNavigating = snap.isNavigating,
+                        activeStop = snap.activeStop,
+                        pendingCount = snap.pendingCount
+                    )
+                }
+        }
+    }
+
+    private fun observeArrivalProximity() {
+        viewModelScope.launch {
+            combine(isNavigatingRoute, showDeliveryPopupForStop) { nav, stop ->
+                if (nav) stop else null
+            }
+                .distinctUntilChanged { a, b ->
+                    a?.stop?.id == b?.stop?.id &&
+                        a?.stop?.latitude == b?.stop?.latitude &&
+                        a?.stop?.longitude == b?.stop?.longitude
+                }
+                .collectLatest { target ->
+                    if (target == null) {
+                        _arrivedAtStopId.value = null
+                        return@collectLatest
+                    }
+                    val lat = target.stop.latitude
+                    val lng = target.stop.longitude
+                    if (lat == null || lng == null) {
+                        _arrivedAtStopId.value = null
+                        return@collectLatest
+                    }
+                    while (isActive) {
+                        val app = getApplication<Application>()
+                        val hasFine = ContextCompat.checkSelfPermission(
+                            app,
+                            Manifest.permission.ACCESS_FINE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                        val hasCoarse = ContextCompat.checkSelfPermission(
+                            app,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!hasFine && !hasCoarse) {
+                            return@collectLatest
+                        }
+
+                        val coords = DeviceHelpers.getCurrentCoordinates(app)
+                        if (coords != null) {
+                            _userLocation.value = coords
+                            val distMeters = WayStoneAiService.haversineKm(
+                                coords.latitude,
+                                coords.longitude,
+                                lat,
+                                lng
+                            ) * 1000.0
+                            if (distMeters <= 70.0) {
+                                _arrivedAtStopId.value = target.stop.id
+                                if (arrivedChimeStopIds.add(target.stop.id)) {
+                                    _destinationReachedEvent.tryEmit(target)
+                                }
+                            } else if (_arrivedAtStopId.value == target.stop.id) {
+                                _arrivedAtStopId.value = null
+                            }
+                        }
+                        delay(12_000L)
+                    }
+                }
+        }
+    }
+
+    fun selectSection(section: NavSection) {
+        _selectedSection.value = section
+    }
+
+    fun clearActionState() {
+        _actionState.value = AsyncActionState.Idle
+    }
+
+    fun toggleDarkMode() {
+        viewModelScope.launch {
+            prefsRepo.setDarkMode(!preferences.value.isDarkMode)
+        }
+    }
+
+    fun toggleOnlineMode() {
+        viewModelScope.launch {
+            prefsRepo.setOnlineMode(!preferences.value.isOnlineMode)
+        }
+    }
+
+    fun setDrawerOnRight(onRight: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setDrawerOnRight(onRight)
+        }
+    }
+
+    fun toggleSoundEffects() {
+        viewModelScope.launch {
+            prefsRepo.setSoundEffectsEnabled(!preferences.value.soundEffectsEnabled)
+        }
+    }
+
+    fun setPersistentNotificationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setPersistentNotificationEnabled(enabled)
+        }
+    }
+
+    fun refreshPersistentNotification() {
+        val prefs = preferences.value
+        val pending = stopsWithParcels.value.filter { !it.stop.isDelivered }
+        val activeStop = if (_isNavigatingRoute.value) {
+            val current = _showDeliveryPopupForStop.value
+            current?.let { c -> pending.firstOrNull { it.stop.id == c.stop.id } } ?: pending.firstOrNull()
+        } else {
+            null
+        }
+        WayStoneNotificationHelper.syncNotification(
+            context = getApplication(),
+            enabled = prefs.persistentNotificationEnabled,
+            isDarkMode = prefs.isDarkMode,
+            isNavigating = _isNavigatingRoute.value && activeStop != null,
+            activeStop = activeStop,
+            pendingCount = pending.size
+        )
+    }
+
+    fun setAvgStopMinutes(minutes: Int) {
+        viewModelScope.launch {
+            prefsRepo.setAvgStopMinutes(minutes)
+            currentRoute.value?.let { route ->
+                repository.updateRoute(route.copy(avgStopMinutes = minutes.coerceIn(1, 45)))
+            }
+        }
+    }
+
+    fun setAutoArchive(enabled: Boolean, hour: Int, minute: Int) {
+        viewModelScope.launch {
+            prefsRepo.setAutoArchive(enabled, hour, minute)
+        }
+    }
+
+    fun markTutorialSeen(tutorialId: String) {
+        viewModelScope.launch {
+            prefsRepo.markTutorialSeen(tutorialId)
+        }
+    }
+
+    fun skipAllTutorials() {
+        viewModelScope.launch {
+            prefsRepo.disableAllTutorials()
+        }
+    }
+
+    fun resetTutorials() {
+        viewModelScope.launch {
+            prefsRepo.resetAllTutorials()
+            _actionState.value = AsyncActionState.Success("Tutorial riattivati per tutte le funzioni.")
+        }
+    }
+
+    fun refreshUserLocation(onLocated: ((UserCoordinates) -> Unit)? = null) {
+        viewModelScope.launch {
+            val coords = DeviceHelpers.getCurrentCoordinates(getApplication())
+            if (coords != null) {
+                _userLocation.value = coords
+                onLocated?.invoke(coords)
+            } else {
+                _actionState.value = AsyncActionState.Error("Posizione GPS non disponibile. Verifica i permessi e il GPS.")
+            }
+        }
+    }
+
+    private fun startAutoArchiveWatcher() {
+        viewModelScope.launch {
+            preferences.collectLatest { prefs ->
+                if (!prefs.autoArchiveEnabled) return@collectLatest
+                while (true) {
+                    try {
+                        val today = WayStoneRepository.todayKey()
+                        val cal = Calendar.getInstance()
+                        val targetCal = (cal.clone() as Calendar).apply {
+                            set(Calendar.HOUR_OF_DAY, prefs.autoArchiveHour)
+                            set(Calendar.MINUTE, prefs.autoArchiveMinute)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+
+                        if (prefs.lastAutoArchivedDayKey == today) {
+                            // Already archived today; sleep until tomorrow at target time
+                            targetCal.add(Calendar.DAY_OF_YEAR, 1)
+                            val sleepMs = (targetCal.timeInMillis - System.currentTimeMillis()).coerceAtLeast(60_000L)
+                            delay(sleepMs)
+                            continue
+                        }
+
+                        val waitMs = targetCal.timeInMillis - System.currentTimeMillis()
+                        if (waitMs > 0L) {
+                            delay(waitMs)
+                        }
+
+                        val route = currentRoute.value
+                        val stops = currentStops.value
+                        if (route != null && stops.isNotEmpty() && stops.any { it.isDelivered }) {
+                            repository.archiveRouteToHistory(route)
+                            prefsRepo.setLastAutoArchivedDayKey(WayStoneRepository.todayKey())
+                            _actionState.value = AsyncActionState.Success(
+                                "Giro '${route.name}' archiviato automaticamente nello storico."
+                            )
+                        } else {
+                            // Nothing to archive right now; re-check after 10 minutes instead of 30s
+                            delay(600_000L)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Auto-archive scheduler error", e)
+                        delay(300_000L)
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Routes Management ---
+
+    fun createNewRoute(name: String, startAddress: String, endAddress: String) {
+        viewModelScope.launch {
+            val prefs = preferences.value
+            repository.createAndActivateRoute(
+                name = name,
+                startAddress = startAddress,
+                endAddress = endAddress,
+                avgStopMinutes = prefs.avgStopMinutes
+            )
+            _mapsSources.value = emptyList()
+            _actionState.value = AsyncActionState.Success("Nuovo giro '$name' creato e attivato.")
+        }
+    }
+
+    fun switchRoute(routeId: Long) {
+        viewModelScope.launch {
+            repository.switchActiveRoute(routeId)
+            _isNavigatingRoute.value = false
+            _mapsSources.value = emptyList()
+        }
+    }
+
+    fun updateCurrentRouteConfig(
+        name: String,
+        startAddress: String,
+        endAddress: String,
+        useCurrentAsStart: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val route = currentRoute.value ?: return@launch
+            val coords = if (useCurrentAsStart) DeviceHelpers.getCurrentCoordinates(getApplication()) else null
+            if (coords != null) _userLocation.value = coords
+            repository.updateRoute(
+                route.copy(
+                    name = name.ifBlank { route.name },
+                    startAddress = if (useCurrentAsStart && coords != null) {
+                        "Posizione attuale (${String.format(Locale.US, "%.4f, %.4f", coords.latitude, coords.longitude)})"
+                    } else {
+                        startAddress.trim()
+                    },
+                    startLat = if (useCurrentAsStart && coords != null) coords.latitude else route.startLat,
+                    startLng = if (useCurrentAsStart && coords != null) coords.longitude else route.startLng,
+                    endAddress = endAddress.trim()
+                )
+            )
+        }
+    }
+
+    fun deleteRoute(route: CourierRouteEntity) {
+        viewModelScope.launch {
+            repository.deleteRoute(route)
+            _actionState.value = AsyncActionState.Success("Giro '${route.name}' eliminato.")
+        }
+    }
+
+    fun archiveCurrentRouteNow() {
+        viewModelScope.launch {
+            val route = currentRoute.value ?: return@launch
+            repository.archiveRouteToHistory(route)
+            _isNavigatingRoute.value = false
+            voiceHelper.stopListening()
+            _actionState.value = AsyncActionState.Success("Giro '${route.name}' salvato nello storico.")
+        }
+    }
+
+    // --- Stops & Optimization ---
+
+    fun addManualStop(
+        address: String,
+        recipientName: String,
+        phoneNumber: String,
+        parcelType: String,
+        inTrunk: Boolean,
+        code39: String = "",
+        details: String = ""
+    ) {
+        viewModelScope.launch {
+            val route = currentRoute.value ?: repository.ensureInitialRoute()
+            val isOnline = preferences.value.isOnlineMode
+            var lat: Double? = null
+            var lng: Double? = null
+            if (isOnline && address.isNotBlank()) {
+                try {
+                    _actionState.value = AsyncActionState.Loading("Verifica posizione indirizzo...")
+                    val loc = aiService.geocodeRoughCoordinates(
+                        context = getApplication(),
+                        address = address,
+                        isOnline = true,
+                        nearLat = _userLocation.value?.latitude,
+                        nearLng = _userLocation.value?.longitude
+                    )
+                    if (loc != null) {
+                        lat = loc.first
+                        lng = loc.second
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Geocode fallback to unfound for manual pin", e)
+                }
+            }
+            repository.addOrMergeStopWithParcel(
+                routeId = route.id,
+                address = address,
+                recipientName = recipientName,
+                phoneNumber = phoneNumber,
+                code39 = code39,
+                parcelType = parcelType,
+                inTrunk = inTrunk,
+                details = details,
+                ambiguousPositions = "",
+                latitude = lat,
+                longitude = lng
+            )
+            _actionState.value = if (lat == null) {
+                AsyncActionState.Success("Fermata aggiunta in cima per posizionamento manuale su mappa.")
+            } else {
+                AsyncActionState.Success("Fermata aggiunta e localizzata.")
+            }
+        }
+    }
+
+    fun fixStopCoordinatesOnMap(stop: DeliveryStopEntity, lat: Double, lng: Double) {
+        viewModelScope.launch {
+            repository.updateStop(
+                stop.copy(
+                    latitude = lat,
+                    longitude = lng,
+                    isAddressFound = true
+                )
+            )
+            _needsReoptimizeAfterFix.value = true
+            _actionState.value = AsyncActionState.Success(
+                "Posizione confermata per '${stop.address}'. Premi 'Ottimizza Giro' per integrarla."
+            )
+        }
+    }
+
+    fun optimizeCurrentRoute() {
+        viewModelScope.launch {
+            val route = currentRoute.value ?: return@launch
+            val stops = repository.getStopsForRouteOnce(route.id)
+            if (stops.isEmpty()) {
+                _actionState.value = AsyncActionState.Error("Aggiungi almeno una fermata prima di ottimizzare.")
+                return@launch
+            }
+            val icyRoads = repository.getActiveIcyRoadsOnce()
+            val isOnline = preferences.value.isOnlineMode
+            _actionState.value = AsyncActionState.Loading(
+                if (isOnline) "Ottimizzazione AI con Google Maps e controllo strade bloccate/da evitare..."
+                else "Ottimizzazione percorso offline..."
+            )
+            try {
+                val result = aiService.optimizeRoute(
+                    startAddress = route.startAddress,
+                    startLat = route.startLat,
+                    startLng = route.startLng,
+                    endAddress = route.endAddress,
+                    endLat = route.endLat,
+                    endLng = route.endLng,
+                    stops = stops,
+                    icyRoads = icyRoads,
+                    isOnline = isOnline,
+                    userLat = _userLocation.value?.latitude,
+                    userLng = _userLocation.value?.longitude
+                )
+
+                val byId = result.orderedStops.associateBy { it.stopId }
+                val updatedStops = stops.map { s ->
+                    val out = byId[s.id]
+                    if (out != null) {
+                        s.copy(
+                            orderIndex = out.orderIndex,
+                            latitude = out.latitude,
+                            longitude = out.longitude,
+                            isAddressFound = out.isAddressFound,
+                            iceWarning = out.iceWarning,
+                            address = out.normalizedAddress ?: s.address
+                        )
+                    } else s
+                }
+                repository.updateStops(updatedStops)
+
+                val sourcesArr = JSONArray()
+                result.mapsSources.forEach { src ->
+                    sourcesArr.put(
+                        org.json.JSONObject().apply {
+                            put("title", src.title)
+                            put("uri", src.uri)
+                            put("placeId", src.placeId)
+                        }
+                    )
+                }
+
+                repository.updateRoute(
+                    route.copy(
+                        startLat = result.startLat,
+                        startLng = result.startLng,
+                        endLat = result.endLat,
+                        endLng = result.endLng,
+                        estimatedDriveMinutes = result.estimatedDriveMinutes,
+                        optimizationSummary = result.summary,
+                        mapsSourcesJson = sourcesArr.toString()
+                    )
+                )
+                _mapsSources.value = result.mapsSources
+                _needsReoptimizeAfterFix.value = false
+
+                val unfoundCount = updatedStops.count { !it.isAddressFound }
+                _actionState.value = AsyncActionState.Success(
+                    if (unfoundCount > 0) {
+                        "${result.summary} ($unfoundCount fermate evidenziate in cima da piazzare sulla mappa)"
+                    } else {
+                        result.summary
+                    }
+                )
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Route optimization timeout", e)
+                _actionState.value = AsyncActionState.Error(
+                    "Ottimizzazione scaduta per timeout. Puoi riprovare o passare in modalità Offline."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Route optimization failed", e)
+                _actionState.value = AsyncActionState.Error(
+                    e.localizedMessage ?: "Errore durante l'ottimizzazione del percorso."
+                )
+            }
+        }
+    }
+
+    fun toggleStopDelivered(stop: DeliveryStopEntity) {
+        viewModelScope.launch {
+            val nowDelivered = !stop.isDelivered
+            repository.updateStop(
+                stop.copy(
+                    isDelivered = nowDelivered,
+                    deliveredAt = if (nowDelivered) System.currentTimeMillis() else null
+                )
+            )
+            if (nowDelivered && _isNavigatingRoute.value) {
+                val nextPending = stopsWithParcels.value.firstOrNull {
+                    it.stop.id != stop.id && !it.stop.isDelivered && it.stop.isAddressFound
+                }
+                _showDeliveryPopupForStop.value = nextPending
+            }
+        }
+    }
+
+    fun toggleParcelInTrunk(parcel: ScannedParcelEntity) {
+        viewModelScope.launch {
+            repository.updateParcel(parcel.copy(inTrunk = !parcel.inTrunk))
+        }
+    }
+
+    fun deleteStop(stop: DeliveryStopEntity) {
+        viewModelScope.launch {
+            repository.deleteStop(stop)
+        }
+    }
+
+    // --- Active Navigation & Voice Helper ---
+
+    fun startInAppNavigation() {
+        val stops = stopsWithParcels.value
+        val firstPending = stops.firstOrNull { !it.stop.isDelivered }
+        if (firstPending == null) {
+            _actionState.value = AsyncActionState.Error("Tutte le fermate sono già state consegnate o la lista è vuota.")
+            return
+        }
+        _isNavigatingRoute.value = true
+        _showDeliveryPopupForStop.value = firstPending
+        announceStop(firstPending)
+    }
+
+    fun stopInAppNavigation() {
+        _isNavigatingRoute.value = false
+        _showDeliveryPopupForStop.value = null
+        _arrivedAtStopId.value = null
+        arrivedChimeStopIds.clear()
+        voiceHelper.stopListening()
+    }
+
+    fun selectActiveStop(item: StopWithParcels) {
+        if (item.stop.isDelivered) return
+        _isNavigatingRoute.value = true
+        _showDeliveryPopupForStop.value = item
+    }
+
+    fun confirmActiveStopDelivery() {
+        val active = _showDeliveryPopupForStop.value
+            ?: stopsWithParcels.value.firstOrNull { !it.stop.isDelivered }
+            ?: return
+        viewModelScope.launch {
+            repository.updateStop(
+                active.stop.copy(
+                    isDelivered = true,
+                    deliveredAt = System.currentTimeMillis()
+                )
+            )
+            _arrivedAtStopId.value = null
+            val remaining = stopsWithParcels.value.filter { it.stop.id != active.stop.id && !it.stop.isDelivered }
+            val next = remaining.firstOrNull()
+            _showDeliveryPopupForStop.value = next
+            if (next != null) {
+                voiceHelper.speak(
+                    "Consegna effettuata. Prossima fermata: ${next.stop.address}. " +
+                        "${next.pacchiCount} pacchi, ${next.raccomandateCount} raccomandate."
+                )
+            } else {
+                _destinationReachedEvent.tryEmit(active)
+                voiceHelper.speak("Ultima consegna completata! Giro terminato.")
+                _isNavigatingRoute.value = false
+                arrivedChimeStopIds.clear()
+                voiceHelper.stopListening()
+            }
+        }
+    }
+
+    fun advanceToNextStop() {
+        val current = _showDeliveryPopupForStop.value
+        val pending = stopsWithParcels.value.filter { !it.stop.isDelivered }
+        if (pending.isEmpty()) {
+            voiceHelper.speak("Non ci sono altre fermate da consegnare.")
+            return
+        }
+        val currentIdx = pending.indexOfFirst { it.stop.id == current?.stop?.id }
+        val next = pending[(currentIdx + 1) % pending.size]
+        _showDeliveryPopupForStop.value = next
+        announceStop(next)
+    }
+
+    fun goToPreviousStop() {
+        val current = _showDeliveryPopupForStop.value
+        val pending = stopsWithParcels.value.filter { !it.stop.isDelivered }
+        if (pending.isEmpty()) {
+            voiceHelper.speak("Non ci sono altre fermate da consegnare.")
+            return
+        }
+        val currentIdx = pending.indexOfFirst { it.stop.id == current?.stop?.id }.let {
+            if (it < 0) 0 else it
+        }
+        val prev = pending[(currentIdx - 1 + pending.size) % pending.size]
+        _showDeliveryPopupForStop.value = prev
+        announceStop(prev)
+    }
+
+    private fun announceStop(item: StopWithParcels) {
+        val trunkNote = if (item.trunkCount > 0) " Attenzione: ${item.trunkCount} nel baule." else ""
+        voiceHelper.speak(
+            "Fermata: ${item.stop.address}. ${item.pacchiCount} pacchi, ${item.raccomandateCount} raccomandate.$trunkNote"
+        )
+    }
+
+    private fun handleVoiceCommand(cmd: VoiceCommand) {
+        when (cmd) {
+            VoiceCommand.MarkDelivered -> confirmActiveStopDelivery()
+            VoiceCommand.NextStop -> advanceToNextStop()
+            VoiceCommand.CheckTrunk -> {
+                val active = _showDeliveryPopupForStop.value ?: stopsWithParcels.value.firstOrNull { !it.stop.isDelivered }
+                if (active != null) {
+                    val trunkParcels = active.parcels.filter { it.inTrunk }
+                    if (trunkParcels.isEmpty()) {
+                        voiceHelper.speak("Nessun pacco segnalato nel baule per questa fermata.")
+                    } else {
+                        voiceHelper.speak("Nel baule hai ${trunkParcels.size} pacchi per ${active.stop.address}.")
+                    }
+                }
+            }
+            VoiceCommand.RepeatStop -> {
+                val active = _showDeliveryPopupForStop.value ?: stopsWithParcels.value.firstOrNull { !it.stop.isDelivered }
+                if (active != null) announceStop(active)
+            }
+            VoiceCommand.OpenMaps -> {
+                val active = _showDeliveryPopupForStop.value ?: stopsWithParcels.value.firstOrNull { !it.stop.isDelivered }
+                if (active != null) {
+                    DeviceHelpers.openInGoogleMaps(
+                        getApplication(),
+                        active.stop.latitude,
+                        active.stop.longitude,
+                        active.stop.address,
+                        navigationMode = true
+                    )
+                }
+            }
+            VoiceCommand.PauseVoice -> {
+                voiceHelper.speak("Assistente vocale in pausa.")
+            }
+        }
+    }
+
+    // --- Label Scanning & CODE39 Reconstruction ---
+
+    fun setScannerEditorOpen(open: Boolean) {
+        _scannerDraft.value = _scannerDraft.value.copy(isEditorOpen = open)
+    }
+
+    fun updateScannerDraft(transform: (ScannerDraftState) -> ScannerDraftState) {
+        val updated = transform(_scannerDraft.value)
+        _scannerDraft.value = updated
+        if (updated.savedParcelId != null) {
+            draftSyncJob?.cancel()
+            draftSyncJob = viewModelScope.launch {
+                delay(250L)
+                syncSavedDraftToDatabase(updated)
+            }
+        }
+    }
+
+    fun flushScannerDraftToDatabase() {
+        val current = _scannerDraft.value
+        if (current.savedParcelId != null) {
+            draftSyncJob?.cancel()
+            viewModelScope.launch {
+                syncSavedDraftToDatabase(current)
+            }
+        }
+    }
+
+    private fun geocodeAndPinStopInBackground(stopId: Long, address: String) {
+        if (address.isBlank() || !preferences.value.isOnlineMode) return
+        viewModelScope.launch {
+            try {
+                val loc = aiService.geocodeRoughCoordinates(
+                    context = getApplication(),
+                    address = address,
+                    isOnline = preferences.value.isOnlineMode,
+                    nearLat = _userLocation.value?.latitude,
+                    nearLng = _userLocation.value?.longitude
+                ) ?: return@launch
+                val currentStop = repository.getStopById(stopId) ?: return@launch
+                if (currentStop.address.equals(address.trim(), ignoreCase = true) || currentStop.latitude == null) {
+                    repository.updateStop(
+                        currentStop.copy(
+                            latitude = loc.first,
+                            longitude = loc.second,
+                            isAddressFound = true
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Background rough geocode failed for $address", e)
+            }
+        }
+    }
+
+    private suspend fun syncSavedDraftToDatabase(draft: ScannerDraftState) {
+        val id = draft.savedParcelId ?: return
+        val existing = repository.getParcelById(id) ?: return
+        val cleanCode = draft.code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
+        val cleanAddress = draft.addressName.trim()
+        val cleanName = cleanAddress.ifBlank {
+            draft.recipientName.trim().ifBlank { "Codice $cleanCode" }
+        }
+        val encodedAmbiguous = LabelScanResult(
+            code39 = cleanCode,
+            ambiguousChars = draft.ambiguousChars,
+            parcelType = draft.parcelType,
+            address = draft.addressName,
+            recipientName = draft.recipientName,
+            phoneNumber = draft.phoneNumber,
+            details = draft.details
+        ).encodeAmbiguous()
+
+        var targetRouteId = existing.routeId
+        var targetStopId = existing.stopId
+        if (targetStopId != null && cleanAddress.isNotBlank()) {
+            val linkedStop = repository.getStopById(targetStopId)
+            if (linkedStop != null && !linkedStop.address.equals(cleanAddress, ignoreCase = true)) {
+                repository.updateStop(
+                    linkedStop.copy(
+                        address = cleanAddress,
+                        recipientName = draft.recipientName.trim().ifBlank { linkedStop.recipientName },
+                        phoneNumber = draft.phoneNumber.trim().ifBlank { linkedStop.phoneNumber },
+                        latitude = null,
+                        longitude = null,
+                        isAddressFound = false
+                    )
+                )
+                geocodeAndPinStopInBackground(linkedStop.id, cleanAddress)
+            }
+        } else if (targetStopId == null && draft.addToActiveRoute && cleanAddress.isNotBlank()) {
+            val route = currentRoute.value ?: repository.ensureInitialRoute()
+            targetStopId = repository.addOrMergeStopWithParcel(
+                routeId = route.id,
+                address = cleanAddress,
+                recipientName = draft.recipientName,
+                phoneNumber = draft.phoneNumber,
+                code39 = "",
+                parcelType = draft.parcelType,
+                inTrunk = if (draft.parcelType == "PACCO") draft.inTrunk else false,
+                details = draft.details,
+                ambiguousPositions = encodedAmbiguous
+            )
+            targetRouteId = route.id
+            geocodeAndPinStopInBackground(targetStopId, cleanAddress)
+        }
+
+        repository.updateParcel(
+            existing.copy(
+                routeId = targetRouteId,
+                stopId = targetStopId,
+                code39 = cleanCode,
+                parcelName = cleanName,
+                parcelType = draft.parcelType,
+                inTrunk = if (draft.parcelType == "PACCO") draft.inTrunk else false,
+                recipientName = draft.recipientName.trim(),
+                phoneNumber = draft.phoneNumber.trim(),
+                details = draft.details.trim(),
+                ambiguousPositions = encodedAmbiguous
+            )
+        )
+    }
+
+    fun analyzeSingleCroppedBitmap(bitmap: Bitmap) {
+        viewModelScope.launch {
+            val isOnline = preferences.value.isOnlineMode
+            _actionState.value = AsyncActionState.Loading(
+                if (isOnline) "Analisi AI etichetta e ricostruzione CODE39..."
+                else "Lettura OCR offline in corso..."
+            )
+            try {
+                val result = aiService.analyzeLabelImage(bitmap, isOnline)
+                val cleanCode = result.code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
+                val cleanAddress = result.address.trim()
+                val addressOrName = cleanAddress.ifBlank { result.recipientName.trim() }
+
+                var targetRouteId: Long? = null
+                var targetStopId: Long? = null
+                if (cleanAddress.isNotBlank() && _scannerDraft.value.addToActiveRoute) {
+                    val route = currentRoute.value ?: repository.ensureInitialRoute()
+                    targetRouteId = route.id
+                    targetStopId = repository.addOrMergeStopWithParcel(
+                        routeId = route.id,
+                        address = cleanAddress,
+                        recipientName = result.recipientName,
+                        phoneNumber = result.phoneNumber,
+                        code39 = "",
+                        parcelType = result.parcelType,
+                        inTrunk = false,
+                        details = result.details,
+                        ambiguousPositions = result.encodeAmbiguous()
+                    )
+                    geocodeAndPinStopInBackground(targetStopId, cleanAddress)
+                }
+
+                val savedId = repository.insertStandaloneParcel(
+                    ScannedParcelEntity(
+                        routeId = targetRouteId,
+                        stopId = targetStopId,
+                        code39 = cleanCode,
+                        parcelName = addressOrName.ifBlank { "Scansione $cleanCode" },
+                        parcelType = result.parcelType,
+                        inTrunk = false,
+                        recipientName = result.recipientName.trim(),
+                        phoneNumber = result.phoneNumber.trim(),
+                        details = result.details.trim(),
+                        ambiguousPositions = result.encodeAmbiguous(),
+                        dayKey = WayStoneRepository.todayKey()
+                    )
+                )
+
+                _activeScanResult.value = result
+                _scannerDraft.value = ScannerDraftState(
+                    savedParcelId = savedId,
+                    isEditorOpen = true,
+                    code39 = result.code39,
+                    addressName = addressOrName,
+                    parcelType = result.parcelType,
+                    inTrunk = false,
+                    recipientName = result.recipientName,
+                    phoneNumber = result.phoneNumber,
+                    details = result.details,
+                    ambiguousChars = result.ambiguousChars,
+                    addToActiveRoute = _scannerDraft.value.addToActiveRoute
+                )
+                _actionState.value = AsyncActionState.Success(
+                    when {
+                        targetStopId != null && result.code39.isNotBlank() ->
+                            "Salvato nei Codici di oggi e aggiunto alla mappa del giro!"
+                        targetStopId != null ->
+                            "Etichetta salvata e aggiunta alla mappa. Verifica il CODE39."
+                        result.code39.isNotBlank() ->
+                            "Codice salvato nei Codici di oggi! Verifica o aggiungi al giro."
+                        else ->
+                            "Etichetta salvata nei Codici di oggi. Completa o verifica il CODE39."
+                    }
+                )
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Label scan timed out", e)
+                _actionState.value = AsyncActionState.Error("Timeout analisi AI. Puoi usare la modalità Offline.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Label scan failed", e)
+                _actionState.value = AsyncActionState.Error(e.localizedMessage ?: "Errore analisi immagine.")
+            }
+        }
+    }
+
+    fun processBatchCaptures(bitmaps: List<Bitmap>, addDirectlyToRoute: Boolean) {
+        if (bitmaps.isEmpty()) return
+        viewModelScope.launch {
+            val isOnline = preferences.value.isOnlineMode
+            val route = currentRoute.value ?: repository.ensureInitialRoute()
+            _batchQueueCount.value = bitmaps.size
+            _actionState.value = AsyncActionState.Loading("Scansione multipla in corso (${bitmaps.size} etichette)...")
+            var processed = 0
+            var firstPhoneSuggestion: PendingContactSuggestion? = null
+            var lastResult: LabelScanResult? = null
+            var lastSavedId: Long? = null
+
+            try {
+                for (bmp in bitmaps) {
+                    val res = aiService.analyzeLabelImage(bmp, isOnline)
+                    lastResult = res
+                    val addressName = res.address.ifBlank { res.recipientName.ifBlank { "Senza indirizzo" } }
+                    val cleanCode = res.code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
+
+                    if (addDirectlyToRoute && res.address.isNotBlank()) {
+                        val stopId = repository.addOrMergeStopWithParcel(
+                            routeId = route.id,
+                            address = res.address,
+                            recipientName = res.recipientName,
+                            phoneNumber = res.phoneNumber,
+                            code39 = "",
+                            parcelType = res.parcelType,
+                            inTrunk = false,
+                            details = res.details,
+                            ambiguousPositions = res.encodeAmbiguous(),
+                            latitude = null,
+                            longitude = null
+                        )
+                        geocodeAndPinStopInBackground(stopId, res.address)
+                        lastSavedId = repository.insertStandaloneParcel(
+                            ScannedParcelEntity(
+                                routeId = route.id,
+                                stopId = stopId,
+                                code39 = cleanCode,
+                                parcelName = addressName,
+                                parcelType = res.parcelType,
+                                inTrunk = false,
+                                recipientName = res.recipientName.trim(),
+                                phoneNumber = res.phoneNumber.trim(),
+                                details = res.details.trim(),
+                                ambiguousPositions = res.encodeAmbiguous(),
+                                dayKey = WayStoneRepository.todayKey()
+                            )
+                        )
+                    } else {
+                        lastSavedId = repository.insertStandaloneParcel(
+                            ScannedParcelEntity(
+                                routeId = null,
+                                code39 = cleanCode,
+                                parcelName = addressName,
+                                parcelType = res.parcelType,
+                                inTrunk = false,
+                                recipientName = res.recipientName.trim(),
+                                phoneNumber = res.phoneNumber.trim(),
+                                details = res.details.trim(),
+                                ambiguousPositions = res.encodeAmbiguous(),
+                                dayKey = WayStoneRepository.todayKey()
+                            )
+                        )
+                    }
+
+                    if (firstPhoneSuggestion == null && res.phoneNumber.isNotBlank()) {
+                        firstPhoneSuggestion = PendingContactSuggestion(
+                            name = res.recipientName.ifBlank { addressName },
+                            phoneNumber = res.phoneNumber,
+                            address = res.address,
+                            details = res.details
+                        )
+                    }
+                    processed++
+                    _batchQueueCount.value = (bitmaps.size - processed).coerceAtLeast(0)
+                }
+
+                if (bitmaps.size == 1 && lastResult != null && lastSavedId != null) {
+                    _activeScanResult.value = lastResult
+                    _scannerDraft.value = ScannerDraftState(
+                        savedParcelId = lastSavedId,
+                        isEditorOpen = true,
+                        code39 = lastResult.code39,
+                        addressName = lastResult.address.ifBlank { lastResult.recipientName },
+                        parcelType = lastResult.parcelType,
+                        inTrunk = false,
+                        recipientName = lastResult.recipientName,
+                        phoneNumber = lastResult.phoneNumber,
+                        details = lastResult.details,
+                        ambiguousChars = lastResult.ambiguousChars,
+                        addToActiveRoute = addDirectlyToRoute
+                    )
+                } else {
+                    _activeScanResult.value = null
+                }
+
+                if (firstPhoneSuggestion != null) {
+                    _pendingContactSuggestion.value = firstPhoneSuggestion
+                }
+                _actionState.value = AsyncActionState.Success(
+                    "Scansione completata: $processed etichette salvate nei Codici di oggi."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Batch scan error", e)
+                _batchQueueCount.value = 0
+                _actionState.value = AsyncActionState.Error(
+                    e.localizedMessage ?: "Errore durante la scansione multipla."
+                )
+            }
+        }
+    }
+
+    fun saveCurrentScannerDraft() {
+        val draft = _scannerDraft.value
+        draftSyncJob?.cancel()
+        val encodedAmbiguous = LabelScanResult(
+            code39 = draft.code39,
+            ambiguousChars = draft.ambiguousChars,
+            parcelType = draft.parcelType,
+            address = draft.addressName,
+            recipientName = draft.recipientName,
+            phoneNumber = draft.phoneNumber,
+            details = draft.details
+        ).encodeAmbiguous()
+
+        saveScannedParcel(
+            existingParcelId = draft.savedParcelId,
+            code39 = draft.code39.ifBlank { "0000000000000" },
+            parcelName = draft.addressName,
+            parcelType = draft.parcelType,
+            inTrunk = if (draft.parcelType == "PACCO") draft.inTrunk else false,
+            recipientName = draft.recipientName,
+            phoneNumber = draft.phoneNumber,
+            details = draft.details,
+            ambiguousPositions = encodedAmbiguous,
+            addToActiveRoute = draft.addToActiveRoute
+        )
+        _scannerDraft.value = ScannerDraftState(addToActiveRoute = draft.addToActiveRoute)
+    }
+
+    fun saveScannedParcel(
+        code39: String,
+        parcelName: String,
+        parcelType: String,
+        inTrunk: Boolean,
+        recipientName: String,
+        phoneNumber: String,
+        details: String,
+        ambiguousPositions: String,
+        addToActiveRoute: Boolean,
+        existingParcelId: Long? = null
+    ) {
+        viewModelScope.launch {
+            val cleanCode = code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
+            val cleanAddress = parcelName.trim()
+            val existing = existingParcelId?.let { repository.getParcelById(it) }
+
+            if (existing != null) {
+                var targetRouteId = existing.routeId
+                var targetStopId = existing.stopId
+
+                if (addToActiveRoute && cleanAddress.isNotBlank() && targetStopId == null) {
+                    val route = currentRoute.value ?: repository.ensureInitialRoute()
+                    var lat: Double? = null
+                    var lng: Double? = null
+                    if (preferences.value.isOnlineMode) {
+                        try {
+                            val loc = aiService.geocodeRoughCoordinates(
+                                getApplication(),
+                                cleanAddress,
+                                true,
+                                _userLocation.value?.latitude,
+                                _userLocation.value?.longitude
+                            )
+                            lat = loc?.first
+                            lng = loc?.second
+                        } catch (_: Exception) {
+                        }
+                    }
+                    targetStopId = repository.addOrMergeStopWithParcel(
+                        routeId = route.id,
+                        address = cleanAddress,
+                        recipientName = recipientName,
+                        phoneNumber = phoneNumber,
+                        code39 = "",
+                        parcelType = parcelType,
+                        inTrunk = inTrunk,
+                        details = details,
+                        ambiguousPositions = ambiguousPositions,
+                        latitude = lat,
+                        longitude = lng
+                    )
+                    targetRouteId = route.id
+                }
+
+                repository.updateParcel(
+                    existing.copy(
+                        routeId = targetRouteId,
+                        stopId = targetStopId,
+                        code39 = cleanCode,
+                        parcelName = cleanAddress.ifBlank { "Codice $cleanCode" },
+                        parcelType = parcelType,
+                        inTrunk = inTrunk,
+                        recipientName = recipientName.trim(),
+                        phoneNumber = phoneNumber.trim(),
+                        details = details.trim(),
+                        ambiguousPositions = ambiguousPositions
+                    )
+                )
+            } else if (addToActiveRoute && cleanAddress.isNotBlank()) {
+                val route = currentRoute.value ?: repository.ensureInitialRoute()
+                var lat: Double? = null
+                var lng: Double? = null
+                if (preferences.value.isOnlineMode) {
+                    try {
+                        val loc = aiService.geocodeRoughCoordinates(
+                            getApplication(),
+                            cleanAddress,
+                            true,
+                            _userLocation.value?.latitude,
+                            _userLocation.value?.longitude
+                        )
+                        lat = loc?.first
+                        lng = loc?.second
+                    } catch (_: Exception) {
+                    }
+                }
+                repository.addOrMergeStopWithParcel(
+                    routeId = route.id,
+                    address = cleanAddress,
+                    recipientName = recipientName,
+                    phoneNumber = phoneNumber,
+                    code39 = cleanCode,
+                    parcelType = parcelType,
+                    inTrunk = inTrunk,
+                    details = details,
+                    ambiguousPositions = ambiguousPositions,
+                    latitude = lat,
+                    longitude = lng
+                )
+            } else {
+                repository.insertStandaloneParcel(
+                    ScannedParcelEntity(
+                        code39 = cleanCode,
+                        parcelName = cleanAddress.ifBlank { "Codice $cleanCode" },
+                        parcelType = parcelType,
+                        inTrunk = inTrunk,
+                        recipientName = recipientName.trim(),
+                        phoneNumber = phoneNumber.trim(),
+                        details = details.trim(),
+                        ambiguousPositions = ambiguousPositions,
+                        dayKey = WayStoneRepository.todayKey()
+                    )
+                )
+            }
+
+            // Suggest phonebook save ONLY if a phone number was detected
+            if (phoneNumber.isNotBlank()) {
+                _pendingContactSuggestion.value = PendingContactSuggestion(
+                    name = recipientName.ifBlank { cleanAddress },
+                    phoneNumber = phoneNumber.trim(),
+                    address = cleanAddress,
+                    details = details.trim()
+                )
+            }
+            _activeScanResult.value = null
+            _actionState.value = AsyncActionState.Success("Codice $cleanCode salvato.")
+        }
+    }
+
+    fun updateParcel(parcel: ScannedParcelEntity) {
+        viewModelScope.launch {
+            repository.updateParcel(parcel)
+        }
+    }
+
+    fun deleteSelectedParcels(ids: List<Long>) {
+        viewModelScope.launch {
+            repository.deleteParcelsByIds(ids)
+            _actionState.value = AsyncActionState.Success("${ids.size} codici eliminati.")
+        }
+    }
+
+    fun addSelectedParcelsToActiveRoute(parcels: List<ScannedParcelEntity>) {
+        viewModelScope.launch {
+            val route = currentRoute.value ?: repository.ensureInitialRoute()
+            parcels.forEach { p ->
+                repository.addOrMergeStopWithParcel(
+                    routeId = route.id,
+                    address = p.parcelName,
+                    recipientName = p.recipientName,
+                    phoneNumber = p.phoneNumber,
+                    code39 = "", // parcel already exists, just link stop
+                    parcelType = p.parcelType,
+                    inTrunk = p.inTrunk,
+                    details = p.details,
+                    ambiguousPositions = p.ambiguousPositions
+                ).also { stopId ->
+                    repository.updateParcel(p.copy(routeId = route.id, stopId = stopId))
+                }
+            }
+            _actionState.value = AsyncActionState.Success("${parcels.size} invii aggiunti al giro attivo.")
+        }
+    }
+
+    // --- Phonebook ---
+
+    fun confirmSaveContactSuggestion() {
+        val suggestion = _pendingContactSuggestion.value ?: return
+        viewModelScope.launch {
+            repository.insertContact(
+                PhoneContactEntity(
+                    name = suggestion.name,
+                    phoneNumber = suggestion.phoneNumber,
+                    address = suggestion.address,
+                    notes = suggestion.details
+                )
+            )
+            _pendingContactSuggestion.value = null
+            _actionState.value = AsyncActionState.Success("Contatto salvato in Rubrica.")
+        }
+    }
+
+    fun dismissContactSuggestion() {
+        _pendingContactSuggestion.value = null
+    }
+
+    fun addOrUpdateContact(contact: PhoneContactEntity) {
+        viewModelScope.launch {
+            if (contact.id == 0L) repository.insertContact(contact)
+            else repository.updateContact(contact)
+        }
+    }
+
+    fun deleteContact(contact: PhoneContactEntity) {
+        viewModelScope.launch {
+            repository.deleteContact(contact)
+        }
+    }
+
+    fun scanForDuplicateContacts() {
+        viewModelScope.launch {
+            val found = repository.findDuplicateContacts()
+            _duplicatePairs.value = found
+            if (found.isEmpty()) {
+                _actionState.value = AsyncActionState.Success("Nessun contatto duplicato trovato in rubrica.")
+            }
+        }
+    }
+
+    fun mergeDuplicatePair(pair: DuplicateContactPair) {
+        viewModelScope.launch {
+            repository.mergeContacts(pair.primary, pair.duplicate)
+            _duplicatePairs.value = repository.findDuplicateContacts()
+            _actionState.value = AsyncActionState.Success("Contatti uniti.")
+        }
+    }
+
+    fun dismissDuplicateDialog() {
+        _duplicatePairs.value = emptyList()
+    }
+
+    // --- Icy Roads Blacklist ---
+
+    fun addIcyRoad(pointA: String, pointB: String, notes: String) {
+        if (pointA.isBlank() || pointB.isBlank()) return
+        viewModelScope.launch {
+            var latA: Double? = null
+            var lngA: Double? = null
+            var latB: Double? = null
+            var lngB: Double? = null
+            if (preferences.value.isOnlineMode) {
+                try {
+                    val a = aiService.geocodeRoughCoordinates(getApplication(), pointA, true, _userLocation.value?.latitude, _userLocation.value?.longitude)
+                    val b = aiService.geocodeRoughCoordinates(getApplication(), pointB, true, _userLocation.value?.latitude, _userLocation.value?.longitude)
+                    latA = a?.first; lngA = a?.second
+                    latB = b?.first; lngB = b?.second
+                } catch (_: Exception) {
+                }
+            }
+            repository.insertIcyRoad(
+                IcyRoadEntity(
+                    pointA = pointA.trim(),
+                    pointB = pointB.trim(),
+                    notes = notes.trim(),
+                    latA = latA,
+                    lngA = lngA,
+                    latB = latB,
+                    lngB = lngB
+                )
+            )
+            _actionState.value = AsyncActionState.Success("Tratto bloccato/da evitare salvato in blacklist.")
+        }
+    }
+
+    fun toggleIcyRoadActive(road: IcyRoadEntity) {
+        viewModelScope.launch {
+            repository.updateIcyRoad(road.copy(isActive = !road.isActive))
+        }
+    }
+
+    fun deleteIcyRoad(road: IcyRoadEntity) {
+        viewModelScope.launch {
+            repository.deleteIcyRoad(road)
+        }
+    }
+
+    // --- History ---
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            repository.clearHistory()
+            _actionState.value = AsyncActionState.Success("Storico consegne ripulito.")
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        voiceHelper.release()
+    }
+}

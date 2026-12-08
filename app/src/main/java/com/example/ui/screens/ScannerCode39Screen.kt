@@ -1,0 +1,1173 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.WayStoneViewModel
+import com.example.ui.components.CreditsWatermarkFooter
+import com.example.ui.components.WayStoneArtIcon
+import com.example.ui.components.WayStoneIcon
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.util.Code39Encoder
+import com.example.util.LocalWayStoneSound
+import com.example.util.WayStoneSfx
+import com.example.util.playSfx
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ScannerCode39Screen(
+    viewModel: WayStoneViewModel,
+    onEditorVisibilityChanged: (Boolean) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val sfx = LocalWayStoneSound.current
+    val scope = rememberCoroutineScope()
+    val activeScanResult by viewModel.activeScanResult.collectAsStateWithLifecycle()
+    val draft by viewModel.scannerDraft.collectAsStateWithLifecycle()
+    val batchQueueCount by viewModel.batchQueueCount.collectAsStateWithLifecycle()
+    val pendingContact by viewModel.pendingContactSuggestion.collectAsStateWithLifecycle()
+
+    var showCameraBatch by remember { mutableStateOf(false) }
+    var galleryCropQueue by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+
+    LaunchedEffect(draft.isEditorOpen) {
+        onEditorVisibilityChanged(draft.isEditorOpen)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.flushScannerDraftToDatabase()
+        }
+    }
+
+    val multiPhotoPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val bitmaps = withContext(Dispatchers.IO) {
+                    uris.mapNotNull { uri -> decodeSampledBitmapFromUri(context, uri, maxDim = 1280) }
+                }
+                if (bitmaps.isNotEmpty()) {
+                    galleryCropQueue = bitmaps
+                } else {
+                    Toast.makeText(context, "Impossibile aprire le foto selezionate.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) showCameraBatch = true
+        else Toast.makeText(context, "Permesso fotocamera necessario per scansionare.", Toast.LENGTH_SHORT).show()
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = modifier.fillMaxSize()
+    ) {
+        // Header
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Scansiona etichetta",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Un'unica foto: codice, pacco/raccomandata, nome, telefono e indirizzo.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Action Box
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.SCAN_SHUTTER)
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.CAMERA
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) showCameraBatch = true
+                                else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_batch_camera_button")
+                        ) {
+                            WayStoneArtIcon(icon = WayStoneIcon.CAMERA, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Scatta foto", softWrap = false, maxLines = 1, fontWeight = FontWeight.Bold)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                multiPhotoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("pick_photo_crop_button")
+                        ) {
+                            WayStoneArtIcon(icon = WayStoneIcon.GALLERY, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Più foto", softWrap = false, maxLines = 1)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                            viewModel.setScannerEditorOpen(!draft.isEditorOpen)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        contentPadding = PaddingValues(vertical = 14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Inserisci a mano", softWrap = false)
+                    }
+
+                    if (batchQueueCount > 0) {
+                        Text(
+                            text = "Elaborazione in corso: $batchQueueCount etichette rimanenti...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
+
+        // Either Dashed Empty State OR Full CODE39 Reconstruction Editor
+        if (!draft.isEditorOpen && activeScanResult == null) {
+            item {
+                val borderColor = MaterialTheme.colorScheme.outline
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(2.dp)
+                ) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawRoundRect(
+                            color = borderColor,
+                            style = Stroke(
+                                width = 3f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 12f), 0f)
+                            ),
+                            cornerRadius = CornerRadius(44f, 44f)
+                        )
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 34.dp)
+                    ) {
+                        WayStoneArtIcon(
+                            icon = WayStoneIcon.SCANSIONE,
+                            contentDescription = null,
+                            modifier = Modifier.size(52.dp)
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Nessun elemento in attesa",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Scatta una foto o scegli più immagini dalla galleria: i codici scansionati vengono salvati automaticamente nei Codici di oggi.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        } else {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Text(
+                            text = "Editor & Ricostruzione CODE39",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        if (draft.savedParcelId != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Già salvato nei Codici di oggi (modifiche salvate in tempo reale)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = draft.code39,
+                            onValueChange = { raw ->
+                                val sanitized = Code39Encoder.sanitizeCode39(raw).take(20)
+                                viewModel.updateScannerDraft { it.copy(code39 = sanitized) }
+                            },
+                            label = { Text("Codice CODE39 (13 caratteri)") },
+                            textStyle = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("code39_input")
+                        )
+
+                        if (draft.ambiguousChars.isNotEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Caratteri ambigui (tocca per correggere):",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        draft.ambiguousChars.take(4).forEach { amb ->
+                                            val options = amb.alternatives.split("/").filter { it.isNotBlank() }
+                                            options.forEach { alt ->
+                                                FilterChip(
+                                                    selected = draft.code39.getOrNull(amb.index)?.toString() == alt,
+                                                    onClick = {
+                                                        if (amb.index in draft.code39.indices) {
+                                                            val chars = draft.code39.toCharArray()
+                                                            chars[amb.index] = alt.first()
+                                                            viewModel.updateScannerDraft { it.copy(code39 = String(chars)) }
+                                                        }
+                                                    },
+                                                    label = { Text("#${amb.index + 1}: $alt", softWrap = false) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = draft.addressName,
+                            onValueChange = { valStr ->
+                                viewModel.updateScannerDraft { it.copy(addressName = valStr) }
+                            },
+                            label = { Text("Nome per questo codice (Indirizzo rilevato)") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("code_address_name_input")
+                        )
+
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            SegmentedButton(
+                                selected = draft.parcelType == "PACCO",
+                                onClick = {
+                                    viewModel.updateScannerDraft { it.copy(parcelType = "PACCO") }
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(0, 2)
+                            ) { Text("Pacco", softWrap = false) }
+                            SegmentedButton(
+                                selected = draft.parcelType == "RACCOMANDATA",
+                                onClick = {
+                                    viewModel.updateScannerDraft { it.copy(parcelType = "RACCOMANDATA", inTrunk = false) }
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(1, 2)
+                            ) { Text("Raccomandata", softWrap = false) }
+                        }
+
+                        if (draft.parcelType == "PACCO") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = draft.inTrunk,
+                                    onCheckedChange = { checked ->
+                                        viewModel.updateScannerDraft { it.copy(inTrunk = checked) }
+                                    }
+                                )
+                                Text("Pacco nel baule", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = draft.recipientName,
+                            onValueChange = { v ->
+                                viewModel.updateScannerDraft { it.copy(recipientName = v) }
+                            },
+                            label = { Text("Nome destinatario") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = draft.phoneNumber,
+                            onValueChange = { v ->
+                                viewModel.updateScannerDraft { it.copy(phoneNumber = v) }
+                            },
+                            label = { Text("Telefono (se rilevato)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = draft.details,
+                            onValueChange = { v ->
+                                viewModel.updateScannerDraft { it.copy(details = v) }
+                            },
+                            label = { Text("Dettagli (citofono, piano, indicazioni)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (draft.code39.isNotBlank()) {
+                            Code39BarcodePreview(
+                                code = draft.code39,
+                                recipient = draft.recipientName,
+                                address = draft.addressName
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val uri = withContext(Dispatchers.IO) {
+                                                Code39Encoder.saveBarcodePngToGallery(
+                                                    context, draft.code39, draft.recipientName, draft.addressName, draft.parcelType
+                                                )
+                                            }
+                                            Toast.makeText(
+                                                context,
+                                                if (uri != null) "PNG salvato in Pictures/WayStone39" else "Errore salvataggio PNG",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("export_png_button")
+                                ) {
+                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Salva PNG", softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            Code39Encoder.shareBarcodePng(
+                                                context, draft.code39, draft.recipientName, draft.addressName, draft.parcelType
+                                            )
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Condividi", softWrap = false)
+                                }
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Switch(
+                                checked = draft.addToActiveRoute,
+                                onCheckedChange = { checked ->
+                                    viewModel.updateScannerDraft { it.copy(addToActiveRoute = checked) }
+                                }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Aggiungi subito al giro attivo", style = MaterialTheme.typography.bodyMedium)
+                        }
+
+                        Button(
+                            onClick = {
+                                if (draft.code39.isBlank() && draft.addressName.isBlank()) {
+                                    Toast.makeText(context, "Inserisci almeno il codice o l'indirizzo.", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    viewModel.saveCurrentScannerDraft()
+                                    sfx.playSfx(WayStoneSfx.DELIVERY_DING)
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(vertical = 14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("save_code39_button")
+                        ) {
+                            Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (draft.savedParcelId != null) {
+                                    if (draft.addToActiveRoute) "Conferma e aggiungi al giro" else "Conferma e chiudi"
+                                } else {
+                                    "Salva Codice CODE39"
+                                },
+                                fontWeight = FontWeight.Bold,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item { CreditsWatermarkFooter() }
+    }
+
+    if (showCameraBatch) {
+        BatchCameraScannerDialog(
+            onDismiss = { showCameraBatch = false },
+            onFinishBatch = { capturedBitmaps, addToRoute ->
+                showCameraBatch = false
+                if (capturedBitmaps.size == 1 && !addToRoute) {
+                    galleryCropQueue = capturedBitmaps
+                } else {
+                    viewModel.processBatchCaptures(capturedBitmaps, addToRoute)
+                }
+            },
+            onCropSingle = { bmp ->
+                showCameraBatch = false
+                galleryCropQueue = listOf(bmp)
+            }
+        )
+    }
+
+    if (galleryCropQueue.isNotEmpty()) {
+        MultiImageCropQueueDialog(
+            bitmaps = galleryCropQueue,
+            onFinishSingle = { cropped ->
+                galleryCropQueue = emptyList()
+                viewModel.analyzeSingleCroppedBitmap(cropped)
+            },
+            onFinishBatch = { allBitmaps ->
+                galleryCropQueue = emptyList()
+                viewModel.processBatchCaptures(allBitmaps, draft.addToActiveRoute)
+            },
+            onDismiss = { galleryCropQueue = emptyList() }
+        )
+    }
+
+    pendingContact?.let { suggestion ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissContactSuggestion() },
+            title = { Text("Salvare in Rubrica?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Numero rilevato durante la scansione:")
+                    Text("Nome: ${suggestion.name}", fontWeight = FontWeight.SemiBold)
+                    Text("Telefono: ${suggestion.phoneNumber}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    if (suggestion.address.isNotBlank()) Text("Indirizzo: ${suggestion.address}")
+                }
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.confirmSaveContactSuggestion() }) { Text("Salva in Rubrica") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissContactSuggestion() }) { Text("No, solo codice") }
+            }
+        )
+    }
+}
+
+@Composable
+fun Code39BarcodePreview(
+    code: String,
+    recipient: String,
+    address: String,
+    modifier: Modifier = Modifier
+) {
+    val bars = remember(code) { Code39Encoder.encodeBars(code) }
+    val totalUnits = remember(bars) { bars.sumOf { it.second }.coerceAtLeast(1) }
+
+    Surface(
+        color = Color.White,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(12.dp)) {
+            if (recipient.isNotBlank() || address.isNotBlank()) {
+                Text(
+                    text = listOf(recipient, address).filter { it.isNotBlank() }.joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF1F2937),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            Canvas(modifier = Modifier.fillMaxWidth().height(64.dp)) {
+                val unitW = size.width / totalUnits.toFloat()
+                var x = 0f
+                for ((isBar, units) in bars) {
+                    val w = units * unitW
+                    if (isBar) drawRect(Color.Black, topLeft = Offset(x, 0f), size = Size(w, size.height))
+                    x += w
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "*${Code39Encoder.sanitizeCode39(code)}*",
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = Color.Black
+            )
+        }
+    }
+}
+
+@Composable
+private fun BatchCameraScannerDialog(
+    onDismiss: () -> Unit,
+    onFinishBatch: (List<Bitmap>, Boolean) -> Unit,
+    onCropSingle: (Bitmap) -> Unit
+) {
+    val context = LocalContext.current
+    val sfx = LocalWayStoneSound.current
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val capturedBitmaps = remember { mutableStateListOf<Bitmap>() }
+    var addToRoute by remember { mutableStateOf(true) }
+    val imageCapture = remember {
+        ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.fillMaxWidth(0.95f).padding(vertical = 16.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Scansione Multipla (${capturedBitmaps.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "Chiudi") }
+                }
+
+                Box(modifier = Modifier.fillMaxWidth().height(320.dp).clip(RoundedCornerShape(16.dp)).background(Color.Black)) {
+                    AndroidView(
+                        factory = { ctx ->
+                            val previewView = PreviewView(ctx)
+                            val future = ProcessCameraProvider.getInstance(ctx)
+                            future.addListener({
+                                val provider = future.get()
+                                val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
+                                try {
+                                    provider.unbindAll()
+                                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+                                } catch (_: Exception) {
+                                }
+                            }, ContextCompat.getMainExecutor(ctx))
+                            previewView
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = addToRoute, onCheckedChange = { addToRoute = it })
+                    Text("Aggiungi automaticamente al giro attivo", style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilledTonalButton(
+                        onClick = {
+                            imageCapture.takePicture(
+                                ContextCompat.getMainExecutor(context),
+                                object : ImageCapture.OnImageCapturedCallback() {
+                                    override fun onCaptureSuccess(image: ImageProxy) {
+                                        val buffer = image.planes.firstOrNull()?.buffer
+                                        val rotation = image.imageInfo.rotationDegrees
+                                        val bytes = if (buffer != null) {
+                                            ByteArray(buffer.remaining()).also { buffer.get(it) }
+                                        } else null
+                                        image.close()
+                                        if (bytes != null) {
+                                            sfx.playSfx(WayStoneSfx.SCAN_SHUTTER)
+                                            scope.launch {
+                                                val bmp = withContext(Dispatchers.Default) {
+                                                    decodeSampledBitmapFromBytes(bytes, rotation, maxDim = 1440)
+                                                }
+                                                if (bmp != null) capturedBitmaps.add(bmp)
+                                            }
+                                        }
+                                    }
+
+                                    override fun onError(exception: ImageCaptureException) {
+                                        Toast.makeText(context, "Scatto non riuscito", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Scatta (+1)", softWrap = false)
+                    }
+                    Button(
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                            onFinishBatch(capturedBitmaps.toList(), addToRoute)
+                        },
+                        enabled = capturedBitmaps.isNotEmpty(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Analizza (${capturedBitmaps.size})", softWrap = false)
+                    }
+                }
+                if (capturedBitmaps.size == 1) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { onCropSingle(capturedBitmaps.first()) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ritaglia foto scattata", softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun calculateInSampleSize(width: Int, height: Int, maxDim: Int): Int {
+    var inSampleSize = 1
+    val maxSide = maxOf(width, height)
+    while (maxSide / inSampleSize > maxDim * 2) {
+        inSampleSize *= 2
+    }
+    return inSampleSize.coerceAtLeast(1)
+}
+
+private fun decodeSampledBitmapFromUri(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+    return try {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        val sampleSize = if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+            calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
+        } else 1
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun decodeSampledBitmapFromBytes(bytes: ByteArray, rotationDegrees: Int, maxDim: Int): Bitmap? {
+    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+    val sampleSize = if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+        calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
+    } else 1
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+    if (rotationDegrees == 0) return raw
+    val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+    val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+    if (rotated !== raw && !raw.isRecycled) raw.recycle()
+    return rotated
+}
+
+private enum class CropDragMode {
+    NONE, MOVE, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT
+}
+
+private fun computeFitImageRect(container: IntSize, bitmap: Bitmap): Rect {
+    if (container.width <= 0 || container.height <= 0 || bitmap.width <= 0 || bitmap.height <= 0) {
+        return Rect(0f, 0f, container.width.toFloat(), container.height.toFloat())
+    }
+    val cw = container.width.toFloat()
+    val ch = container.height.toFloat()
+    val scale = min(cw / bitmap.width.toFloat(), ch / bitmap.height.toFloat())
+    val drawnW = bitmap.width * scale
+    val drawnH = bitmap.height * scale
+    val left = (cw - drawnW) / 2f
+    val top = (ch - drawnH) / 2f
+    return Rect(left, top, left + drawnW, top + drawnH)
+}
+
+@Composable
+private fun MultiImageCropQueueDialog(
+    bitmaps: List<Bitmap>,
+    onFinishSingle: (Bitmap) -> Unit,
+    onFinishBatch: (List<Bitmap>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var currentIndex by remember(bitmaps) { mutableIntStateOf(0) }
+    val collectedCropped = remember(bitmaps) { mutableStateListOf<Bitmap>() }
+    val currentBitmap = bitmaps.getOrNull(currentIndex) ?: return
+
+    val density = LocalDensity.current
+    val handleHitRadiusPx = with(density) { 36.dp.toPx() }
+    val minSquareSidePx = with(density) { 64.dp.toPx() }
+
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    val imageRect = remember(containerSize, currentBitmap) {
+        computeFitImageRect(containerSize, currentBitmap)
+    }
+
+    var sqLeft by remember(currentBitmap) { mutableFloatStateOf(0f) }
+    var sqTop by remember(currentBitmap) { mutableFloatStateOf(0f) }
+    var sqSide by remember(currentBitmap) { mutableFloatStateOf(0f) }
+    var initializedForKey by remember(currentBitmap) { mutableStateOf(false) }
+
+    LaunchedEffect(imageRect, currentBitmap) {
+        if (imageRect.width > 1f && imageRect.height > 1f && !initializedForKey) {
+            val initialSide = (min(imageRect.width, imageRect.height) * 0.78f).coerceAtLeast(
+                min(minSquareSidePx, min(imageRect.width, imageRect.height))
+            )
+            sqSide = initialSide
+            sqLeft = imageRect.left + (imageRect.width - initialSide) / 2f
+            sqTop = imageRect.top + (imageRect.height - initialSide) / 2f
+            initializedForKey = true
+        }
+    }
+
+    fun cropCurrentSquare(): Bitmap {
+        if (imageRect.width <= 1f || imageRect.height <= 1f || sqSide <= 1f) return currentBitmap
+        val xFrac = ((sqLeft - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
+        val yFrac = ((sqTop - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
+        val wFrac = (sqSide / imageRect.width).coerceIn(0f, 1f - xFrac)
+        val hFrac = (sqSide / imageRect.height).coerceIn(0f, 1f - yFrac)
+
+        val x = (xFrac * currentBitmap.width).toInt().coerceIn(0, currentBitmap.width - 1)
+        val y = (yFrac * currentBitmap.height).toInt().coerceIn(0, currentBitmap.height - 1)
+        val w = (wFrac * currentBitmap.width).toInt().coerceIn(1, currentBitmap.width - x)
+        val h = (hFrac * currentBitmap.height).toInt().coerceIn(1, currentBitmap.height - y)
+        return Bitmap.createBitmap(currentBitmap, x, y, w, h)
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .padding(vertical = 16.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (bitmaps.size > 1) {
+                                "Ritaglia foto ${currentIndex + 1} di ${bitmaps.size}"
+                            } else {
+                                "Ritaglia etichetta o CODE39"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Trascina il quadrato per spostarlo o tira un angolo per ridimensionarlo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF101415))
+                        .onSizeChanged { containerSize = it }
+                ) {
+                    Image(
+                        bitmap = currentBitmap.asImageBitmap(),
+                        contentDescription = "Immagine da ritagliare",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(currentBitmap, imageRect) {
+                                var dragMode = CropDragMode.NONE
+                                var pointerPos = Offset.Zero
+                                var grabOffset = Offset.Zero
+
+                                detectDragGestures(
+                                    onDragStart = { start ->
+                                        pointerPos = start
+                                        val tl = Offset(sqLeft, sqTop)
+                                        val tr = Offset(sqLeft + sqSide, sqTop)
+                                        val bl = Offset(sqLeft, sqTop + sqSide)
+                                        val br = Offset(sqLeft + sqSide, sqTop + sqSide)
+
+                                        val dTl = hypot(start.x - tl.x, start.y - tl.y)
+                                        val dTr = hypot(start.x - tr.x, start.y - tr.y)
+                                        val dBl = hypot(start.x - bl.x, start.y - bl.y)
+                                        val dBr = hypot(start.x - br.x, start.y - br.y)
+
+                                        val nearest = listOf(
+                                            CropDragMode.TOP_LEFT to dTl,
+                                            CropDragMode.TOP_RIGHT to dTr,
+                                            CropDragMode.BOTTOM_LEFT to dBl,
+                                            CropDragMode.BOTTOM_RIGHT to dBr
+                                        ).minByOrNull { it.second }
+
+                                        dragMode = if (nearest != null && nearest.second <= handleHitRadiusPx) {
+                                            nearest.first
+                                        } else {
+                                            CropDragMode.MOVE
+                                        }
+                                        grabOffset = when (dragMode) {
+                                            CropDragMode.TOP_LEFT -> tl - start
+                                            CropDragMode.TOP_RIGHT -> tr - start
+                                            CropDragMode.BOTTOM_LEFT -> bl - start
+                                            CropDragMode.BOTTOM_RIGHT -> br - start
+                                            else -> Offset.Zero
+                                        }
+                                    },
+                                    onDragEnd = { dragMode = CropDragMode.NONE },
+                                    onDragCancel = { dragMode = CropDragMode.NONE },
+                                    onDrag = { change, drag ->
+                                        change.consume()
+                                        pointerPos += drag
+                                        val targetCorner = pointerPos + grabOffset
+                                        if (imageRect.width <= 1f || imageRect.height <= 1f) return@detectDragGestures
+                                        val minSide = min(minSquareSidePx, min(imageRect.width, imageRect.height))
+
+                                        when (dragMode) {
+                                            CropDragMode.MOVE -> {
+                                                val maxL = (imageRect.right - sqSide).coerceAtLeast(imageRect.left)
+                                                val maxT = (imageRect.bottom - sqSide).coerceAtLeast(imageRect.top)
+                                                sqLeft = (sqLeft + drag.x).coerceIn(imageRect.left, maxL)
+                                                sqTop = (sqTop + drag.y).coerceIn(imageRect.top, maxT)
+                                            }
+                                            CropDragMode.BOTTOM_RIGHT -> {
+                                                val maxSide = min(imageRect.right - sqLeft, imageRect.bottom - sqTop)
+                                                val desired = max(targetCorner.x - sqLeft, targetCorner.y - sqTop)
+                                                sqSide = desired.coerceIn(minSide, maxSide.coerceAtLeast(minSide))
+                                            }
+                                            CropDragMode.TOP_LEFT -> {
+                                                val anchorX = sqLeft + sqSide
+                                                val anchorY = sqTop + sqSide
+                                                val maxSide = min(anchorX - imageRect.left, anchorY - imageRect.top)
+                                                val desired = max(anchorX - targetCorner.x, anchorY - targetCorner.y)
+                                                val newSide = desired.coerceIn(minSide, maxSide.coerceAtLeast(minSide))
+                                                sqSide = newSide
+                                                sqLeft = anchorX - newSide
+                                                sqTop = anchorY - newSide
+                                            }
+                                            CropDragMode.TOP_RIGHT -> {
+                                                val anchorX = sqLeft
+                                                val anchorY = sqTop + sqSide
+                                                val maxSide = min(imageRect.right - anchorX, anchorY - imageRect.top)
+                                                val desired = max(targetCorner.x - anchorX, anchorY - targetCorner.y)
+                                                val newSide = desired.coerceIn(minSide, maxSide.coerceAtLeast(minSide))
+                                                sqSide = newSide
+                                                sqTop = anchorY - newSide
+                                            }
+                                            CropDragMode.BOTTOM_LEFT -> {
+                                                val anchorX = sqLeft + sqSide
+                                                val anchorY = sqTop
+                                                val maxSide = min(anchorX - imageRect.left, imageRect.bottom - anchorY)
+                                                val desired = max(anchorX - targetCorner.x, targetCorner.y - anchorY)
+                                                val newSide = desired.coerceIn(minSide, maxSide.coerceAtLeast(minSide))
+                                                sqSide = newSide
+                                                sqLeft = anchorX - newSide
+                                            }
+                                            CropDragMode.NONE -> Unit
+                                        }
+                                    }
+                                )
+                            }
+                    ) {
+                        if (sqSide > 1f) {
+                            val scrimColor = Color.Black.copy(alpha = 0.56f)
+                            val emerald = Color(0xFF3AD992)
+                            val darkCenter = Color(0xFF1C2123)
+
+                            // Scrim around the clear square crop region
+                            drawRect(scrimColor, topLeft = Offset.Zero, size = Size(size.width, sqTop.coerceAtLeast(0f)))
+                            drawRect(
+                                scrimColor,
+                                topLeft = Offset(0f, sqTop + sqSide),
+                                size = Size(size.width, (size.height - (sqTop + sqSide)).coerceAtLeast(0f))
+                            )
+                            drawRect(
+                                scrimColor,
+                                topLeft = Offset(0f, sqTop),
+                                size = Size(sqLeft.coerceAtLeast(0f), sqSide)
+                            )
+                            drawRect(
+                                scrimColor,
+                                topLeft = Offset(sqLeft + sqSide, sqTop),
+                                size = Size((size.width - (sqLeft + sqSide)).coerceAtLeast(0f), sqSide)
+                            )
+
+                            // Subtle rule-of-thirds inside square
+                            val third = sqSide / 3f
+                            val gridColor = emerald.copy(alpha = 0.30f)
+                            drawLine(gridColor, Offset(sqLeft + third, sqTop), Offset(sqLeft + third, sqTop + sqSide), strokeWidth = 2f)
+                            drawLine(gridColor, Offset(sqLeft + third * 2f, sqTop), Offset(sqLeft + third * 2f, sqTop + sqSide), strokeWidth = 2f)
+                            drawLine(gridColor, Offset(sqLeft, sqTop + third), Offset(sqLeft + sqSide, sqTop + third), strokeWidth = 2f)
+                            drawLine(gridColor, Offset(sqLeft, sqTop + third * 2f), Offset(sqLeft + sqSide, sqTop + third * 2f), strokeWidth = 2f)
+
+                            // Square border
+                            drawRect(
+                                color = emerald,
+                                topLeft = Offset(sqLeft, sqTop),
+                                size = Size(sqSide, sqSide),
+                                style = Stroke(width = 6f)
+                            )
+
+                            // Draggable corner handles
+                            val corners = listOf(
+                                Offset(sqLeft, sqTop),
+                                Offset(sqLeft + sqSide, sqTop),
+                                Offset(sqLeft, sqTop + sqSide),
+                                Offset(sqLeft + sqSide, sqTop + sqSide)
+                            )
+                            corners.forEach { corner ->
+                                drawCircle(color = emerald, radius = 18f, center = corner)
+                                drawCircle(color = darkCenter, radius = 9f, center = corner)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (bitmaps.size > 1) {
+                        OutlinedButton(
+                            onClick = {
+                                val remaining = bitmaps.drop(currentIndex)
+                                onFinishBatch(collectedCropped.toList() + remaining)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                            modifier = Modifier.weight(1.1f)
+                        ) {
+                            Text("Analizza tutte (${bitmaps.size})", softWrap = false, maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                collectedCropped.add(cropCurrentSquare())
+                                if (currentIndex + 1 < bitmaps.size) {
+                                    currentIndex++
+                                } else {
+                                    onFinishBatch(collectedCropped.toList())
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                            modifier = Modifier.weight(0.9f)
+                        ) {
+                            Text(
+                                text = if (currentIndex + 1 < bitmaps.size) "Avanti" else "Analizza tutte",
+                                softWrap = false,
+                                maxLines = 1,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Annulla", softWrap = false)
+                        }
+                        Button(
+                            onClick = { onFinishSingle(cropCurrentSquare()) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1.4f)
+                                .testTag("confirm_crop_button")
+                        ) {
+                            Text("Analizza Ritaglio", softWrap = false, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
