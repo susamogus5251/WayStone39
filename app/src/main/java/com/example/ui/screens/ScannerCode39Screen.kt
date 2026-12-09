@@ -90,6 +90,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -113,6 +114,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -147,6 +149,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -1135,6 +1138,7 @@ private fun BatchCameraScannerDialog(
     var addToRoute by remember { mutableStateOf(true) }
     var torchEnabled by remember { mutableStateOf(false) }
     var liveHighlights by remember { mutableStateOf<List<LiveCameraHighlight>>(emptyList()) }
+    val isDisposed = remember { AtomicBoolean(false) }
 
     val aiService = remember { WayStoneAiService() }
     val liveBarcodeScanner = remember { WayStoneAiService.createShippingBarcodeScanner() }
@@ -1154,26 +1158,32 @@ private fun BatchCameraScannerDialog(
     }
 
     LaunchedEffect(cameraController, lifecycleOwner) {
-        cameraController.setImageAnalysisAnalyzer(
-            analysisExecutor,
-            MlKitAnalyzer(
-                listOf(liveBarcodeScanner, liveTextRecognizer),
-                ImageAnalysis.COORDINATE_SYSTEM_VIEW_REFERENCED,
-                mainExecutor
-            ) { result: MlKitAnalyzer.Result? ->
-                if (result == null) return@MlKitAnalyzer
-                val barcodes = runCatching { result.getValue(liveBarcodeScanner) }.getOrNull().orEmpty()
-                val textResult = runCatching { result.getValue(liveTextRecognizer) }.getOrNull()
-                liveHighlights = aiService.extractLiveOverlayHighlights(barcodes, textResult)
-            }
-        )
         runCatching {
+            cameraController.setImageAnalysisAnalyzer(
+                analysisExecutor,
+                MlKitAnalyzer(
+                    listOf(liveBarcodeScanner, liveTextRecognizer),
+                    ImageAnalysis.COORDINATE_SYSTEM_VIEW_REFERENCED,
+                    mainExecutor
+                ) { result: MlKitAnalyzer.Result? ->
+                    if (result == null || isDisposed.get()) return@MlKitAnalyzer
+                    val highlights = runCatching {
+                        val barcodes = runCatching { result.getValue(liveBarcodeScanner) }.getOrNull().orEmpty()
+                        val textResult = runCatching { result.getValue(liveTextRecognizer) }.getOrNull()
+                        aiService.extractLiveOverlayHighlights(barcodes, textResult)
+                    }.getOrDefault(emptyList())
+                    if (!isDisposed.get()) {
+                        liveHighlights = highlights
+                    }
+                }
+            )
             cameraController.bindToLifecycle(lifecycleOwner)
         }
     }
 
     DisposableEffect(cameraController) {
         onDispose {
+            isDisposed.set(true)
             runCatching { cameraController.enableTorch(false) }
             runCatching { cameraController.clearImageAnalysisAnalyzer() }
             runCatching { cameraController.unbind() }
@@ -1183,11 +1193,12 @@ private fun BatchCameraScannerDialog(
         }
     }
 
-    val textMeasurer = rememberTextMeasurer()
     val primaryRecognizedCode = remember(liveHighlights) {
         liveHighlights.firstOrNull {
             it.kind == LiveDetectionKind.BARCODE || it.kind == LiveDetectionKind.CODE39_TEXT
         }?.value
+            ?.let { WayStoneAiService.sanitizeLiveText(it) }
+            ?.takeIf { it.isNotBlank() }
     }
 
     Dialog(
@@ -1243,6 +1254,7 @@ private fun BatchCameraScannerDialog(
                         AndroidView(
                             factory = { ctx ->
                                 PreviewView(ctx).apply {
+                                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                                     scaleType = PreviewView.ScaleType.FILL_CENTER
                                     controller = cameraController
                                 }
@@ -1255,234 +1267,17 @@ private fun BatchCameraScannerDialog(
                             modifier = Modifier.fillMaxSize()
                         )
 
-                        // Real-time local recognition framing overlay in high-contrast lighter colors
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("camera_live_highlights_canvas")
-                        ) {
-                            val guideAlpha = if (liveHighlights.isEmpty()) 0.38f else 0.16f
-                            val guideColor = Color(0xFFE2E8F0).copy(alpha = guideAlpha)
-                            val insetX = size.width * 0.08f
-                            val insetY = size.height * 0.14f
-                            val bracketLen = 28f
-                            val guideStroke = Stroke(width = 3f, cap = StrokeCap.Round)
-                            // Subtle corner brackets framing the scan area
-                            drawPath(
-                                Path().apply {
-                                    moveTo(insetX, insetY + bracketLen)
-                                    lineTo(insetX, insetY)
-                                    lineTo(insetX + bracketLen, insetY)
-                                    moveTo(size.width - insetX - bracketLen, insetY)
-                                    lineTo(size.width - insetX, insetY)
-                                    lineTo(size.width - insetX, insetY + bracketLen)
-                                    moveTo(insetX, size.height - insetY - bracketLen)
-                                    lineTo(insetX, size.height - insetY)
-                                    lineTo(insetX + bracketLen, size.height - insetY)
-                                    moveTo(size.width - insetX - bracketLen, size.height - insetY)
-                                    lineTo(size.width - insetX, size.height - insetY)
-                                    lineTo(size.width - insetX, size.height - insetY - bracketLen)
-                                },
-                                color = guideColor,
-                                style = guideStroke
-                            )
-
-                            liveHighlights.forEach { hl ->
-                                val frameColor = when (hl.kind) {
-                                    LiveDetectionKind.BARCODE -> Color(0xFFB8FFE3) // Pale luminous mint
-                                    LiveDetectionKind.CODE39_TEXT -> Color(0xFFFFF3B0) // Pale cream-gold
-                                    LiveDetectionKind.RECIPIENT_ADDR -> Color(0xFFC8ECFF) // Pale ice-sky
-                                }
-                                val fillColor = frameColor.copy(
-                                    alpha = if (hl.kind == LiveDetectionKind.BARCODE) 0.22f else 0.16f
-                                )
-                                val haloColor = Color.Black.copy(alpha = 0.45f)
-
-                                val pad = 8f
-                                val l = (hl.left - pad).coerceIn(2f, size.width - 8f)
-                                val t = (hl.top - pad).coerceIn(2f, size.height - 8f)
-                                val r = (hl.right + pad).coerceIn(l + 8f, size.width - 2f)
-                                val b = (hl.bottom + pad).coerceIn(t + 8f, size.height - 2f)
-
-                                if (hl.corners.size == 4) {
-                                    val poly = Path().apply {
-                                        moveTo(hl.corners[0].first, hl.corners[0].second)
-                                        for (idx in 1 until 4) {
-                                            lineTo(hl.corners[idx].first, hl.corners[idx].second)
-                                        }
-                                        close()
-                                    }
-                                    drawPath(poly, color = fillColor)
-                                    drawPath(
-                                        poly,
-                                        color = haloColor,
-                                        style = Stroke(width = 8f, join = StrokeJoin.Round)
-                                    )
-                                    drawPath(
-                                        poly,
-                                        color = frameColor,
-                                        style = Stroke(width = 4.5f, join = StrokeJoin.Round)
-                                    )
-                                } else {
-                                    val boxSize = Size(r - l, b - t)
-                                    val cr = CornerRadius(14f, 14f)
-                                    drawRoundRect(
-                                        color = fillColor,
-                                        topLeft = Offset(l, t),
-                                        size = boxSize,
-                                        cornerRadius = cr
-                                    )
-                                    drawRoundRect(
-                                        color = haloColor,
-                                        topLeft = Offset(l, t),
-                                        size = boxSize,
-                                        cornerRadius = cr,
-                                        style = Stroke(width = 8f)
-                                    )
-                                    drawRoundRect(
-                                        color = frameColor,
-                                        topLeft = Offset(l, t),
-                                        size = boxSize,
-                                        cornerRadius = cr,
-                                        style = Stroke(width = 4.5f)
-                                    )
-                                }
-
-                                val measured = textMeasurer.measure(
-                                    text = hl.label,
-                                    style = TextStyle(
-                                        color = frameColor,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = JetBrainsMonoFontFamily
-                                    )
-                                )
-                                val pillPadX = 12f
-                                val pillPadY = 6f
-                                val pillW = measured.size.width + pillPadX * 2f
-                                val pillH = measured.size.height + pillPadY * 2f
-                                val pillX = l.coerceIn(6f, (size.width - pillW - 6f).coerceAtLeast(6f))
-                                val aboveY = t - pillH - 6f
-                                val pillY = if (aboveY >= 6f) {
-                                    aboveY
-                                } else {
-                                    (b + 6f).coerceAtMost((size.height - pillH - 6f).coerceAtLeast(6f))
-                                }
-
-                                drawRoundRect(
-                                    color = Color(0xCC0D1719),
-                                    topLeft = Offset(pillX, pillY),
-                                    size = Size(pillW, pillH),
-                                    cornerRadius = CornerRadius(pillH / 2f, pillH / 2f)
-                                )
-                                drawRoundRect(
-                                    color = frameColor.copy(alpha = 0.85f),
-                                    topLeft = Offset(pillX, pillY),
-                                    size = Size(pillW, pillH),
-                                    cornerRadius = CornerRadius(pillH / 2f, pillH / 2f),
-                                    style = Stroke(width = 2f)
-                                )
-                                drawText(
-                                    textLayoutResult = measured,
-                                    topLeft = Offset(pillX + pillPadX, pillY + pillPadY)
-                                )
-                            }
-                        }
-
-                        // Top overlay controls: local engine badge + flash toggle
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .align(Alignment.TopCenter)
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            Surface(
-                                color = Color(0xB80E1618),
-                                shape = RoundedCornerShape(999.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (liveHighlights.isNotEmpty()) Color(0xFFB8FFE3) else Color.White.copy(alpha = 0.25f)
-                                )
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (liveHighlights.isNotEmpty()) Color(0xFFB8FFE3) else Color(0xFF94A3B8)
-                                            )
-                                    )
-                                    Text(
-                                        text = if (liveHighlights.isNotEmpty()) {
-                                            "Rilevati: ${liveHighlights.size}"
-                                        } else {
-                                            "Modello locale offline"
-                                        },
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                color = Color(0xB80E1618),
-                                shape = CircleShape,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (torchEnabled) Color(0xFFFFF3B0) else Color.White.copy(alpha = 0.25f)
-                                )
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        val next = !torchEnabled
-                                        torchEnabled = next
-                                        runCatching { cameraController.enableTorch(next) }
-                                    },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("camera_torch_toggle")
-                                ) {
-                                    Icon(
-                                        imageVector = if (torchEnabled) AppIcons.FlashOn else AppIcons.FlashOff,
-                                        contentDescription = if (torchEnabled) "Spegni torcia" else "Accendi torcia",
-                                        tint = if (torchEnabled) Color(0xFFFFF3B0) else Color.White
-                                    )
-                                }
-                            }
-                        }
-
-                        // Bottom live recognition status pill
-                        if (primaryRecognizedCode != null) {
-                            Surface(
-                                color = Color(0xD90B1A16),
-                                shape = RoundedCornerShape(999.dp),
-                                border = BorderStroke(1.dp, Color(0xFFB8FFE3)),
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                                    .testTag("camera_live_code_pill")
-                            ) {
-                                Text(
-                                    text = "Pronto: $primaryRecognizedCode",
-                                    color = Color(0xFFE6FFF4),
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
+                        CameraLiveHighlightsOverlay(
+                            liveHighlights = liveHighlights,
+                            primaryRecognizedCode = primaryRecognizedCode,
+                            torchEnabled = torchEnabled,
+                            onToggleTorch = {
+                                val next = !torchEnabled
+                                torchEnabled = next
+                                runCatching { cameraController.enableTorch(next) }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
 
                     Spacer(Modifier.height(8.dp))
@@ -1494,32 +1289,43 @@ private fun BatchCameraScannerDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         FilledTonalButton(
                             onClick = {
-                                cameraController.takePicture(
-                                    mainExecutor,
-                                    object : ImageCapture.OnImageCapturedCallback() {
-                                        override fun onCaptureSuccess(image: ImageProxy) {
-                                            val buffer = image.planes.firstOrNull()?.buffer
-                                            val rotation = image.imageInfo.rotationDegrees
-                                            val bytes = if (buffer != null) {
-                                                ByteArray(buffer.remaining()).also { buffer.get(it) }
-                                            } else null
-                                            image.close()
-                                            if (bytes != null) {
-                                                sfx.playSfx(WayStoneSfx.SCAN_SHUTTER)
-                                                scope.launch {
-                                                    val bmp = withContext(Dispatchers.Default) {
-                                                        decodeSampledBitmapFromBytes(bytes, rotation, maxDim = 1440)
+                                runCatching {
+                                    cameraController.takePicture(
+                                        mainExecutor,
+                                        object : ImageCapture.OnImageCapturedCallback() {
+                                            override fun onCaptureSuccess(image: ImageProxy) {
+                                                val rotation = image.imageInfo.rotationDegrees
+                                                val bytes = try {
+                                                    val buffer = image.planes.firstOrNull()?.buffer
+                                                    if (buffer != null) {
+                                                        ByteArray(buffer.remaining()).also { buffer.get(it) }
+                                                    } else null
+                                                } catch (_: Throwable) {
+                                                    null
+                                                } finally {
+                                                    runCatching { image.close() }
+                                                }
+                                                if (bytes != null && !isDisposed.get()) {
+                                                    sfx.playSfx(WayStoneSfx.SCAN_SHUTTER)
+                                                    scope.launch {
+                                                        val bmp = withContext(Dispatchers.Default) {
+                                                            runCatching {
+                                                                decodeSampledBitmapFromBytes(bytes, rotation, maxDim = 1440)
+                                                            }.getOrNull()
+                                                        }
+                                                        if (bmp != null && !isDisposed.get()) capturedBitmaps.add(bmp)
                                                     }
-                                                    if (bmp != null) capturedBitmaps.add(bmp)
                                                 }
                                             }
-                                        }
 
-                                        override fun onError(exception: ImageCaptureException) {
-                                            Toast.makeText(context, "Scatto non riuscito", Toast.LENGTH_SHORT).show()
+                                            override fun onError(exception: ImageCaptureException) {
+                                                Toast.makeText(context, "Scatto non riuscito", Toast.LENGTH_SHORT).show()
+                                            }
                                         }
-                                    }
-                                )
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(context, "Scatto non riuscito", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -1556,6 +1362,285 @@ private fun BatchCameraScannerDialog(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CameraLiveHighlightsOverlay(
+    liveHighlights: List<LiveCameraHighlight>,
+    primaryRecognizedCode: String?,
+    torchEnabled: Boolean,
+    onToggleTorch: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val textMeasurer = rememberTextMeasurer()
+
+    Box(modifier = modifier.clipToBounds()) {
+        // Real-time local recognition framing overlay in high-contrast lighter colors
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
+                .testTag("camera_live_highlights_canvas")
+        ) {
+            if (size.width < 24f || size.height < 24f) return@Canvas
+
+            val guideAlpha = if (liveHighlights.isEmpty()) 0.38f else 0.16f
+            val guideColor = Color(0xFFE2E8F0).copy(alpha = guideAlpha)
+            val insetX = size.width * 0.08f
+            val insetY = size.height * 0.14f
+            val bracketLen = min(28f, min(size.width, size.height) * 0.25f)
+            val guideStroke = Stroke(width = 3f, cap = StrokeCap.Round)
+            drawPath(
+                Path().apply {
+                    moveTo(insetX, insetY + bracketLen)
+                    lineTo(insetX, insetY)
+                    lineTo(insetX + bracketLen, insetY)
+                    moveTo(size.width - insetX - bracketLen, insetY)
+                    lineTo(size.width - insetX, insetY)
+                    lineTo(size.width - insetX, insetY + bracketLen)
+                    moveTo(insetX, size.height - insetY - bracketLen)
+                    lineTo(insetX, size.height - insetY)
+                    lineTo(insetX + bracketLen, size.height - insetY)
+                    moveTo(size.width - insetX - bracketLen, size.height - insetY)
+                    lineTo(size.width - insetX, size.height - insetY)
+                    lineTo(size.width - insetX, size.height - insetY - bracketLen)
+                },
+                color = guideColor,
+                style = guideStroke
+            )
+
+            val maxX = (size.width - 2f).coerceAtLeast(10f)
+            val maxY = (size.height - 2f).coerceAtLeast(10f)
+            val maxLeft = (maxX - 8f).coerceAtLeast(2f)
+            val maxTop = (maxY - 8f).coerceAtLeast(2f)
+            val labelMaxPx = (size.width - 36f).toInt().coerceAtLeast(48)
+
+            liveHighlights.forEach { hl ->
+                if (!hl.left.isFinite() || !hl.top.isFinite() ||
+                    !hl.right.isFinite() || !hl.bottom.isFinite()
+                ) {
+                    return@forEach
+                }
+                val rawL = min(hl.left, hl.right)
+                val rawR = max(hl.left, hl.right)
+                val rawT = min(hl.top, hl.bottom)
+                val rawB = max(hl.top, hl.bottom)
+                if (rawR <= 0f || rawL >= size.width || rawB <= 0f || rawT >= size.height) {
+                    return@forEach
+                }
+
+                val frameColor = when (hl.kind) {
+                    LiveDetectionKind.BARCODE -> Color(0xFFB8FFE3)
+                    LiveDetectionKind.CODE39_TEXT -> Color(0xFFFFF3B0)
+                    LiveDetectionKind.RECIPIENT_ADDR -> Color(0xFFC8ECFF)
+                }
+                val fillColor = frameColor.copy(
+                    alpha = if (hl.kind == LiveDetectionKind.BARCODE) 0.22f else 0.16f
+                )
+                val haloColor = Color.Black.copy(alpha = 0.45f)
+
+                val pad = 8f
+                val l = (rawL - pad).coerceIn(2f, maxLeft)
+                val t = (rawT - pad).coerceIn(2f, maxTop)
+                val r = (rawR + pad).coerceIn(min(l + 8f, maxX), maxX)
+                val b = (rawB + pad).coerceIn(min(t + 8f, maxY), maxY)
+                if (r <= l || b <= t) return@forEach
+
+                val validCorners = hl.corners.size == 4 &&
+                    hl.corners.all { it.first.isFinite() && it.second.isFinite() }
+
+                if (validCorners) {
+                    val poly = Path().apply {
+                        val c0x = hl.corners[0].first.coerceIn(-40f, size.width + 40f)
+                        val c0y = hl.corners[0].second.coerceIn(-40f, size.height + 40f)
+                        moveTo(c0x, c0y)
+                        for (idx in 1 until 4) {
+                            val cx = hl.corners[idx].first.coerceIn(-40f, size.width + 40f)
+                            val cy = hl.corners[idx].second.coerceIn(-40f, size.height + 40f)
+                            lineTo(cx, cy)
+                        }
+                        close()
+                    }
+                    drawPath(poly, color = fillColor)
+                    drawPath(
+                        poly,
+                        color = haloColor,
+                        style = Stroke(width = 8f, join = StrokeJoin.Round)
+                    )
+                    drawPath(
+                        poly,
+                        color = frameColor,
+                        style = Stroke(width = 4.5f, join = StrokeJoin.Round)
+                    )
+                } else {
+                    val boxSize = Size(r - l, b - t)
+                    val cr = CornerRadius(14f, 14f)
+                    drawRoundRect(
+                        color = fillColor,
+                        topLeft = Offset(l, t),
+                        size = boxSize,
+                        cornerRadius = cr
+                    )
+                    drawRoundRect(
+                        color = haloColor,
+                        topLeft = Offset(l, t),
+                        size = boxSize,
+                        cornerRadius = cr,
+                        style = Stroke(width = 8f)
+                    )
+                    drawRoundRect(
+                        color = frameColor,
+                        topLeft = Offset(l, t),
+                        size = boxSize,
+                        cornerRadius = cr,
+                        style = Stroke(width = 4.5f)
+                    )
+                }
+
+                val safeLabel = WayStoneAiService.sanitizeLiveText(hl.label)
+                    .take(32)
+                    .ifBlank { "CODICE" }
+                val measured = runCatching {
+                    textMeasurer.measure(
+                        text = safeLabel,
+                        style = TextStyle(
+                            color = frameColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = JetBrainsMonoFontFamily
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        constraints = Constraints(maxWidth = labelMaxPx)
+                    )
+                }.getOrNull() ?: return@forEach
+
+                val pillPadX = 12f
+                val pillPadY = 6f
+                val pillW = (measured.size.width + pillPadX * 2f).coerceAtMost(size.width - 12f)
+                val pillH = (measured.size.height + pillPadY * 2f).coerceAtMost(size.height - 12f)
+                if (pillW <= 4f || pillH <= 4f) return@forEach
+
+                val pillX = l.coerceIn(6f, (size.width - pillW - 6f).coerceAtLeast(6f))
+                val aboveY = t - pillH - 6f
+                val pillY = if (aboveY >= 6f) {
+                    aboveY
+                } else {
+                    (b + 6f).coerceIn(6f, (size.height - pillH - 6f).coerceAtLeast(6f))
+                }
+
+                drawRoundRect(
+                    color = Color(0xCC0D1719),
+                    topLeft = Offset(pillX, pillY),
+                    size = Size(pillW, pillH),
+                    cornerRadius = CornerRadius(pillH / 2f, pillH / 2f)
+                )
+                drawRoundRect(
+                    color = frameColor.copy(alpha = 0.85f),
+                    topLeft = Offset(pillX, pillY),
+                    size = Size(pillW, pillH),
+                    cornerRadius = CornerRadius(pillH / 2f, pillH / 2f),
+                    style = Stroke(width = 2f)
+                )
+                drawText(
+                    textLayoutResult = measured,
+                    topLeft = Offset(pillX + pillPadX, pillY + pillPadY)
+                )
+            }
+        }
+
+        // Top overlay controls: local engine badge + flash toggle
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+            Surface(
+                color = Color(0xB80E1618),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (liveHighlights.isNotEmpty()) Color(0xFFB8FFE3) else Color.White.copy(alpha = 0.25f)
+                )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (liveHighlights.isNotEmpty()) Color(0xFFB8FFE3) else Color(0xFF94A3B8)
+                            )
+                    )
+                    Text(
+                        text = if (liveHighlights.isNotEmpty()) {
+                            "Rilevati: ${liveHighlights.size}"
+                        } else {
+                            "Modello locale offline"
+                        },
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        softWrap = false
+                    )
+                }
+            }
+
+            Surface(
+                color = Color(0xB80E1618),
+                shape = CircleShape,
+                border = BorderStroke(
+                    1.dp,
+                    if (torchEnabled) Color(0xFFFFF3B0) else Color.White.copy(alpha = 0.25f)
+                )
+            ) {
+                IconButton(
+                    onClick = onToggleTorch,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("camera_torch_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (torchEnabled) AppIcons.FlashOn else AppIcons.FlashOff,
+                        contentDescription = if (torchEnabled) "Spegni torcia" else "Accendi torcia",
+                        tint = if (torchEnabled) Color(0xFFFFF3B0) else Color.White
+                    )
+                }
+            }
+        }
+
+        // Bottom live recognition status pill
+        if (primaryRecognizedCode != null) {
+            Surface(
+                color = Color(0xD90B1A16),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, Color(0xFFB8FFE3)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("camera_live_code_pill")
+            ) {
+                Text(
+                    text = "Pronto: $primaryRecognizedCode",
+                    color = Color(0xFFE6FFF4),
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
             }
         }
     }

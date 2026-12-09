@@ -516,7 +516,7 @@ class WayStoneAiService {
     private fun pickBestShippingBarcode(barcodes: List<Barcode>): String {
         if (barcodes.isEmpty()) return ""
         val scored = barcodes.mapNotNull { barcode ->
-            val raw = barcode.rawValue?.trim().orEmpty()
+            val raw = sanitizeLiveText(barcode.rawValue ?: barcode.displayValue.orEmpty())
             if (raw.isBlank()) return@mapNotNull null
             if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
                 return@mapNotNull null
@@ -542,7 +542,8 @@ class WayStoneAiService {
     ): List<LiveCameraHighlight> {
         val barcodeBoxes = barcodes.mapNotNull { barcode ->
             val box = barcode.boundingBox ?: return@mapNotNull null
-            val raw = (barcode.rawValue ?: barcode.displayValue)?.trim().orEmpty()
+            if (box.left == box.right && box.top == box.bottom) return@mapNotNull null
+            val raw = sanitizeLiveText(barcode.rawValue ?: barcode.displayValue.orEmpty())
             if (raw.length < 4) return@mapNotNull null
             if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
                 return@mapNotNull null
@@ -560,7 +561,8 @@ class WayStoneAiService {
         val ocrBlocks = textResult?.textBlocks?.map { block ->
             block.lines.mapNotNull { line ->
                 val box = line.boundingBox ?: return@mapNotNull null
-                val txt = line.text.trim()
+                if (box.left == box.right && box.top == box.bottom) return@mapNotNull null
+                val txt = sanitizeLiveText(line.text)
                 if (txt.isBlank()) return@mapNotNull null
                 LiveOcrLineBox(
                     text = txt,
@@ -581,15 +583,24 @@ class WayStoneAiService {
     ): List<LiveCameraHighlight> {
         val results = mutableListOf<LiveCameraHighlight>()
 
-        val barcodeHighlights = barcodes.map { b ->
-            val clean = Code39Encoder.sanitizeCode39(b.rawValue).ifBlank { b.rawValue }.take(20)
+        val barcodeHighlights = barcodes.mapNotNull { b ->
+            if (!b.left.isFinite() || !b.top.isFinite() || !b.right.isFinite() || !b.bottom.isFinite()) {
+                return@mapNotNull null
+            }
+            val safeRaw = sanitizeLiveText(b.rawValue)
+            if (safeRaw.isBlank()) return@mapNotNull null
+            val clean = sanitizeLiveText(
+                Code39Encoder.sanitizeCode39(safeRaw).ifBlank { safeRaw }
+            ).take(20)
+            if (clean.isBlank()) return@mapNotNull null
             val prefix = if (b.format == Barcode.FORMAT_CODE_39) "CODE39" else "CODICE"
+            val safeCorners = b.corners.filter { it.first.isFinite() && it.second.isFinite() }
             LiveCameraHighlight(
-                left = b.left,
-                top = b.top,
-                right = b.right,
-                bottom = b.bottom,
-                corners = b.corners,
+                left = minOf(b.left, b.right),
+                top = minOf(b.top, b.bottom),
+                right = maxOf(b.left, b.right),
+                bottom = maxOf(b.top, b.bottom),
+                corners = if (safeCorners.size == 4) safeCorners else emptyList(),
                 label = "$prefix • $clean",
                 value = clean,
                 kind = LiveDetectionKind.BARCODE
@@ -597,58 +608,50 @@ class WayStoneAiService {
         }
         results.addAll(barcodeHighlights)
 
-        val phoneRx = Regex("(?<!\\d)(?:\\+39|0039)?\\s*(?:3\\d{2}|0\\d{1,3})[\\s\\-\\.]?\\d{3,4}[\\s\\-\\.]?\\d{3,4}(?!\\d)")
-        val streetRx = Regex(
-            "(?i)(?:\\b(?:via|viale|v1a|piazza|piazzetta|piazzale|corso|strada|vicolo|vico|largo|lungomare|lungotevere|lungarno|circonvallazione|salita|discesa|traversa|localita|località|frazione|borgata|borgo|contrada|regione|rione|rotonda|galleria|corte|cascina|parco|residence|calle|fondamenta|zona\\s+ind(?:ustriale)?)|(?:^|\\s)(?:v\\.le|v\\.lo|vle|vlo|p\\.zza|p\\.za|p\\.le|pza|pzza|c\\.so|c/so|cso|l\\.go|lgo|str\\.|vic\\.|trav\\.|loc\\.|fraz\\.|c\\.da|cda|reg\\.|borg\\.|casc\\.|s\\.s\\.|s\\.p\\.|s\\.r\\.|ss\\s?\\d+|sp\\s?\\d+|sr\\s?\\d+)(?:\\s|\\b|$)|(?:^|[:\\-,]\\s*)v[./]\\s*[A-Za-zÀ-ÿ]).*"
-        )
-        val capRx = Regex(
-            "(?:IT-)?\\b\\d{5}(?:\\s*-\\s*|\\s+)(?!(?:KG|GR|GRAMMI|CM|MM|PZ|PEZZI|COLL[OI]|ORDINE|ORDER|RIF|LDV|AWB|EUR|EURO)\\b)[A-Za-zÀ-ÿ'\\s()]{2,}"
-        )
-        val senderHdrRx = Regex(
-            "^\\s*(?:(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|ORDINE\\s+DA|RETURN\\s+TO|RESO\\s+A|RESTITUIRE\\s+A|IN\\s+CASO\\s+DI\\s+MANCATA\\s+CONSEGNA|SE\\s+NON\\s+RECAPITATO|SENDER|SHIPPER)(?:\\s*[:\\-]|\\s+|$)|(?:FROM|DA|RESO)(?:\\s*[:\\-]|\\s*$))",
-            RegexOption.IGNORE_CASE
-        )
-        val recipientHdrRx = Regex(
-            "^\\s*(?:(?:INDIRIZZO\\s+DI\\s+CONSEGNA|PRESSO\\s+DESTINATARIO|DESTINATARIO|DESTINAZIONE|DEST\\.?|CONSEGNARE\\s+A|CONSEGNA\\s+A|SPEDIRE\\s+A|SHIP\\s+TO|DELIVER\\s+TO|RECIPIENT)(?:\\s*[:\\-]|\\s+|$)|(?:CONSEGNA|DEST|A|TO)(?:\\s*[:\\-]|\\s*$))",
-            RegexOption.IGNORE_CASE
-        )
-        val senderCorpRx = Regex(
-            "(?i)\\b(s\\.r\\.l\\.?|srl|s\\.p\\.a\\.?|spa|s\\.a\\.s\\.?|snc|logistic|logistica|magazzino|filiale|deposito|piattaforma|smistamento|warehouse|fulfillment|amazon|zalando|vinted|ebay|temu|shein|p\\.?\\s*iva|servizio\\s+clienti|assistenza|sede\\s+legale|res[oi]|return|hub)\\b"
-        )
-        val trackingTokenRx = Regex("""[A-Z0-9\-\.\$/\+%]{9,18}""")
-
         for (blockLines in ocrBlocks) {
             if (blockLines.isEmpty()) continue
-            val hasExplicitRecipient = blockLines.any { recipientHdrRx.containsMatchIn(it.text) }
+            val hasExplicitRecipient = blockLines.any { LIVE_RECIPIENT_HDR_RX.containsMatchIn(it.text) }
             val isSenderBlock = !hasExplicitRecipient && blockLines.any {
-                senderHdrRx.containsMatchIn(it.text) || senderCorpRx.containsMatchIn(it.text)
+                LIVE_SENDER_HDR_RX.containsMatchIn(it.text) || LIVE_SENDER_CORP_RX.containsMatchIn(it.text)
             }
 
             for (lineBox in blockLines) {
-                val raw = lineBox.text.trim()
+                if (!lineBox.left.isFinite() || !lineBox.top.isFinite() ||
+                    !lineBox.right.isFinite() || !lineBox.bottom.isFinite()
+                ) {
+                    continue
+                }
+                val raw = sanitizeLiveText(lineBox.text)
                 if (raw.length < 4) continue
+                val boxL = minOf(lineBox.left, lineBox.right)
+                val boxT = minOf(lineBox.top, lineBox.bottom)
+                val boxR = maxOf(lineBox.left, lineBox.right)
+                val boxB = maxOf(lineBox.top, lineBox.bottom)
+                val safeCorners = lineBox.corners
+                    .filter { it.first.isFinite() && it.second.isFinite() }
+                    .let { if (it.size == 4) it else emptyList() }
                 val upper = raw.uppercase(Locale.ITALIAN)
 
-                val trackingToken = trackingTokenRx.findAll(upper)
+                val trackingToken = LIVE_TRACKING_TOKEN_RX.findAll(upper)
                     .map { it.value }
                     .firstOrNull { tok ->
                         tok.count { it.isDigit() } >= 3 &&
-                            !phoneRx.containsMatchIn(tok) &&
+                            !LIVE_PHONE_RX.containsMatchIn(tok) &&
                             !isLogisticsPackageNoise(tok)
                     }
 
                 if (trackingToken != null) {
                     val overlapsBarcode = barcodeHighlights.any { b ->
-                        rectOverlapRatio(lineBox.left, lineBox.top, lineBox.right, lineBox.bottom, b.left, b.top, b.right, b.bottom) >= 0.30f ||
+                        rectOverlapRatio(boxL, boxT, boxR, boxB, b.left, b.top, b.right, b.bottom) >= 0.30f ||
                             b.value.equals(trackingToken, ignoreCase = true)
                     }
                     if (!overlapsBarcode) {
                         results += LiveCameraHighlight(
-                            left = lineBox.left,
-                            top = lineBox.top,
-                            right = lineBox.right,
-                            bottom = lineBox.bottom,
-                            corners = lineBox.corners,
+                            left = boxL,
+                            top = boxT,
+                            right = boxR,
+                            bottom = boxB,
+                            corners = safeCorners,
                             label = "CODICE • $trackingToken",
                             value = trackingToken,
                             kind = LiveDetectionKind.CODE39_TEXT
@@ -658,21 +661,21 @@ class WayStoneAiService {
                 }
 
                 if (!isSenderBlock) {
-                    val isAddr = (streetRx.containsMatchIn(raw) || capRx.containsMatchIn(raw)) &&
+                    val isAddr = (LIVE_STREET_RX.containsMatchIn(raw) || LIVE_CAP_RX.containsMatchIn(raw)) &&
                         !isLogisticsPackageNoise(raw) &&
-                        !senderCorpRx.containsMatchIn(raw)
+                        !LIVE_SENDER_CORP_RX.containsMatchIn(raw)
                     if (isAddr) {
-                        val preview = stripTrailingAddressClutter(raw, phoneRx)
-                            .replace(Regex("(?i)^\\s*(?:DESTINATARIO|DEST\\.?|CONSEGNA\\s+A|SHIP\\s+TO|TO|A)\\s*[:\\-]\\s*"), "")
-                            .trim()
-                            .take(28)
+                        val preview = sanitizeLiveText(
+                            stripTrailingAddressClutter(raw, LIVE_PHONE_RX)
+                                .replace(LIVE_DEST_PREFIX_RX, "")
+                        ).take(28)
                         if (preview.isNotBlank()) {
                             results += LiveCameraHighlight(
-                                left = lineBox.left,
-                                top = lineBox.top,
-                                right = lineBox.right,
-                                bottom = lineBox.bottom,
-                                corners = lineBox.corners,
+                                left = boxL,
+                                top = boxT,
+                                right = boxR,
+                                bottom = boxB,
+                                corners = safeCorners,
                                 label = "DEST • $preview",
                                 value = preview,
                                 kind = LiveDetectionKind.RECIPIENT_ADDR
@@ -1905,6 +1908,38 @@ class WayStoneAiService {
     }
 
     companion object {
+        private val CONTROL_CHARS_RX = Regex("[\\p{Cntrl}\\uFFFD]+")
+        private val MULTI_SPACE_RX = Regex("\\s{2,}")
+        private val LIVE_PHONE_RX = Regex("(?<!\\d)(?:\\+39|0039)?\\s*(?:3\\d{2}|0\\d{1,3})[\\s\\-\\.]?\\d{3,4}[\\s\\-\\.]?\\d{3,4}(?!\\d)")
+        private val LIVE_STREET_RX = Regex(
+            "(?i)(?:\\b(?:via|viale|v1a|piazza|piazzetta|piazzale|corso|strada|vicolo|vico|largo|lungomare|lungotevere|lungarno|circonvallazione|salita|discesa|traversa|localita|località|frazione|borgata|borgo|contrada|regione|rione|rotonda|galleria|corte|cascina|parco|residence|calle|fondamenta|zona\\s+ind(?:ustriale)?)|(?:^|\\s)(?:v\\.le|v\\.lo|vle|vlo|p\\.zza|p\\.za|p\\.le|pza|pzza|c\\.so|c/so|cso|l\\.go|lgo|str\\.|vic\\.|trav\\.|loc\\.|fraz\\.|c\\.da|cda|reg\\.|borg\\.|casc\\.|s\\.s\\.|s\\.p\\.|s\\.r\\.|ss\\s?\\d+|sp\\s?\\d+|sr\\s?\\d+)(?:\\s|\\b|$)|(?:^|[:\\-,]\\s*)v[./]\\s*[A-Za-zÀ-ÿ]).*"
+        )
+        private val LIVE_CAP_RX = Regex(
+            "(?:IT-)?\\b\\d{5}(?:\\s*-\\s*|\\s+)(?!(?:KG|GR|GRAMMI|CM|MM|PZ|PEZZI|COLL[OI]|ORDINE|ORDER|RIF|LDV|AWB|EUR|EURO)\\b)[A-Za-zÀ-ÿ'\\s()]{2,}"
+        )
+        private val LIVE_SENDER_HDR_RX = Regex(
+            "^\\s*(?:(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|ORDINE\\s+DA|RETURN\\s+TO|RESO\\s+A|RESTITUIRE\\s+A|IN\\s+CASO\\s+DI\\s+MANCATA\\s+CONSEGNA|SE\\s+NON\\s+RECAPITATO|SENDER|SHIPPER)(?:\\s*[:\\-]|\\s+|$)|(?:FROM|DA|RESO)(?:\\s*[:\\-]|\\s*$))",
+            RegexOption.IGNORE_CASE
+        )
+        private val LIVE_SENDER_CORP_RX = Regex(
+            "(?i)\\b(s\\.r\\.l\\.?|srl|s\\.p\\.a\\.?|spa|s\\.a\\.s\\.?|snc|logistic|logistica|magazzino|filiale|deposito|piattaforma|smistamento|warehouse|fulfillment|amazon|zalando|vinted|ebay|temu|shein|p\\.?\\s*iva|servizio\\s+clienti|assistenza|sede\\s+legale|res[oi]|return|hub)\\b"
+        )
+        private val LIVE_RECIPIENT_HDR_RX = Regex(
+            "^\\s*(?:(?:INDIRIZZO\\s+DI\\s+CONSEGNA|PRESSO\\s+DESTINATARIO|DESTINATARIO|DESTINAZIONE|DEST\\.?|CONSEGNARE\\s+A|CONSEGNA\\s+A|SPEDIRE\\s+A|SHIP\\s+TO|DELIVER\\s+TO|RECIPIENT)(?:\\s*[:\\-]|\\s+|$)|(?:CONSEGNA|DEST|A|TO)(?:\\s*[:\\-]|\\s*$))",
+            RegexOption.IGNORE_CASE
+        )
+        private val LIVE_TRACKING_TOKEN_RX = Regex("""[A-Z0-9\-\.\$/\+%]{9,18}""")
+        private val LIVE_DEST_PREFIX_RX = Regex(
+            "(?i)^\\s*(?:DESTINATARIO|DEST\\.?|CONSEGNA\\s+A|SHIP\\s+TO|TO|A)\\s*[:\\-]\\s*"
+        )
+
+        internal fun sanitizeLiveText(raw: String): String {
+            return raw
+                .replace(CONTROL_CHARS_RX, " ")
+                .replace(MULTI_SPACE_RX, " ")
+                .trim()
+        }
+
         fun createShippingBarcodeScanner(): BarcodeScanner {
             val options = BarcodeScannerOptions.Builder()
                 .setBarcodeFormats(
