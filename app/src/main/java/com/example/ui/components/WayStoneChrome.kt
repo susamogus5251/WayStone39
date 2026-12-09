@@ -1601,6 +1601,14 @@ fun AppUpdateDialog(
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
+                                Text(
+                                    text = buildString {
+                                        append("Fonte: ${release.sourceLabel}")
+                                        if (release.versionCode > 0) append(" • build ${release.versionCode}")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                                 if (release.hasDirectApk) {
                                     val sizeLabel = formatBytesCompact(release.apkSizeBytes)
                                     Text(
@@ -1754,7 +1762,11 @@ fun AppUpdateDialog(
                                     }
                                 } else {
                                     Text(
-                                        text = "Nessun file .apk allegato direttamente a questa release: aprila su GitHub per scaricarlo.",
+                                        text = if (release.sourceLabel.startsWith("Ramo", ignoreCase = true)) {
+                                            "Trovata una versione più recente sul ramo GitHub (${release.sourceLabel}), ma non è ancora stato allegato un file .apk scaricabile."
+                                        } else {
+                                            "Nessun file .apk allegato direttamente a questa pubblicazione su GitHub: aprila su GitHub per scaricarlo."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1767,7 +1779,7 @@ fun AppUpdateDialog(
                                     ) {
                                         Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Apri release su GitHub")
+                                        Text("Apri su GitHub")
                                     }
                                 }
                             }

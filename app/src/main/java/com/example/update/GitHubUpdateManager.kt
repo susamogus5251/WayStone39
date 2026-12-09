@@ -2,6 +2,7 @@ package com.example.update
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
@@ -13,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,6 +27,7 @@ private const val UPDATE_TAG = "GitHubUpdateManager"
 data class GitHubReleaseInfo(
     val tagName: String,
     val versionName: String,
+    val versionCode: Int = 0,
     val title: String,
     val notes: String,
     val htmlUrl: String,
@@ -34,7 +37,8 @@ data class GitHubReleaseInfo(
     val apkDownloadUrl: String = "",
     val apkAssetName: String = "",
     val apkSizeBytes: Long = 0L,
-    val apkSha256: String = ""
+    val apkSha256: String = "",
+    val sourceLabel: String = "Release GitHub"
 ) {
     val hasDirectApk: Boolean
         get() = apkDownloadUrl.isNotBlank()
@@ -96,51 +100,72 @@ object GitHubUpdateManager {
     const val LATEST_RELEASE_WEB_URL = "https://github.com/susamogus5251/WayStone39/releases/latest"
     const val TAGS_WEB_URL = "https://github.com/susamogus5251/WayStone39/tags"
 
+    private const val API_REPO_INFO =
+        "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME"
     private const val API_LATEST_RELEASE =
         "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
     private const val API_RELEASES_LIST =
-        "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=15"
+        "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=30"
     private const val API_TAGS_LIST =
-        "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/tags?per_page=15"
+        "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/tags?per_page=30"
 
-    private val dottedVersionRegex = Regex("""(\d+\.\d+(?:\.\d+)*(?:-[A-Za-z0-9._-]+)?)""")
+    private val dottedVersionRegex = Regex(
+        """(\d+\.\d+(?:\.\d+)*(?:-(?:alpha|beta|rc|dev|pre|preview|snapshot|m\d+)(?:[0-9_-]+|\.[0-9]+)*)?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val gradleVersionNameRegex = Regex("""\bversionName\s*=?\s*["']([^"']+)["']""")
+    private val gradleVersionCodeRegex = Regex("""\bversionCode\s*=?\s*(\d+)""")
+    private val preReleaseSuffixRegex = Regex("""^(alpha|beta|rc|dev|pre|preview|snapshot|m\d+)""", RegexOption.IGNORE_CASE)
 
     suspend fun checkForUpdates(
         currentVersion: String = BuildConfig.VERSION_NAME,
+        currentVersionCode: Int = BuildConfig.VERSION_CODE,
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): UpdateCheckState = withContext(Dispatchers.IO) {
         val checkedAt = System.currentTimeMillis()
         try {
-            onProgress(0.15f, "Connessione a GitHub ($REPO_OWNER/$REPO_NAME)...")
-            val latestResult = fetchLatestReleaseOrTag(currentVersion, onProgress)
+            onProgress(0.12f, "Connessione a GitHub ($REPO_OWNER/$REPO_NAME)...")
+            val fetchOutcome = fetchLatestCandidateAcrossAllSources(currentVersion, onProgress)
+            val latestResult = fetchOutcome.bestCandidate
             if (latestResult == null) {
+                if (fetchOutcome.repoUnreachable404) {
+                    return@withContext UpdateCheckState.Error(
+                        message = "Repository GitHub non accessibile (HTTP 404). Se è privato, rendilo pubblico o verifica $REPO_URL.",
+                        checkedAt = checkedAt
+                    )
+                }
                 onProgress(1.0f, "Controllo completato.")
                 return@withContext UpdateCheckState.UpToDate(
                     currentVersion = currentVersion,
                     latestTag = currentVersion,
                     checkedAt = checkedAt,
                     releaseUrl = RELEASES_PAGE_URL,
-                    statusNote = "Nessuna release pubblicata su GitHub oltre alla v$currentVersion."
+                    statusNote = "Nessuna release, tag o versione trovata su GitHub oltre alla v$currentVersion."
                 )
             }
 
-            onProgress(0.85f, "Confronto versione (GitHub ${latestResult.versionName} vs v$currentVersion)...")
-            delay(100L)
+            val remoteLabel = buildString {
+                append("v${latestResult.versionName}")
+                if (latestResult.versionCode > 0) append(" (build ${latestResult.versionCode})")
+            }
+            onProgress(0.88f, "Confronto versione (GitHub $remoteLabel vs v$currentVersion)...")
+            delay(80L)
             onProgress(1.0f, "Controllo completato.")
 
-            val cmp = compareVersions(latestResult.versionName, currentVersion)
-            if (cmp > 0) {
+            if (isCandidateNewer(latestResult, currentVersion, currentVersionCode)) {
                 UpdateCheckState.UpdateAvailable(
                     currentVersion = currentVersion,
                     release = latestResult,
                     checkedAt = checkedAt
                 )
             } else {
+                val buildHint = if (latestResult.versionCode > 0) " • build ${latestResult.versionCode}" else ""
                 UpdateCheckState.UpToDate(
                     currentVersion = currentVersion,
-                    latestTag = latestResult.tagName,
+                    latestTag = latestResult.tagName.ifBlank { "v${latestResult.versionName}" },
                     checkedAt = checkedAt,
-                    releaseUrl = latestResult.htmlUrl.ifBlank { RELEASES_PAGE_URL }
+                    releaseUrl = latestResult.htmlUrl.ifBlank { RELEASES_PAGE_URL },
+                    statusNote = "Su GitHub (${latestResult.sourceLabel}): ${latestResult.tagName.ifBlank { "v${latestResult.versionName}" }}$buildHint"
                 )
             }
         } catch (e: CancellationException) {
@@ -154,77 +179,351 @@ object GitHubUpdateManager {
         }
     }
 
-    private suspend fun fetchLatestReleaseOrTag(
+    private data class FetchOutcome(
+        val bestCandidate: GitHubReleaseInfo?,
+        val repoUnreachable404: Boolean
+    )
+
+    private fun fetchLatestCandidateAcrossAllSources(
         currentVersion: String,
         onProgress: (Float, String) -> Unit
-    ): GitHubReleaseInfo? {
-        onProgress(0.35f, "Ricerca ultima release su GitHub...")
-        val latestResp = executeGitHubGet(API_LATEST_RELEASE, currentVersion)
-        val latestBody = latestResp.second
-        var bestStable: GitHubReleaseInfo? = null
-        if (latestResp.first == 200 && !latestBody.isNullOrBlank()) {
-            onProgress(0.65f, "Download dettagli release...")
-            val obj = JSONObject(latestBody)
-            if (!obj.optBoolean("draft", false)) {
-                bestStable = parseReleaseObject(obj)
+    ): FetchOutcome {
+        val candidates = mutableListOf<GitHubReleaseInfo>()
+        var apiRateLimited = false
+        var sawRepoNotFound404 = false
+        var defaultBranchHint: String? = null
+        var firstNetworkError: Exception? = null
+
+        // 1. Inspect Releases (/releases list + /releases/latest)
+        onProgress(0.28f, "Controllo release su GitHub...")
+        try {
+            val listResp = executeGitHubGet(API_RELEASES_LIST, currentVersion)
+            when (listResp.first) {
+                200 -> {
+                    val body = listResp.second
+                    if (!body.isNullOrBlank()) {
+                        candidates += parseAllReleasesArray(JSONArray(body))
+                    }
+                }
+                403, 429 -> apiRateLimited = true
+                404 -> sawRepoNotFound404 = true
             }
-        } else if (latestResp.first == 403 || latestResp.first == 429) {
-            onProgress(0.55f, "Fallback pagina release GitHub...")
-            return fetchLatestViaGitHubWebFallback(currentVersion)
-        } else if (latestResp.first != 404 && latestResp.first !in 200..299) {
-            throw IllegalStateException(mapHttpError(latestResp.first))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            firstNetworkError = e
         }
 
-        if (bestStable != null && bestStable.hasDirectApk) {
-            return bestStable
+        try {
+            val latestResp = executeGitHubGet(API_LATEST_RELEASE, currentVersion)
+            when (latestResp.first) {
+                200 -> {
+                    val body = latestResp.second
+                    if (!body.isNullOrBlank()) {
+                        val obj = JSONObject(body)
+                        if (!obj.optBoolean("draft", false)) {
+                            val parsed = parseReleaseObject(obj)
+                            if (parsed.versionName.isNotBlank()) candidates += parsed
+                        }
+                    }
+                }
+                403, 429 -> apiRateLimited = true
+                404 -> Unit // 404 is normal when repo only has pre-releases, tags, or branch commits
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (firstNetworkError == null) firstNetworkError = e
         }
 
-        // Check full recent releases list (covers pre-releases or repositories where /latest returns 404 or lacks APK)
-        onProgress(0.50f, "Controllo elenco release su GitHub...")
-        val listResp = executeGitHubGet(API_RELEASES_LIST, currentVersion)
-        val listBody = listResp.second
-        if (listResp.first == 200 && !listBody.isNullOrBlank()) {
-            val bestFromList = parseReleasesArray(JSONArray(listBody))
-            if (bestFromList != null) {
-                onProgress(0.70f, "Lettura release trovata...")
-                if (bestStable == null) return bestFromList
-                val cmp = compareVersions(bestFromList.versionName, bestStable.versionName)
-                return when {
-                    cmp > 0 -> bestFromList
-                    cmp == 0 && bestFromList.hasDirectApk -> bestFromList
-                    else -> bestStable
+        // 2. Inspect Tags (/tags list)
+        onProgress(0.45f, "Controllo tag su GitHub...")
+        if (!apiRateLimited) {
+            try {
+                val tagsResp = executeGitHubGet(API_TAGS_LIST, currentVersion)
+                when (tagsResp.first) {
+                    200 -> {
+                        val body = tagsResp.second
+                        if (!body.isNullOrBlank()) {
+                            candidates += parseAllTagsArray(JSONArray(body))
+                        }
+                    }
+                    403, 429 -> apiRateLimited = true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (firstNetworkError == null) firstNetworkError = e
+            }
+        }
+
+        // 3. Web HTML fallback if GitHub REST API was rate-limited or returned nothing usable
+        if (apiRateLimited || candidates.isEmpty()) {
+            onProgress(0.58f, "Lettura pagina release/tag GitHub...")
+            try {
+                candidates += fetchAllViaGitHubWebFallback(currentVersion)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (firstNetworkError == null) firstNetworkError = e
+            }
+        }
+
+        // 4. Inspect default/main/master branch source (`app/build.gradle.kts`, `version.json`, repo APKs)
+        // Always check this because users frequently push new commits without creating a GitHub Release or Tag!
+        onProgress(0.72f, "Controllo ramo principale su GitHub...")
+        if (!apiRateLimited) {
+            runCatching {
+                val repoResp = executeGitHubGet(API_REPO_INFO, currentVersion)
+                if (repoResp.first == 200 && !repoResp.second.isNullOrBlank()) {
+                    val branch = JSONObject(repoResp.second!!).optString("default_branch", "").trim()
+                    if (branch.isNotBlank()) defaultBranchHint = branch
+                    sawRepoNotFound404 = false
+                } else if (repoResp.first == 404) {
+                    sawRepoNotFound404 = true
                 }
             }
-        } else if (listResp.first == 403 || listResp.first == 429) {
-            onProgress(0.60f, "Fallback pagina release GitHub...")
-            return fetchLatestViaGitHubWebFallback(currentVersion) ?: bestStable
-        } else if (listResp.first != 404 && listResp.first !in 200..299 && bestStable == null) {
-            throw IllegalStateException(mapHttpError(listResp.first))
         }
 
-        if (bestStable != null) {
-            return bestStable
+        val branchCandidate = try {
+            fetchVersionFromGitHubBranch(
+                preferredBranch = defaultBranchHint,
+                allowTreeApi = !apiRateLimited,
+                currentVersion = currentVersion
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (firstNetworkError == null) firstNetworkError = e
+            null
+        }
+        if (branchCandidate != null) {
+            candidates += branchCandidate
+            sawRepoNotFound404 = false
         }
 
-        // Fallback to /tags?per_page=15 if repository publishes version tags without Release objects
-        onProgress(0.60f, "Controllo tag versione su GitHub...")
-        val tagsResp = executeGitHubGet(API_TAGS_LIST, currentVersion)
-        val tagsBody = tagsResp.second
-        if (tagsResp.first == 200 && !tagsBody.isNullOrBlank()) {
-            return parseTagsArray(JSONArray(tagsBody))
+        if (candidates.isEmpty()) {
+            if (firstNetworkError != null) {
+                throw firstNetworkError
+            }
+            // Distinguish genuinely empty repo from private/missing 404 repo
+            val webRepoCode = runCatching { executeWebGet(REPO_URL, currentVersion).first }.getOrDefault(0)
+            val isUnreachable = webRepoCode == 404 || (sawRepoNotFound404 && webRepoCode !in 200..299)
+            return FetchOutcome(bestCandidate = null, repoUnreachable404 = isUnreachable)
         }
-        if (tagsResp.first == 403 || tagsResp.first == 429) {
-            return fetchLatestViaGitHubWebFallback(currentVersion)
+
+        val best = selectBestCandidate(candidates)
+        return FetchOutcome(bestCandidate = best, repoUnreachable404 = false)
+    }
+
+    private fun fetchVersionFromGitHubBranch(
+        preferredBranch: String?,
+        allowTreeApi: Boolean,
+        currentVersion: String
+    ): GitHubReleaseInfo? {
+        val branches = listOfNotNull(preferredBranch?.takeIf { it.isNotBlank() }, "main", "master").distinct()
+        for (branch in branches) {
+            val gradleKtsUrl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/app/build.gradle.kts"
+            val gradleUrl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/app/build.gradle"
+            val versionJsonUrl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/version.json"
+            val updateJsonUrl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/update.json"
+
+            val (ktsCode, ktsBody) = executeRawGet(gradleKtsUrl, currentVersion)
+            val gradleParsed = if (ktsCode == 200 && !ktsBody.isNullOrBlank()) {
+                parseGradleVersionInfo(ktsBody, branch)
+            } else {
+                val (groovyCode, groovyBody) = executeRawGet(gradleUrl, currentVersion)
+                if (groovyCode == 200 && !groovyBody.isNullOrBlank()) {
+                    parseGradleVersionInfo(groovyBody, branch)
+                } else null
+            }
+
+            val jsonParsed = listOf(versionJsonUrl, updateJsonUrl).firstNotNullOfOrNull { url ->
+                val (jCode, jBody) = executeRawGet(url, currentVersion)
+                if (jCode == 200 && !jBody.isNullOrBlank()) {
+                    parseVersionJsonInfo(jBody, branch)
+                } else null
+            }
+
+            val base = selectBestCandidate(listOfNotNull(gradleParsed, jsonParsed)) ?: continue
+
+            // If there is no APK yet, check if an APK file was pushed directly into the git tree
+            if (!base.hasDirectApk && allowTreeApi) {
+                val repoApk = findApkInRepoTree(branch, currentVersion)
+                if (repoApk != null) {
+                    return base.copy(
+                        apkDownloadUrl = repoApk.first,
+                        apkAssetName = repoApk.second,
+                        apkSizeBytes = repoApk.third,
+                        assetCount = maxOf(base.assetCount, 1)
+                    )
+                }
+            }
+            return base
         }
-        if (tagsResp.first == 404) return null
-        throw IllegalStateException(mapHttpError(tagsResp.first))
+        return null
+    }
+
+    private fun findApkInRepoTree(branch: String, currentVersion: String): Triple<String, String, Long>? {
+        val treeUrl = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/git/trees/$branch?recursive=1"
+        val (code, body) = runCatching { executeGitHubGet(treeUrl, currentVersion) }.getOrNull() ?: return null
+        if (code != 200 || body.isNullOrBlank()) return null
+        val treeArr = runCatching { JSONObject(body).optJSONArray("tree") }.getOrNull() ?: return null
+        data class TreeApk(val path: String, val name: String, val size: Long, val score: Int)
+        val apks = mutableListOf<TreeApk>()
+        for (i in 0 until treeArr.length()) {
+            val item = treeArr.optJSONObject(i) ?: continue
+            if (item.optString("type") != "blob") continue
+            val path = item.optString("path").trim()
+            if (!path.endsWith(".apk", ignoreCase = true)) continue
+            val name = path.substringAfterLast('/')
+            apks += TreeApk(
+                path = path,
+                name = name,
+                size = item.optLong("size", 0L).coerceAtLeast(0L),
+                score = scoreApkAssetName(name)
+            )
+        }
+        val best = apks.maxWithOrNull(compareBy<TreeApk> { it.score }.thenBy { it.size }) ?: return null
+        val encodedPath = best.path.split('/').joinToString("/") { Uri.encode(it) }
+        val rawUrl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/$encodedPath"
+        return Triple(rawUrl, best.name, best.size)
+    }
+
+    fun parseGradleVersionInfo(gradleText: String, branch: String = "main"): GitHubReleaseInfo? {
+        val versionName = gradleVersionNameRegex.find(gradleText)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val versionCode = gradleVersionCodeRegex.find(gradleText)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        if (versionName.isBlank() && versionCode <= 0) return null
+        val normVersion = normalizeVersionTag(versionName.ifBlank { versionCode.toString() })
+        val displayTag = "v$normVersion"
+        return GitHubReleaseInfo(
+            tagName = displayTag,
+            versionName = normVersion,
+            versionCode = versionCode,
+            title = "WayStone39 $displayTag ($branch)",
+            notes = buildString {
+                append("Nuova versione rilevata sul ramo $branch di GitHub")
+                if (versionCode > 0) append(" (build $versionCode)")
+                append(".")
+            },
+            htmlUrl = "$REPO_URL/tree/$branch",
+            publishedAt = "",
+            sourceLabel = "Ramo $branch"
+        )
+    }
+
+    fun parseVersionJsonInfo(jsonText: String, branch: String = "main"): GitHubReleaseInfo? {
+        return try {
+            val obj = JSONObject(jsonText)
+            val rawVer = obj.optString("versionName", "")
+                .ifBlank { obj.optString("version", "") }
+                .ifBlank { obj.optString("tagName", "") }
+                .trim()
+            val verCode = obj.optInt("versionCode", 0)
+            if (rawVer.isBlank() && verCode <= 0) return null
+            val normVer = normalizeVersionTag(rawVer.ifBlank { verCode.toString() })
+            val apkUrl = obj.optString("apkUrl", "")
+                .ifBlank { obj.optString("downloadUrl", "") }
+                .ifBlank { obj.optString("apkDownloadUrl", "") }
+                .trim()
+            val releaseUrl = obj.optString("releaseUrl", "")
+                .ifBlank { obj.optString("htmlUrl", "") }
+                .ifBlank { "$REPO_URL/tree/$branch" }
+                .trim()
+            val notes = obj.optString("notes", "")
+                .ifBlank { obj.optString("changelog", "") }
+                .trim()
+            GitHubReleaseInfo(
+                tagName = obj.optString("tagName", "").ifBlank { "v$normVer" },
+                versionName = normVer,
+                versionCode = verCode,
+                title = obj.optString("title", "").ifBlank { "Versione $normVer" },
+                notes = notes.ifBlank { "Aggiornamento rilevato sul ramo $branch." },
+                htmlUrl = releaseUrl,
+                publishedAt = obj.optString("publishedAt", ""),
+                assetCount = if (apkUrl.isNotBlank()) 1 else 0,
+                apkDownloadUrl = apkUrl,
+                apkAssetName = apkUrl.substringAfterLast('/').substringBefore('?'),
+                apkSizeBytes = obj.optLong("apkSizeBytes", 0L).coerceAtLeast(0L),
+                apkSha256 = obj.optString("apkSha256", "").trim().lowercase(),
+                sourceLabel = "Ramo $branch"
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun selectBestCandidate(candidates: List<GitHubReleaseInfo>): GitHubReleaseInfo? {
+        val valid = candidates.filter { it.versionName.isNotBlank() || it.versionCode > 0 }
+        if (valid.isEmpty()) return null
+
+        val best = valid.maxWithOrNull { a, b -> compareCandidates(a, b) } ?: return null
+        // Merge direct APK metadata / release notes / versionCode from matching version candidates
+        val matchingSameVersion = valid.filter {
+            compareVersions(it.versionName, best.versionName) == 0
+        }
+        val bestApkSource = matchingSameVersion.firstOrNull { it.hasDirectApk }
+        val maxVersionCode = matchingSameVersion.maxOfOrNull { it.versionCode } ?: best.versionCode
+
+        return best.copy(
+            versionCode = maxOf(best.versionCode, maxVersionCode),
+            title = bestApkSource?.title?.ifBlank { best.title } ?: best.title,
+            notes = bestApkSource?.notes?.ifBlank { best.notes } ?: best.notes,
+            htmlUrl = bestApkSource?.htmlUrl?.ifBlank { best.htmlUrl } ?: best.htmlUrl,
+            publishedAt = best.publishedAt.ifBlank { bestApkSource?.publishedAt.orEmpty() },
+            sourceLabel = bestApkSource?.sourceLabel?.ifBlank { best.sourceLabel } ?: best.sourceLabel,
+            apkDownloadUrl = best.apkDownloadUrl.ifBlank { bestApkSource?.apkDownloadUrl.orEmpty() },
+            apkAssetName = best.apkAssetName.ifBlank { bestApkSource?.apkAssetName.orEmpty() },
+            apkSizeBytes = if (best.apkSizeBytes > 0L) best.apkSizeBytes else bestApkSource?.apkSizeBytes ?: 0L,
+            apkSha256 = best.apkSha256.ifBlank { bestApkSource?.apkSha256.orEmpty() },
+            assetCount = maxOf(best.assetCount, bestApkSource?.assetCount ?: 0)
+        )
+    }
+
+    private fun compareCandidates(a: GitHubReleaseInfo, b: GitHubReleaseInfo): Int {
+        val nameCmp = compareVersions(a.versionName, b.versionName)
+        if (nameCmp != 0) return nameCmp
+        val apkCmp = a.hasDirectApk.compareTo(b.hasDirectApk)
+        if (apkCmp != 0) return apkCmp
+        if (a.versionCode != b.versionCode) return a.versionCode.compareTo(b.versionCode)
+        return a.publishedAt.compareTo(b.publishedAt)
+    }
+
+    fun isCandidateNewer(
+        candidate: GitHubReleaseInfo,
+        currentVersionName: String = BuildConfig.VERSION_NAME,
+        currentVersionCode: Int = BuildConfig.VERSION_CODE
+    ): Boolean {
+        val nameCmp = compareVersions(candidate.versionName, currentVersionName)
+        if (nameCmp > 0) return true
+        if (nameCmp == 0 && candidate.versionCode > 0 && currentVersionCode > 0) {
+            return candidate.versionCode > currentVersionCode
+        }
+        return false
     }
 
     private fun executeGitHubGet(url: String, currentVersion: String): Pair<Int, String?> {
         val req = Request.Builder()
             .url(url)
+            .cacheControl(CacheControl.FORCE_NETWORK)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
+            .header("User-Agent", "WayStone39/$currentVersion (Android)")
+            .build()
+        return AppNetwork.baseClient.newCall(req).execute().use { resp ->
+            resp.code to resp.body?.string()
+        }
+    }
+
+    private fun executeRawGet(url: String, currentVersion: String): Pair<Int, String?> {
+        val req = Request.Builder()
+            .url(url)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Accept", "text/plain, application/json, */*")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
             .header("User-Agent", "WayStone39/$currentVersion (Android)")
             .build()
         return AppNetwork.baseClient.newCall(req).execute().use { resp ->
@@ -235,7 +534,10 @@ object GitHubUpdateManager {
     private fun executeWebGet(url: String, currentVersion: String): Triple<Int, String, String?> {
         val req = Request.Builder()
             .url(url)
+            .cacheControl(CacheControl.FORCE_NETWORK)
             .header("Accept", "text/html,application/xhtml+xml")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
             .header("User-Agent", "WayStone39/$currentVersion (Android)")
             .build()
         return AppNetwork.downloadClient.newCall(req).execute().use { resp ->
@@ -244,9 +546,11 @@ object GitHubUpdateManager {
     }
 
     /**
-     * Web fallback when GitHub REST API hits unauthenticated IP rate limit (403/429).
+     * Web fallback when GitHub REST API hits unauthenticated IP rate limit (403/429) or returns no entries.
      */
-    private fun fetchLatestViaGitHubWebFallback(currentVersion: String): GitHubReleaseInfo? {
+    private fun fetchAllViaGitHubWebFallback(currentVersion: String): List<GitHubReleaseInfo> {
+        val found = mutableListOf<GitHubReleaseInfo>()
+
         val (code, finalUrl, body) = executeWebGet(LATEST_RELEASE_WEB_URL, currentVersion)
         if (code in 200..299) {
             val tagFromRedirect = extractTagFromReleaseUrl(finalUrl)
@@ -256,19 +560,36 @@ object GitHubUpdateManager {
                     executeWebGet(expandedAssetsUrl, currentVersion)
                 }.getOrElse { Triple(0, "", null) }
                 val combinedHtml = listOfNotNull(body, assetsHtml).joinToString("\n")
-                return parseReleaseHtmlFallback(
+                found += parseReleaseHtmlFallback(
                     tagName = tagFromRedirect,
                     releaseUrl = finalUrl,
                     html = combinedHtml
+                )
+            } else if (!body.isNullOrBlank()) {
+                parseTagsHtmlFallback(body)?.let { found += it }
+            }
+        }
+
+        val (releasesCode, _, releasesBody) = executeWebGet(RELEASES_PAGE_URL, currentVersion)
+        if (releasesCode in 200..299 && !releasesBody.isNullOrBlank()) {
+            parseTagsHtmlFallback(releasesBody)?.let { topTag ->
+                val expandedUrl = "$REPO_URL/releases/expanded_assets/${topTag.tagName}"
+                val (_, _, assetsHtml) = runCatching {
+                    executeWebGet(expandedUrl, currentVersion)
+                }.getOrElse { Triple(0, "", null) }
+                found += parseReleaseHtmlFallback(
+                    tagName = topTag.tagName,
+                    releaseUrl = topTag.htmlUrl,
+                    html = listOfNotNull(releasesBody, assetsHtml).joinToString("\n")
                 )
             }
         }
 
         val (tagsCode, _, tagsBody) = executeWebGet(TAGS_WEB_URL, currentVersion)
         if (tagsCode in 200..299 && !tagsBody.isNullOrBlank()) {
-            return parseTagsHtmlFallback(tagsBody)
+            parseTagsHtmlFallback(tagsBody)?.let { found += it }
         }
-        return null
+        return found
     }
 
     fun extractTagFromReleaseUrl(url: String): String {
@@ -300,26 +621,35 @@ object GitHubUpdateManager {
         }.toList()
 
         val bestApk = candidates.maxByOrNull { (_, name) -> scoreApkAssetName(name) }
+        val resolvedVersion = extractBestVersionFromCandidates(
+            tagName,
+            bestApk?.second.orEmpty()
+        )
         return GitHubReleaseInfo(
             tagName = tagName,
-            versionName = normalizeVersionTag(tagName),
+            versionName = resolvedVersion,
             title = "Versione $tagName",
             notes = "",
             htmlUrl = releaseUrl.ifBlank { "$REPO_URL/releases/tag/$tagName" },
             publishedAt = "",
             assetCount = candidates.size,
             apkDownloadUrl = bestApk?.first.orEmpty(),
-            apkAssetName = bestApk?.second.orEmpty()
+            apkAssetName = bestApk?.second.orEmpty(),
+            sourceLabel = "Release GitHub"
         )
     }
 
     fun parseTagsHtmlFallback(html: String): GitHubReleaseInfo? {
-        val tagRegex = Regex("""/$REPO_OWNER/$REPO_NAME/releases/tag/([A-Za-z0-9._-]+)""")
-        val tags = tagRegex.findAll(html)
-            .map { it.groupValues[1].trim() }
-            .filter { it.isNotBlank() }
+        val patterns = listOf(
+            Regex("""/$REPO_OWNER/$REPO_NAME/releases/tag/([A-Za-z0-9._-]+)""", RegexOption.IGNORE_CASE),
+            Regex("""/$REPO_OWNER/$REPO_NAME/tree/([vV]?\d+(?:\.\d+)+[A-Za-z0-9._-]*)""", RegexOption.IGNORE_CASE),
+            Regex("""/$REPO_OWNER/$REPO_NAME/archive/refs/tags/([A-Za-z0-9._-]+?)\.(?:zip|tar\.gz)""", RegexOption.IGNORE_CASE)
+        )
+        val tags = patterns.flatMap { rx ->
+            rx.findAll(html).map { it.groupValues[1].trim() }.toList()
+        }
+            .filter { it.isNotBlank() && stripBrandDigits(it).any(Char::isDigit) }
             .distinct()
-            .toList()
         if (tags.isEmpty()) return null
         val bestTag = tags.maxWithOrNull { a, b ->
             compareVersions(normalizeVersionTag(a), normalizeVersionTag(b))
@@ -330,11 +660,12 @@ object GitHubUpdateManager {
             title = "Versione $bestTag",
             notes = "Tag pubblicato su GitHub.",
             htmlUrl = "$REPO_URL/releases/tag/$bestTag",
-            publishedAt = ""
+            publishedAt = "",
+            sourceLabel = "Tag GitHub"
         )
     }
 
-    fun parseReleasesArray(arr: JSONArray): GitHubReleaseInfo? {
+    private fun parseAllReleasesArray(arr: JSONArray): List<GitHubReleaseInfo> {
         val candidates = mutableListOf<GitHubReleaseInfo>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
@@ -344,30 +675,38 @@ object GitHubUpdateManager {
                 candidates += info
             }
         }
-        return candidates.maxWithOrNull { a, b ->
-            val cmp = compareVersions(a.versionName, b.versionName)
-            if (cmp != 0) cmp
-            else a.hasDirectApk.compareTo(b.hasDirectApk)
-        }
+        return candidates
     }
 
-    fun parseTagsArray(arr: JSONArray): GitHubReleaseInfo? {
+    fun parseReleasesArray(arr: JSONArray): GitHubReleaseInfo? {
+        return selectBestCandidate(parseAllReleasesArray(arr))
+    }
+
+    private fun parseAllTagsArray(arr: JSONArray): List<GitHubReleaseInfo> {
         val candidates = mutableListOf<GitHubReleaseInfo>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val tagName = obj.optString("name", "").trim()
             if (tagName.isNotBlank()) {
-                candidates += GitHubReleaseInfo(
-                    tagName = tagName,
-                    versionName = normalizeVersionTag(tagName),
-                    title = "Versione $tagName",
-                    notes = "Tag pubblicato su GitHub.",
-                    htmlUrl = "$REPO_URL/releases/tag/$tagName",
-                    publishedAt = ""
-                )
+                val versionName = normalizeVersionTag(tagName)
+                if (stripBrandDigits(versionName).any(Char::isDigit)) {
+                    candidates += GitHubReleaseInfo(
+                        tagName = tagName,
+                        versionName = versionName,
+                        title = "Versione $tagName",
+                        notes = "Tag pubblicato su GitHub.",
+                        htmlUrl = "$REPO_URL/releases/tag/$tagName",
+                        publishedAt = "",
+                        sourceLabel = "Tag GitHub"
+                    )
+                }
             }
         }
-        return candidates.maxWithOrNull { a, b ->
+        return candidates
+    }
+
+    fun parseTagsArray(arr: JSONArray): GitHubReleaseInfo? {
+        return parseAllTagsArray(arr).maxWithOrNull { a, b ->
             compareVersions(a.versionName, b.versionName)
         }
     }
@@ -426,10 +765,14 @@ object GitHubUpdateManager {
             compareBy<ApkCandidate> { it.score }.thenBy { it.sizeBytes }
         )
 
-        val rawVersionSource = tagName.ifBlank { title }
+        val resolvedVersion = extractBestVersionFromCandidates(
+            tagName,
+            title,
+            bestApk?.name.orEmpty()
+        )
         return GitHubReleaseInfo(
-            tagName = tagName,
-            versionName = normalizeVersionTag(rawVersionSource),
+            tagName = tagName.ifBlank { "v$resolvedVersion" },
+            versionName = resolvedVersion,
             title = title.ifBlank { "Release $tagName" },
             notes = notes,
             htmlUrl = htmlUrl,
@@ -439,8 +782,30 @@ object GitHubUpdateManager {
             apkDownloadUrl = bestApk?.url.orEmpty(),
             apkAssetName = bestApk?.name.orEmpty(),
             apkSizeBytes = bestApk?.sizeBytes ?: 0L,
-            apkSha256 = bestApk?.sha256.orEmpty()
+            apkSha256 = bestApk?.sha256.orEmpty(),
+            sourceLabel = "Release GitHub"
         )
+    }
+
+    private fun stripBrandDigits(raw: String): String {
+        return raw.replace(Regex("""(?i)waystone\s*39"""), "")
+    }
+
+    private fun extractBestVersionFromCandidates(vararg sources: String): String {
+        for (src in sources) {
+            if (src.isBlank()) continue
+            val match = dottedVersionRegex.find(src.trim())
+            if (match != null) {
+                return match.groupValues[1].trim()
+            }
+        }
+        for (src in sources) {
+            val cleaned = stripBrandDigits(src)
+            if (cleaned.any(Char::isDigit)) {
+                return normalizeVersionTag(cleaned)
+            }
+        }
+        return normalizeVersionTag(sources.firstOrNull { it.isNotBlank() }.orEmpty())
     }
 
     private fun scoreApkAssetName(name: String): Int {
@@ -548,6 +913,7 @@ object GitHubUpdateManager {
 
         val req = Request.Builder()
             .url(downloadUrl)
+            .cacheControl(CacheControl.FORCE_NETWORK)
             .header("Accept", "application/octet-stream, application/vnd.android.package-archive, */*")
             .header("User-Agent", "WayStone39/${BuildConfig.VERSION_NAME} (Android)")
             .build()
@@ -684,12 +1050,6 @@ object GitHubUpdateManager {
         }
     }
 
-    private fun mapHttpError(code: Int): String = when (code) {
-        403, 429 -> "Limite richieste GitHub raggiunto temporaneamente ($code). Riprova più tardi."
-        in 500..599 -> "Server GitHub temporaneamente non disponibile ($code)."
-        else -> "Errore GitHub HTTP $code durante il controllo aggiornamenti."
-    }
-
     fun normalizeVersionTag(raw: String): String {
         val trimmed = raw.trim()
         val match = dottedVersionRegex.find(trimmed)
@@ -722,12 +1082,14 @@ object GitHubUpdateManager {
             val bv = bParts.getOrElse(i) { 0 }
             if (av != bv) return av.compareTo(bv)
         }
-        val aPre = normA.contains('-')
-        val bPre = normB.contains('-')
+        val aSuffix = if (normA.contains('-')) normA.substringAfter('-') else ""
+        val bSuffix = if (normB.contains('-')) normB.substringAfter('-') else ""
+        val aPre = aSuffix.isNotBlank() && preReleaseSuffixRegex.containsMatchIn(aSuffix)
+        val bPre = bSuffix.isNotBlank() && preReleaseSuffixRegex.containsMatchIn(bSuffix)
         return when {
             !aPre && bPre -> 1
             aPre && !bPre -> -1
-            aPre && bPre -> normA.substringAfter('-').compareTo(normB.substringAfter('-'), ignoreCase = true)
+            aPre && bPre -> aSuffix.compareTo(bSuffix, ignoreCase = true)
             else -> 0
         }
     }

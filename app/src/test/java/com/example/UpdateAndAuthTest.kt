@@ -296,4 +296,162 @@ class UpdateAndAuthTest {
         com.example.ai.configureAppCheck(appContext, null)
         assertNull(com.example.auth.safeFirebaseAuth(appContext))
     }
+
+    @Test
+    fun parseGradleAndVersionJson_detectsBranchVersionBumps() {
+        val ktsSample = """
+            android {
+                defaultConfig {
+                    applicationId = "com.aistudio.waystone39.k7m2x9"
+                    versionCode = 5
+                    versionName = "1.4"
+                }
+            }
+        """.trimIndent()
+        val ktsInfo = GitHubUpdateManager.parseGradleVersionInfo(ktsSample, branch = "main")
+        assertNotNull(ktsInfo)
+        assertEquals("1.4", ktsInfo!!.versionName)
+        assertEquals(5, ktsInfo.versionCode)
+        assertEquals("Ramo main", ktsInfo.sourceLabel)
+        assertTrue(GitHubUpdateManager.isCandidateNewer(ktsInfo, "1.3", 4))
+
+        val groovySample = """
+            defaultConfig {
+                versionCode 6
+                versionName '1.4.1'
+            }
+        """.trimIndent()
+        val groovyInfo = GitHubUpdateManager.parseGradleVersionInfo(groovySample, branch = "master")
+        assertNotNull(groovyInfo)
+        assertEquals("1.4.1", groovyInfo!!.versionName)
+        assertEquals(6, groovyInfo.versionCode)
+
+        val jsonSample = """
+            {
+              "versionName": "1.5",
+              "versionCode": 7,
+              "apkUrl": "https://github.com/susamogus5251/WayStone39/releases/download/v1.5/WayStone39-v1.5-release.apk",
+              "notes": "Hotfix mappe"
+            }
+        """.trimIndent()
+        val jsonInfo = GitHubUpdateManager.parseVersionJsonInfo(jsonSample, branch = "main")
+        assertNotNull(jsonInfo)
+        assertEquals("1.5", jsonInfo!!.versionName)
+        assertEquals(7, jsonInfo.versionCode)
+        assertTrue(jsonInfo.hasDirectApk)
+        assertTrue(GitHubUpdateManager.isCandidateNewer(jsonInfo, "1.3", 4))
+    }
+
+    @Test
+    fun selectBestCandidate_prefersHigherBranchOverOlderReleaseAndMergesSameVersionMetadata() {
+        val olderRelease = GitHubUpdateManager.parseReleaseObject(
+            JSONObject(
+                """
+                {
+                  "tag_name": "v1.2",
+                  "name": "WayStone39 1.2",
+                  "draft": false,
+                  "html_url": "https://github.com/susamogus5251/WayStone39/releases/tag/v1.2",
+                  "assets": [
+                    {
+                      "name": "WayStone39-v1.2-release.apk",
+                      "size": 12000000,
+                      "state": "uploaded",
+                      "content_type": "application/vnd.android.package-archive",
+                      "browser_download_url": "https://github.com/susamogus5251/WayStone39/releases/download/v1.2/WayStone39-v1.2-release.apk"
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        val newerBranch = GitHubUpdateManager.parseGradleVersionInfo(
+            "versionCode = 5\nversionName = \"1.4\"",
+            branch = "main"
+        )!!
+        val pickedBranch = GitHubUpdateManager.selectBestCandidate(listOf(olderRelease, newerBranch))
+        assertNotNull(pickedBranch)
+        assertEquals("1.4", pickedBranch!!.versionName)
+        assertEquals(5, pickedBranch.versionCode)
+        assertTrue(GitHubUpdateManager.isCandidateNewer(pickedBranch, "1.3", 4))
+
+        // When same version exists in both release (with APK + notes) and branch (with versionCode), merge both
+        val matchingRelease = GitHubUpdateManager.parseReleaseObject(
+            JSONObject(
+                """
+                {
+                  "tag_name": "v1.4",
+                  "name": "WayStone39 v1.4",
+                  "body": "Changelog ufficiale",
+                  "draft": false,
+                  "html_url": "https://github.com/susamogus5251/WayStone39/releases/tag/v1.4",
+                  "assets": [
+                    {
+                      "name": "WayStone39-v1.4-release.apk",
+                      "size": 14000000,
+                      "state": "uploaded",
+                      "content_type": "application/vnd.android.package-archive",
+                      "browser_download_url": "https://github.com/susamogus5251/WayStone39/releases/download/v1.4/WayStone39-v1.4-release.apk"
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        val merged = GitHubUpdateManager.selectBestCandidate(listOf(newerBranch, matchingRelease))
+        assertNotNull(merged)
+        assertEquals("1.4", merged!!.versionName)
+        assertEquals(5, merged.versionCode)
+        assertTrue(merged.hasDirectApk)
+        assertEquals("Changelog ufficiale", merged.notes)
+        assertEquals("Release GitHub", merged.sourceLabel)
+    }
+
+    @Test
+    fun versionComparison_handlesVersionCodeBumpNonVersionTagsAndHtmlTreeLinks() {
+        // Same versionName, higher versionCode counts as newer
+        val buildBump = GitHubUpdateManager.parseGradleVersionInfo(
+            "versionCode = 5\nversionName = \"1.3\"",
+            branch = "main"
+        )!!
+        assertTrue(GitHubUpdateManager.isCandidateNewer(buildBump, "1.3", 4))
+        assertFalse(GitHubUpdateManager.isCandidateNewer(buildBump, "1.3", 5))
+
+        // Non-prerelease suffix does not downgrade version; prerelease suffix does
+        assertEquals(0, GitHubUpdateManager.compareVersions("1.3-release", "1.3"))
+        assertTrue(GitHubUpdateManager.compareVersions("1.4-beta1", "1.4") < 0)
+        assertTrue(GitHubUpdateManager.compareVersions("1.4-beta1", "1.3") > 0)
+
+        // Tag named "latest" extracts dotted version from title/asset and avoids "WayStone39" false positive
+        val latestTagged = GitHubUpdateManager.parseReleaseObject(
+            JSONObject(
+                """
+                {
+                  "tag_name": "latest",
+                  "name": "WayStone39 Update",
+                  "draft": false,
+                  "assets": [
+                    {
+                      "name": "WayStone39-1.4-release.apk",
+                      "size": 13000000,
+                      "state": "uploaded",
+                      "content_type": "application/vnd.android.package-archive",
+                      "browser_download_url": "https://github.com/susamogus5251/WayStone39/releases/download/latest/WayStone39-1.4-release.apk"
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        assertEquals("1.4", latestTagged.versionName)
+        assertTrue(GitHubUpdateManager.isCandidateNewer(latestTagged, "1.3", 4))
+
+        val htmlWithTreeAndZip = """
+            <a href="/susamogus5251/WayStone39/tree/v1.4.2">v1.4.2</a>
+            <a href="/susamogus5251/WayStone39/archive/refs/tags/v1.4.0.zip">zip</a>
+        """.trimIndent()
+        val tagFromHtml = GitHubUpdateManager.parseTagsHtmlFallback(htmlWithTreeAndZip)
+        assertNotNull(tagFromHtml)
+        assertEquals("1.4.2", tagFromHtml!!.versionName)
+    }
 }

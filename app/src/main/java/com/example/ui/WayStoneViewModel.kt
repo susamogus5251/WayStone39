@@ -800,7 +800,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     )
                     if (isManual) {
                         _actionState.value = AsyncActionState.Success(
-                            "Nuova release ${result.release.tagName} trovata su GitHub."
+                            "Nuova versione ${result.release.tagName} trovata (${result.release.sourceLabel})."
                         )
                     }
                 }
