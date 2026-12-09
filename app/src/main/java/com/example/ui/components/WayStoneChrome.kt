@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -1346,6 +1348,7 @@ fun PersonalAiKeyDialog(
     val context = LocalContext.current
     var apiKeyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
     var revealKey by remember { mutableStateOf(false) }
+    var validationError by remember { mutableStateOf<String?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1413,16 +1416,44 @@ fun PersonalAiKeyDialog(
 
                 OutlinedTextField(
                     value = apiKeyInput,
-                    onValueChange = { apiKeyInput = it },
+                    onValueChange = {
+                        apiKeyInput = it
+                        validationError = null
+                    },
                     label = { Text("La tua Gemini API Key (AIza...)") },
                     singleLine = true,
+                    isError = validationError != null,
+                    supportingText = validationError?.let { err -> { Text(err) } },
                     visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
-                        IconButton(onClick = { revealKey = !revealKey }) {
-                            Icon(
-                                imageVector = if (revealKey) AppIcons.VisibilityOff else AppIcons.Visibility,
-                                contentDescription = if (revealKey) "Nascondi chiave" else "Mostra chiave"
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    val pasted = clipboard?.primaryClip
+                                        ?.takeIf { it.itemCount > 0 }
+                                        ?.getItemAt(0)
+                                        ?.coerceToText(context)
+                                        ?.toString()
+                                        ?.trim()
+                                        .orEmpty()
+                                    if (pasted.isBlank()) {
+                                        validationError = "Appunti vuoti: copia prima la tua API key."
+                                    } else {
+                                        apiKeyInput = pasted
+                                        validationError = null
+                                    }
+                                },
+                                modifier = Modifier.testTag("dialog_paste_api_key_button")
+                            ) {
+                                Text("Incolla", softWrap = false)
+                            }
+                            IconButton(onClick = { revealKey = !revealKey }) {
+                                Icon(
+                                    imageVector = if (revealKey) AppIcons.VisibilityOff else AppIcons.Visibility,
+                                    contentDescription = if (revealKey) "Nascondi chiave" else "Mostra chiave"
+                                )
+                            }
                         }
                     },
                     modifier = Modifier
@@ -1444,7 +1475,14 @@ fun PersonalAiKeyDialog(
                         Text("Annulla")
                     }
                     Button(
-                        onClick = { onSave(apiKeyInput.trim()) },
+                        onClick = {
+                            val cleaned = apiKeyInput.trim()
+                            if (cleaned.length < 15) {
+                                validationError = "Inserisci una Gemini API Key valida (oppure usa Rimuovi)."
+                            } else {
+                                onSave(cleaned)
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.testTag("save_personal_ai_key_button")
                     ) {

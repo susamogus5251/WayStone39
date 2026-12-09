@@ -30,6 +30,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
 import com.example.auth.GoogleAuthGateScreen
 import com.example.auth.LoginRequiredForAiDialog
+import com.example.auth.PersonalApiKeySetupScreen
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import com.example.auth.attemptAutoSignIn
@@ -37,6 +38,7 @@ import com.example.auth.safeFirebaseAuth
 import com.example.auth.signOutGoogleAccount
 import com.example.notifications.WayStoneNotificationHelper
 import com.example.overlay.FloatingNavOverlayService
+import com.example.ui.ApiKeySetupStage
 import com.example.ui.AsyncActionState
 import com.example.ui.NavSection
 import com.example.ui.WayStoneViewModel
@@ -210,11 +212,49 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    val setupStage by vm.apiKeySetupStage.collectAsStateWithLifecycle()
+                    val userEmail by vm.currentUserEmail.collectAsStateWithLifecycle()
+                    val userDisplayName by vm.currentUserDisplayName.collectAsStateWithLifecycle()
+
                     WayStoneTheme(darkTheme = prefs.isDarkMode) {
-                        WayStoneApp(
-                            viewModel = vm,
-                            onResetSkipLogin = { skippedLogin = false }
-                        )
+                        when (setupStage) {
+                            ApiKeySetupStage.Loading -> {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.background,
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        CircularProgressIndicator()
+                                    }
+                                }
+                            }
+                            ApiKeySetupStage.NeedsInput -> {
+                                BackHandler {
+                                    vm.skipPersonalApiKeySetup()
+                                }
+                                PersonalApiKeySetupScreen(
+                                    userEmail = userEmail,
+                                    userDisplayName = userDisplayName,
+                                    onSaveApiKey = { key -> vm.completeSetupWithPersonalApiKey(key) },
+                                    onSkipForNow = { vm.skipPersonalApiKeySetup() },
+                                    onSwitchGoogleAccount = {
+                                        skippedLogin = false
+                                        signOutGoogleAccount(credentialManager, scope) {
+                                            currentUser = null
+                                        }
+                                    }
+                                )
+                            }
+                            ApiKeySetupStage.Ready -> {
+                                WayStoneApp(
+                                    viewModel = vm,
+                                    onResetSkipLogin = { skippedLogin = false }
+                                )
+                            }
+                        }
                     }
                 }
             }

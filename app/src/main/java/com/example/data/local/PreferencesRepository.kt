@@ -66,6 +66,7 @@ class PreferencesRepository(private val context: Context) {
         val LATEST_RELEASE_URL = stringPreferencesKey("latest_release_url")
 
         fun personalAiKeyForUser(uid: String) = stringPreferencesKey("personal_ai_key_$uid")
+        fun personalAiSetupDoneForUser(uid: String) = booleanPreferencesKey("personal_ai_setup_done_$uid")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -99,12 +100,28 @@ class PreferencesRepository(private val context: Context) {
         if (uid.isBlank()) "" else prefs[Keys.personalAiKeyForUser(uid)].orEmpty()
     }
 
+    fun observePersonalApiKeySetupDone(uid: String): Flow<Boolean> = context.dataStore.data.map { prefs ->
+        if (uid.isBlank()) true else prefs[Keys.personalAiSetupDoneForUser(uid)] ?: false
+    }
+
     suspend fun setPersonalApiKey(uid: String, apiKey: String) {
         if (uid.isBlank()) return
         val cleaned = apiKey.trim()
         context.dataStore.edit { prefs ->
             val key = Keys.personalAiKeyForUser(uid)
-            if (cleaned.isEmpty()) prefs.remove(key) else prefs[key] = cleaned
+            if (cleaned.isEmpty()) {
+                prefs.remove(key)
+            } else {
+                prefs[key] = cleaned
+                prefs[Keys.personalAiSetupDoneForUser(uid)] = true
+            }
+        }
+    }
+
+    suspend fun markPersonalApiKeySetupDone(uid: String, done: Boolean = true) {
+        if (uid.isBlank()) return
+        context.dataStore.edit { prefs ->
+            prefs[Keys.personalAiSetupDoneForUser(uid)] = done
         }
     }
 

@@ -105,6 +105,12 @@ sealed interface AsyncActionState {
     data class Error(val message: String) : AsyncActionState
 }
 
+sealed interface ApiKeySetupStage {
+    data object Loading : ApiKeySetupStage
+    data object NeedsInput : ApiKeySetupStage
+    data object Ready : ApiKeySetupStage
+}
+
 data class PendingContactSuggestion(
     val name: String,
     val phoneNumber: String,
@@ -273,6 +279,31 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     val hasPersonalApiKey: StateFlow<Boolean> = personalApiKey
         .map { it.isNotBlank() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val apiKeySetupStage: StateFlow<ApiKeySetupStage> = authUserFlow
+        .map { it?.uid.orEmpty() }
+        .distinctUntilChanged()
+        .flatMapLatest { uid ->
+            if (uid.isBlank()) {
+                flowOf(ApiKeySetupStage.Ready)
+            } else {
+                combine(
+                    prefsRepo.observePersonalApiKey(uid),
+                    prefsRepo.observePersonalApiKeySetupDone(uid)
+                ) { key, setupDone ->
+                    if (key.isNotBlank() || setupDone) {
+                        ApiKeySetupStage.Ready
+                    } else {
+                        ApiKeySetupStage.NeedsInput
+                    }
+                }
+            }
+        }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            if (firebaseAuth?.currentUser?.uid.isNullOrBlank()) ApiKeySetupStage.Ready else ApiKeySetupStage.Loading
+        )
 
     private val _showPersonalKeyDialog = MutableStateFlow(false)
     val showPersonalKeyDialog: StateFlow<Boolean> = _showPersonalKeyDialog.asStateFlow()
@@ -660,6 +691,27 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             } else {
                 AsyncActionState.Success("Chiave Google AI Studio rimossa.")
             }
+        }
+    }
+
+    fun completeSetupWithPersonalApiKey(apiKey: String) {
+        val uid = firebaseAuth?.currentUser?.uid.orEmpty()
+        if (uid.isBlank()) return
+        val cleaned = apiKey.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            prefsRepo.setPersonalApiKey(uid, cleaned)
+            prefsRepo.markPersonalApiKeySetupDone(uid, true)
+            _showPersonalKeyDialog.value = false
+            _actionState.value = AsyncActionState.Success("Chiave Google AI Studio salvata per il tuo account Google.")
+        }
+    }
+
+    fun skipPersonalApiKeySetup() {
+        val uid = firebaseAuth?.currentUser?.uid.orEmpty()
+        if (uid.isBlank()) return
+        viewModelScope.launch {
+            prefsRepo.markPersonalApiKeySetupDone(uid, true)
         }
     }
 

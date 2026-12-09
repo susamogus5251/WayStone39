@@ -5,11 +5,14 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import com.example.auth.findActivity
+import com.example.data.local.PreferencesRepository
 import com.example.data.local.UserPreferences
 import com.example.data.local.WayStoneRepository
 import com.example.ui.AutoArchiveScheduler
 import com.example.update.GitHubUpdateManager
 import com.example.update.UpdateSchedulerHelper
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -591,5 +594,34 @@ class UpdateAndAuthTest {
         )
         assertTrue(merged.fallbackApkUrls.contains(branchInfo.apkDownloadUrl))
         assertEquals(2, merged.apkParts.size)
+    }
+
+    @Test
+    fun buildConfig_hasNoBundledDeveloperGeminiApiKey() {
+        val fieldNames = BuildConfig::class.java.declaredFields.map { it.name }
+        assertFalse(fieldNames.contains("GEMINI_API_KEY"))
+        assertFalse(fieldNames.contains("GOOGLE_API_KEY"))
+    }
+
+    @Test
+    fun personalApiKeySetup_persistsKeyAndSkipPerUserAccount() = runBlocking {
+        val appContext: Context = RuntimeEnvironment.getApplication()
+        val repo = PreferencesRepository(appContext)
+        val uidA = "user_setup_a_${System.nanoTime()}"
+        val uidB = "user_setup_b_${System.nanoTime()}"
+
+        assertFalse(repo.observePersonalApiKeySetupDone(uidA).first())
+        assertEquals("", repo.observePersonalApiKey(uidA).first())
+
+        // Saving a personal key marks setup done automatically for that UID
+        repo.setPersonalApiKey(uidA, "AIzaSyTestUserKey123456789")
+        assertTrue(repo.observePersonalApiKeySetupDone(uidA).first())
+        assertEquals("AIzaSyTestUserKey123456789", repo.observePersonalApiKey(uidA).first())
+
+        // User B remains isolated and prompts setup until skipped or saved
+        assertFalse(repo.observePersonalApiKeySetupDone(uidB).first())
+        repo.markPersonalApiKeySetupDone(uidB, true)
+        assertTrue(repo.observePersonalApiKeySetupDone(uidB).first())
+        assertEquals("", repo.observePersonalApiKey(uidB).first())
     }
 }
