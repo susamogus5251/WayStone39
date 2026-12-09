@@ -849,7 +849,7 @@ fun WayStoneDrawerContent(
                                 modifier = Modifier.testTag("drawer_check_updates_now_button")
                             ) {
                                 Text(
-                                    text = if (updateCheckState is UpdateCheckState.UpdateAvailable) "Apri" else "Verifica",
+                                    text = if (updateCheckState is UpdateCheckState.UpdateAvailable) "Aggiorna" else "Verifica",
                                     softWrap = false,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -1695,6 +1695,11 @@ fun AppUpdateDialog(
                                         }
 
                                         is UpdateInstallState.ReadyToInstall -> {
+                                            Text(
+                                                text = "APK verificato. Se l'installer Android non compare automaticamente, tocca sotto:",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                             Button(
                                                 onClick = onRetryInstallApk,
                                                 shape = RoundedCornerShape(10.dp),

@@ -770,10 +770,23 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun checkForUpdatesManually() {
-        checkForUpdates(isManual = true)
+        checkForUpdates(isManual = true, autoInstallIfAvailable = false)
     }
 
-    private fun checkForUpdates(isManual: Boolean) {
+    fun checkAndAutoInstallUpdates(hostContext: Context = getApplication()) {
+        val current = _updateCheckState.value
+        if (current is UpdateCheckState.UpdateAvailable && current.release.hasDirectApk) {
+            downloadAndInstallUpdate(hostContext)
+            return
+        }
+        checkForUpdates(isManual = true, autoInstallIfAvailable = true, hostContext = hostContext)
+    }
+
+    private fun checkForUpdates(
+        isManual: Boolean,
+        autoInstallIfAvailable: Boolean = false,
+        hostContext: Context = getApplication()
+    ) {
         updateCheckJob?.cancel()
         updateCheckJob = viewModelScope.launch {
             _updateInstallState.value = UpdateInstallState.Idle
@@ -798,7 +811,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         versionLabel = result.release.tagName.ifBlank { result.release.versionName },
                         releaseUrl = result.release.htmlUrl
                     )
-                    if (isManual) {
+                    if (autoInstallIfAvailable && result.release.hasDirectApk) {
+                        downloadAndInstallUpdate(hostContext)
+                    } else if (isManual) {
                         _actionState.value = AsyncActionState.Success(
                             "Nuova versione ${result.release.tagName} trovata (${result.release.sourceLabel})."
                         )
@@ -830,7 +845,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun downloadAndInstallUpdate() {
+    fun downloadAndInstallUpdate(hostContext: Context = getApplication()) {
         val currentCheck = _updateCheckState.value as? UpdateCheckState.UpdateAvailable ?: return
         val release = currentCheck.release
         val app = getApplication<Application>()
@@ -861,9 +876,19 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
 
+                val compatibilityError = GitHubUpdateManager.inspectDownloadedApkCompatibility(app, apkFile)
+                if (compatibilityError != null) {
+                    apkFile.delete()
+                    _updateInstallState.value = UpdateInstallState.Error(
+                        message = compatibilityError,
+                        release = release
+                    )
+                    return@launch
+                }
+
                 if (GitHubUpdateManager.canRequestPackageInstalls(app)) {
                     _updateInstallState.value = UpdateInstallState.ReadyToInstall(release, apkFile.absolutePath)
-                    val launched = GitHubUpdateManager.launchApkInstaller(app, apkFile)
+                    val launched = GitHubUpdateManager.launchApkInstaller(hostContext, apkFile)
                     if (!launched) {
                         _updateInstallState.value = UpdateInstallState.Error(
                             message = "Impossibile avviare l'installer Android. Prova ad aprire la release su GitHub.",
@@ -888,7 +913,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun onUnknownSourcesPermissionReturned() {
+    fun onUnknownSourcesPermissionReturned(hostContext: Context = getApplication()) {
         val app = getApplication<Application>()
         val state = _updateInstallState.value
         val (release, apkPath) = when (state) {
@@ -899,12 +924,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         val apkFile = java.io.File(apkPath)
         if (!apkFile.exists()) {
             _updateInstallState.value = UpdateInstallState.Idle
-            downloadAndInstallUpdate()
+            downloadAndInstallUpdate(hostContext)
             return
         }
         if (GitHubUpdateManager.canRequestPackageInstalls(app)) {
             _updateInstallState.value = UpdateInstallState.ReadyToInstall(release, apkPath)
-            val launched = GitHubUpdateManager.launchApkInstaller(app, apkFile)
+            val launched = GitHubUpdateManager.launchApkInstaller(hostContext, apkFile)
             if (!launched) {
                 _updateInstallState.value = UpdateInstallState.Error(
                     message = "Impossibile avviare l'installer Android.",
@@ -916,16 +941,16 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun retryInstallApk() {
+    fun retryInstallApk(hostContext: Context = getApplication()) {
         val app = getApplication<Application>()
         val state = _updateInstallState.value as? UpdateInstallState.ReadyToInstall ?: return
         val apkFile = java.io.File(state.apkFilePath)
         if (!apkFile.exists()) {
-            downloadAndInstallUpdate()
+            downloadAndInstallUpdate(hostContext)
             return
         }
         if (GitHubUpdateManager.canRequestPackageInstalls(app)) {
-            val launched = GitHubUpdateManager.launchApkInstaller(app, apkFile)
+            val launched = GitHubUpdateManager.launchApkInstaller(hostContext, apkFile)
             if (!launched) {
                 _updateInstallState.value = UpdateInstallState.Error(
                     message = "Impossibile avviare l'installer Android.",

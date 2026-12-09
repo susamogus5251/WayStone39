@@ -22,6 +22,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
@@ -55,6 +58,7 @@ import com.example.ui.screens.ScannerCode39Screen
 import com.example.ui.theme.WayStoneTheme
 import com.example.update.GitHubUpdateManager
 import com.example.update.UpdateCheckState
+import com.example.update.UpdateInstallState
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
 import com.example.util.WayStoneSoundController
@@ -190,9 +194,7 @@ class MainActivity : ComponentActivity() {
                         if (latestIntentState?.getBooleanExtra(WayStoneNotificationHelper.EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
                             latestIntentState?.removeExtra(WayStoneNotificationHelper.EXTRA_OPEN_UPDATE_DIALOG)
                             vm.openUpdateDialog()
-                            if (vm.updateCheckState.value is UpdateCheckState.Idle) {
-                                vm.checkForUpdatesManually()
-                            }
+                            vm.checkAndAutoInstallUpdates(activityContext)
                         }
                         if (latestIntentState?.getBooleanExtra(FloatingNavOverlayService.EXTRA_REQUEST_MIC_PERMISSION, false) == true) {
                             latestIntentState?.removeExtra(FloatingNavOverlayService.EXTRA_REQUEST_MIC_PERMISSION)
@@ -262,7 +264,20 @@ fun WayStoneApp(
     val installPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        viewModel.onUnknownSourcesPermissionReturned()
+        viewModel.onUnknownSourcesPermissionReturned(context)
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, updateInstallState) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                updateInstallState is UpdateInstallState.NeedsUnknownSourcesPermission
+            ) {
+                viewModel.onUnknownSourcesPermissionReturned(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -430,7 +445,16 @@ fun WayStoneApp(
                             viewModel.openUpdateDialog()
                         },
                         onCheckUpdatesNow = {
-                            viewModel.checkForUpdatesManually()
+                            val current = updateCheckState
+                            if (current is UpdateCheckState.UpdateAvailable) {
+                                scope.launch { drawerState.close() }
+                                viewModel.openUpdateDialog()
+                                if (current.release.hasDirectApk) {
+                                    viewModel.downloadAndInstallUpdate(context)
+                                }
+                            } else {
+                                viewModel.checkForUpdatesManually()
+                            }
                         },
                         onDismissDrawerTutorial = { viewModel.markTutorialSeen(AppTutorial.DRAWER_INTRO.id) },
                         onSkipAllTutorials = { viewModel.skipAllTutorials() },
@@ -586,13 +610,13 @@ fun WayStoneApp(
                 updateCheckState = updateCheckState,
                 updateInstallState = updateInstallState,
                 onCheckNow = { viewModel.checkForUpdatesManually() },
-                onDownloadAndInstall = { viewModel.downloadAndInstallUpdate() },
+                onDownloadAndInstall = { viewModel.downloadAndInstallUpdate(context) },
                 onGrantInstallPermissionAndInstall = {
                     installPermissionLauncher.launch(
                         GitHubUpdateManager.buildInstallPermissionIntent(context)
                     )
                 },
-                onRetryInstallApk = { viewModel.retryInstallApk() },
+                onRetryInstallApk = { viewModel.retryInstallApk(context) },
                 onSaveSchedule = { enabled, frequencyHours, hour, minute ->
                     viewModel.setUpdateSchedule(enabled, frequencyHours, hour, minute)
                 },

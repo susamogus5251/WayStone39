@@ -1,0 +1,78 @@
+name: Build & Publish WayStone39 APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Restore debug keystore from repository base64
+        run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+
+      - name: Extract app version from Gradle config
+        id: version
+        run: |
+          VER_NAME=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VER_CODE=$(grep -oE 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          echo "versionName=$VER_NAME" >> "$GITHUB_OUTPUT"
+          echo "versionCode=$VER_CODE" >> "$GITHUB_OUTPUT"
+          echo "tagName=v$VER_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Build downloadable APK
+        env:
+          KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ] && [ -n "${{ secrets.STORE_PASSWORD }}" ] && [ -n "${{ secrets.KEY_PASSWORD }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > my-upload-key.jks
+            ./gradlew :app:assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk "dist/WayStone39-v${{ steps.version.outputs.versionName }}-release.apk"
+            cp app/build/outputs/apk/release/app-release.apk "dist/WayStone39-latest.apk"
+          else
+            ./gradlew :app:assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/WayStone39-v${{ steps.version.outputs.versionName }}.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/WayStone39-latest.apk"
+          fi
+          (cd dist && sha256sum *.apk > checksums.txt)
+
+      - name: Publish GitHub Release with downloadable APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tagName }}
+          name: WayStone39 ${{ steps.version.outputs.tagName }} (build ${{ steps.version.outputs.versionCode }})
+          body: |
+            Pacchetto APK scaricabile automaticamente dall'updater in-app di WayStone39.
+            - Versione: ${{ steps.version.outputs.versionName }} (build ${{ steps.version.outputs.versionCode }})
+          files: |
+            dist/*.apk
+            dist/checksums.txt
+          make_latest: true

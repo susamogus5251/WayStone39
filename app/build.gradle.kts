@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.security.MessageDigest
+import java.util.Locale
 
 plugins {
   alias(libs.plugins.android.application)
@@ -163,3 +165,73 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }
+
+abstract class PackageDownloadableApkTask : DefaultTask() {
+  @get:Input abstract val verName: Property<String>
+  @get:Input abstract val verCode: Property<Int>
+  @get:InputFile abstract val sourceApk: RegularFileProperty
+  @get:OutputDirectory abstract val releasesOutputDir: DirectoryProperty
+  @get:OutputFile abstract val versionManifestFile: RegularFileProperty
+
+  @TaskAction
+  fun packageApk() {
+    val apk = sourceApk.get().asFile
+    require(apk.exists()) { "Built APK not found at ${apk.absolutePath}" }
+
+    val releasesDir = releasesOutputDir.get().asFile.apply { mkdirs() }
+    releasesDir.listFiles()
+      ?.filter { it.extension.equals("apk", ignoreCase = true) }
+      ?.forEach { it.delete() }
+
+    val vName = verName.get()
+    val vCode = verCode.get()
+    val apkFileName = "WayStone39-v$vName.apk"
+    val targetApk = File(releasesDir, apkFileName)
+    apk.copyTo(targetApk, overwrite = true)
+
+    val digest = MessageDigest.getInstance("SHA-256")
+    targetApk.inputStream().use { input ->
+      val buf = ByteArray(16 * 1024)
+      while (true) {
+        val read = input.read(buf)
+        if (read <= 0) break
+        digest.update(buf, 0, read)
+      }
+    }
+    val sha256 = digest.digest().joinToString("") { b -> "%02x".format(b) }
+    val sizeBytes = targetApk.length()
+    val sizeMb = String.format(Locale.US, "%.2f", sizeBytes / (1024.0 * 1024.0))
+
+    val versionJson = """
+      {
+        "versionName": "$vName",
+        "versionCode": $vCode,
+        "tagName": "v$vName",
+        "title": "WayStone39 v$vName",
+        "notes": "Aggiornamento WayStone39 v$vName pronto per il download e installazione automatica.",
+        "apkUrl": "releases/$apkFileName",
+        "releaseUrl": "https://github.com/susamogus5251/WayStone39/releases/latest",
+        "apkSizeBytes": $sizeBytes,
+        "apkSha256": "$sha256"
+      }
+    """.trimIndent() + "\n"
+    versionManifestFile.get().asFile.writeText(versionJson)
+    logger.lifecycle("Bundled downloadable APK: releases/$apkFileName ($sizeMb MB, sha256=$sha256)")
+  }
+}
+
+val appVerName = android.defaultConfig.versionName ?: "1.0"
+val appVerCode = android.defaultConfig.versionCode ?: 1
+
+tasks.register<PackageDownloadableApkTask>("packageDownloadableApk") {
+  group = "distribution"
+  description = "Assembles and bundles a cleanly named downloadable APK and version.json manifest."
+  dependsOn("assembleDebug")
+  verName.set(appVerName)
+  verCode.set(appVerCode)
+  sourceApk.set(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
+  releasesOutputDir.set(rootProject.layout.projectDirectory.dir("releases"))
+  versionManifestFile.set(rootProject.layout.projectDirectory.file("version.json"))
+}
+
+

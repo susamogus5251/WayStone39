@@ -1,7 +1,9 @@
 package com.example.update
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -10,6 +12,7 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.example.BuildConfig
 import com.example.ai.AppNetwork
+import com.example.auth.findActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -347,14 +350,17 @@ object GitHubUpdateManager {
 
             val base = selectBestCandidate(listOfNotNull(gradleParsed, jsonParsed)) ?: continue
 
-            // If there is no APK yet, check if an APK file was pushed directly into the git tree
-            if (!base.hasDirectApk && allowTreeApi) {
-                val repoApk = findApkInRepoTree(branch, currentVersion)
-                if (repoApk != null) {
+            // If there is no APK yet, check git tree or canonical raw APK paths on the branch
+            if (!base.hasDirectApk) {
+                val repoApk = if (allowTreeApi) {
+                    findApkInRepoTree(branch, base.versionName, currentVersion)
+                } else null
+                val directApk = repoApk ?: probeDirectRepoApk(branch, base.versionName, currentVersion)
+                if (directApk != null) {
                     return base.copy(
-                        apkDownloadUrl = repoApk.first,
-                        apkAssetName = repoApk.second,
-                        apkSizeBytes = repoApk.third,
+                        apkDownloadUrl = directApk.first,
+                        apkAssetName = directApk.second,
+                        apkSizeBytes = directApk.third,
                         assetCount = maxOf(base.assetCount, 1)
                     )
                 }
@@ -364,7 +370,11 @@ object GitHubUpdateManager {
         return null
     }
 
-    private fun findApkInRepoTree(branch: String, currentVersion: String): Triple<String, String, Long>? {
+    private fun findApkInRepoTree(
+        branch: String,
+        targetVersion: String,
+        currentVersion: String
+    ): Triple<String, String, Long>? {
         val treeUrl = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/git/trees/$branch?recursive=1"
         val (code, body) = runCatching { executeGitHubGet(treeUrl, currentVersion) }.getOrNull() ?: return null
         if (code != 200 || body.isNullOrBlank()) return null
@@ -377,17 +387,62 @@ object GitHubUpdateManager {
             val path = item.optString("path").trim()
             if (!path.endsWith(".apk", ignoreCase = true)) continue
             val name = path.substringAfterLast('/')
+            val fileVer = extractApkFileVersion(name)
+            if (fileVer.isNotBlank() && targetVersion.isNotBlank() &&
+                compareVersions(fileVer, targetVersion) != 0
+            ) {
+                // Skip APKs explicitly tagged with a different version than the target branch version
+                continue
+            }
             apks += TreeApk(
                 path = path,
                 name = name,
                 size = item.optLong("size", 0L).coerceAtLeast(0L),
-                score = scoreApkAssetName(name)
+                score = scoreApkAssetName(name, targetVersion)
             )
         }
         val best = apks.maxWithOrNull(compareBy<TreeApk> { it.score }.thenBy { it.size }) ?: return null
         val encodedPath = best.path.split('/').joinToString("/") { Uri.encode(it) }
         val rawUrl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/$encodedPath"
         return Triple(rawUrl, best.name, best.size)
+    }
+
+    private fun probeDirectRepoApk(
+        branch: String,
+        targetVersion: String,
+        currentVersion: String
+    ): Triple<String, String, Long>? {
+        val cleanVer = normalizeVersionTag(targetVersion)
+        val candidatePaths = buildList {
+            if (cleanVer.isNotBlank()) {
+                add("releases/WayStone39-v$cleanVer.apk")
+                add("releases/WayStone39-$cleanVer.apk")
+                add("WayStone39-v$cleanVer.apk")
+            }
+            add("releases/WayStone39-latest.apk")
+            add(".build-outputs/app-debug.apk")
+        }
+        for (relPath in candidatePaths) {
+            val encodedPath = relPath.split('/').joinToString("/") { Uri.encode(it) }
+            val rawUrl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/$encodedPath"
+            val req = Request.Builder()
+                .url(rawUrl)
+                .head()
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("User-Agent", "WayStone39/$currentVersion (Android)")
+                .build()
+            val hit = runCatching {
+                AppNetwork.baseClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                    if ("text/html" in contentType) return@use null
+                    val size = resp.header("Content-Length")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                    Triple(rawUrl, relPath.substringAfterLast('/'), size)
+                }
+            }.getOrNull()
+            if (hit != null) return hit
+        }
+        return null
     }
 
     fun parseGradleVersionInfo(gradleText: String, branch: String = "main"): GitHubReleaseInfo? {
@@ -422,10 +477,19 @@ object GitHubUpdateManager {
             val verCode = obj.optInt("versionCode", 0)
             if (rawVer.isBlank() && verCode <= 0) return null
             val normVer = normalizeVersionTag(rawVer.ifBlank { verCode.toString() })
-            val apkUrl = obj.optString("apkUrl", "")
+            val rawApkUrl = obj.optString("apkUrl", "")
                 .ifBlank { obj.optString("downloadUrl", "") }
                 .ifBlank { obj.optString("apkDownloadUrl", "") }
                 .trim()
+            val apkUrl = when {
+                rawApkUrl.isBlank() -> ""
+                rawApkUrl.startsWith("http://", ignoreCase = true) ||
+                    rawApkUrl.startsWith("https://", ignoreCase = true) -> rawApkUrl
+                else -> {
+                    val cleanRel = rawApkUrl.trimStart('/').split('/').joinToString("/") { Uri.encode(it) }
+                    "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/$cleanRel"
+                }
+            }
             val releaseUrl = obj.optString("releaseUrl", "")
                 .ifBlank { obj.optString("htmlUrl", "") }
                 .ifBlank { "$REPO_URL/tree/$branch" }
@@ -462,8 +526,19 @@ object GitHubUpdateManager {
         val matchingSameVersion = valid.filter {
             compareVersions(it.versionName, best.versionName) == 0
         }
-        val bestApkSource = matchingSameVersion.firstOrNull { it.hasDirectApk }
+        val bestApkSource = matchingSameVersion
+            .filter { it.hasDirectApk }
+            .maxByOrNull { rankApkCandidate(it, best.versionName) }
         val maxVersionCode = matchingSameVersion.maxOfOrNull { it.versionCode } ?: best.versionCode
+
+        val chosenApkUrl = bestApkSource?.apkDownloadUrl?.ifBlank { best.apkDownloadUrl } ?: best.apkDownloadUrl
+        val chosenApkName = bestApkSource?.apkAssetName?.ifBlank { best.apkAssetName } ?: best.apkAssetName
+        val chosenApkSize = if ((bestApkSource?.apkSizeBytes ?: 0L) > 0L) {
+            bestApkSource!!.apkSizeBytes
+        } else {
+            best.apkSizeBytes
+        }
+        val chosenSha256 = bestApkSource?.apkSha256?.ifBlank { best.apkSha256 } ?: best.apkSha256
 
         return best.copy(
             versionCode = maxOf(best.versionCode, maxVersionCode),
@@ -472,12 +547,21 @@ object GitHubUpdateManager {
             htmlUrl = bestApkSource?.htmlUrl?.ifBlank { best.htmlUrl } ?: best.htmlUrl,
             publishedAt = best.publishedAt.ifBlank { bestApkSource?.publishedAt.orEmpty() },
             sourceLabel = bestApkSource?.sourceLabel?.ifBlank { best.sourceLabel } ?: best.sourceLabel,
-            apkDownloadUrl = best.apkDownloadUrl.ifBlank { bestApkSource?.apkDownloadUrl.orEmpty() },
-            apkAssetName = best.apkAssetName.ifBlank { bestApkSource?.apkAssetName.orEmpty() },
-            apkSizeBytes = if (best.apkSizeBytes > 0L) best.apkSizeBytes else bestApkSource?.apkSizeBytes ?: 0L,
-            apkSha256 = best.apkSha256.ifBlank { bestApkSource?.apkSha256.orEmpty() },
+            apkDownloadUrl = chosenApkUrl,
+            apkAssetName = chosenApkName,
+            apkSizeBytes = chosenApkSize,
+            apkSha256 = chosenSha256,
             assetCount = maxOf(best.assetCount, bestApkSource?.assetCount ?: 0)
         )
+    }
+
+    private fun rankApkCandidate(candidate: GitHubReleaseInfo, targetVersion: String): Int {
+        var rank = scoreApkAssetName(candidate.apkAssetName, targetVersion)
+        if ("/releases/download/" in candidate.apkDownloadUrl) rank += 400
+        if (candidate.apkSha256.isNotBlank()) rank += 200
+        if (candidate.notes.isNotBlank()) rank += 40
+        if (candidate.apkSizeBytes > 0L) rank += 20
+        return rank
     }
 
     private fun compareCandidates(a: GitHubReleaseInfo, b: GitHubReleaseInfo): Int {
@@ -608,7 +692,10 @@ object GitHubUpdateManager {
         releaseUrl: String,
         html: String
     ): GitHubReleaseInfo {
-        val apkRegex = Regex("""href=["']([^"']*?/$REPO_OWNER/$REPO_NAME/releases/download/[^"']+\.apk)["']""", RegexOption.IGNORE_CASE)
+        val apkRegex = Regex(
+            """href=["']([^"']*?/$REPO_OWNER/$REPO_NAME/releases/download/[^"']+\.apk(?:\?[^"']*)?)["']""",
+            RegexOption.IGNORE_CASE
+        )
         val candidates = apkRegex.findAll(html).map { match ->
             val rawPath = match.groupValues[1]
             val fullUrl = if (rawPath.startsWith("http", ignoreCase = true)) {
@@ -620,7 +707,7 @@ object GitHubUpdateManager {
             fullUrl to fileName
         }.toList()
 
-        val bestApk = candidates.maxByOrNull { (_, name) -> scoreApkAssetName(name) }
+        val bestApk = candidates.maxByOrNull { (_, name) -> scoreApkAssetName(name, tagName) }
         val resolvedVersion = extractBestVersionFromCandidates(
             tagName,
             bestApk?.second.orEmpty()
@@ -808,13 +895,25 @@ object GitHubUpdateManager {
         return normalizeVersionTag(sources.firstOrNull { it.isNotBlank() }.orEmpty())
     }
 
-    private fun scoreApkAssetName(name: String): Int {
+    private fun extractApkFileVersion(name: String): String {
+        val cleaned = stripBrandDigits(name)
+        return dottedVersionRegex.find(cleaned)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    }
+
+    private fun scoreApkAssetName(name: String, expectedVersion: String = ""): Int {
         val lower = name.lowercase()
         var score = 0
+        if (expectedVersion.isNotBlank()) {
+            val fileVer = extractApkFileVersion(name)
+            if (fileVer.isNotBlank()) {
+                score += if (compareVersions(fileVer, expectedVersion) == 0) 300 else -250
+            }
+        }
+        if ("latest" in lower) score += 120
         if ("release" in lower) score += 100
         if ("waystone" in lower) score += 40
         if ("universal" in lower || "arm64" in lower) score += 20
-        if ("debug" in lower || "androidtest" in lower) score -= 80
+        if ("debug" in lower || "androidtest" in lower) score -= 25
         if ("unsigned" in lower) score -= 50
         return score
     }
@@ -1025,6 +1124,40 @@ object GitHubUpdateManager {
         }
     }
 
+    @Suppress("DEPRECATION")
+    fun inspectDownloadedApkCompatibility(context: Context, apkFile: File): String? {
+        if (!apkFile.exists()) return "File APK non trovato."
+        val archiveInfo = try {
+            context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_META_DATA)
+        } catch (_: Exception) {
+            null
+        } ?: return null // Null in unit-test stubs or when OS defers metadata parsing
+
+        val archivePkg = archiveInfo.packageName.orEmpty()
+        if (archivePkg.isNotBlank() && archivePkg != context.packageName) {
+            return "L'APK scaricato appartiene al pacchetto $archivePkg invece che a ${context.packageName}."
+        }
+        val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archiveInfo.longVersionCode
+        } else {
+            archiveInfo.versionCode.toLong()
+        }
+        val installedCode = try {
+            val installedInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                installedInfo.longVersionCode
+            } else {
+                installedInfo.versionCode.toLong()
+            }
+        } catch (_: Exception) {
+            BuildConfig.VERSION_CODE.toLong()
+        }
+        if (archiveCode > 0L && installedCode > 0L && archiveCode < installedCode) {
+            return "L'APK scaricato ha una build precedente ($archiveCode < $installedCode) e non può sostituire l'app attuale."
+        }
+        return null
+    }
+
     fun buildInstallApkIntent(context: Context, apkFile: File): Intent {
         val apkUri = FileProvider.getUriForFile(
             context,
@@ -1033,16 +1166,46 @@ object GitHubUpdateManager {
         )
         return Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(apkUri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("WayStone39 Update APK", apkUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (context.findActivity() == null) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
         }
     }
 
+    @Suppress("DEPRECATION")
     fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        if (!apkFile.exists() || !apkFile.isFile) return false
         return try {
-            val intent = buildInstallApkIntent(context, apkFile)
-            context.startActivity(intent)
+            val viewIntent = buildInstallApkIntent(context, apkFile)
+            val resolved = context.packageManager.resolveActivity(viewIntent, 0)
+            val launchIntent = if (resolved != null) {
+                viewIntent
+            } else {
+                val apkUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    apkFile
+                )
+                Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                    data = apkUri
+                    clipData = ClipData.newRawUri("WayStone39 Update APK", apkUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (context.findActivity() == null) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                }
+            }
+            val hostActivity = context.findActivity()
+            if (hostActivity != null) {
+                hostActivity.startActivity(launchIntent)
+            } else {
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(launchIntent)
+            }
             true
         } catch (e: Exception) {
             Log.w(UPDATE_TAG, "Unable to launch APK installer", e)

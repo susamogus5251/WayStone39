@@ -197,6 +197,9 @@ class UpdateAndAuthTest {
         assertTrue((installIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
         assertEquals("content", installIntent.data?.scheme)
         assertEquals("${appContext.packageName}.fileprovider", installIntent.data?.authority)
+        assertNotNull(installIntent.clipData)
+        assertEquals(1, installIntent.clipData!!.itemCount)
+        assertEquals(installIntent.data, installIntent.clipData!!.getItemAt(0).uri)
 
         validApk.delete()
         htmlErrorFile.delete()
@@ -453,5 +456,80 @@ class UpdateAndAuthTest {
         val tagFromHtml = GitHubUpdateManager.parseTagsHtmlFallback(htmlWithTreeAndZip)
         assertNotNull(tagFromHtml)
         assertEquals("1.4.2", tagFromHtml!!.versionName)
+    }
+
+    @Test
+    fun versionJsonRelativeApkUrl_resolvesAgainstBranchAndMergesReleaseAssets() {
+        val relativeJson = """
+            {
+              "versionName": "1.5",
+              "versionCode": 6,
+              "apkUrl": "releases/WayStone39-v1.5.apk",
+              "apkSizeBytes": 24000000,
+              "apkSha256": "deadbeef1234"
+            }
+        """.trimIndent()
+        val parsed = GitHubUpdateManager.parseVersionJsonInfo(relativeJson, branch = "main")
+        assertNotNull(parsed)
+        assertTrue(parsed!!.hasDirectApk)
+        assertEquals(
+            "https://raw.githubusercontent.com/susamogus5251/WayStone39/main/releases/WayStone39-v1.5.apk",
+            parsed.apkDownloadUrl
+        )
+        assertEquals("WayStone39-v1.5.apk", parsed.apkAssetName)
+        assertEquals(24000000L, parsed.apkSizeBytes)
+        assertEquals("deadbeef1234", parsed.apkSha256)
+
+        // When branch version.json has versionCode=6 and a GitHub Release has /releases/download/ APK + sha256,
+        // selectBestCandidate should prefer the official release asset download URL while keeping versionCode=6
+        val releaseCandidate = GitHubUpdateManager.parseReleaseObject(
+            JSONObject(
+                """
+                {
+                  "tag_name": "v1.5",
+                  "name": "WayStone39 v1.5",
+                  "body": "Release ufficiale con APK firmato",
+                  "draft": false,
+                  "assets": [
+                    {
+                      "name": "WayStone39-v1.5.apk",
+                      "size": 25000000,
+                      "state": "uploaded",
+                      "digest": "sha256:cafe1234",
+                      "content_type": "application/vnd.android.package-archive",
+                      "browser_download_url": "https://github.com/susamogus5251/WayStone39/releases/download/v1.5/WayStone39-v1.5.apk"
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        val merged = GitHubUpdateManager.selectBestCandidate(listOf(parsed, releaseCandidate))!!
+        assertEquals(6, merged.versionCode)
+        assertEquals(
+            "https://github.com/susamogus5251/WayStone39/releases/download/v1.5/WayStone39-v1.5.apk",
+            merged.apkDownloadUrl
+        )
+        assertEquals("cafe1234", merged.apkSha256)
+
+        // Query-parameterized APK URL in GitHub HTML fallback should still be extracted cleanly
+        val queryHtml = """
+            <a href="/susamogus5251/WayStone39/releases/download/v1.5/WayStone39-v1.5.apk?download=1">Download</a>
+        """.trimIndent()
+        val htmlParsed = GitHubUpdateManager.parseReleaseHtmlFallback(
+            tagName = "v1.5",
+            releaseUrl = "https://github.com/susamogus5251/WayStone39/releases/tag/v1.5",
+            html = queryHtml
+        )
+        assertTrue(htmlParsed.hasDirectApk)
+        assertEquals("WayStone39-v1.5.apk", htmlParsed.apkAssetName)
+    }
+
+    @Test
+    fun apkCompatibilityCheck_detectsMissingFile() {
+        val appContext: Context = RuntimeEnvironment.getApplication()
+        val updatesDir = GitHubUpdateManager.updatesDir(appContext)
+        val missing = File(updatesDir, "does-not-exist.apk")
+        assertNotNull(GitHubUpdateManager.inspectDownloadedApkCompatibility(appContext, missing))
     }
 }
