@@ -87,23 +87,18 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 fun safeFirebaseAuth(context: Context): FirebaseAuth? = try {
+    if (FirebaseApp.getApps(context).isEmpty()) {
+        FirebaseApp.initializeApp(context)
+    }
     if (FirebaseApp.getApps(context).isNotEmpty()) Firebase.auth else null
 } catch (_: Exception) {
     null
 }
 
-private fun resolveWebClientId(context: Context): String? {
-    val resId = context.resources.getIdentifier(
-        "default_web_client_id",
-        "string",
-        context.packageName
-    )
-    if (resId == 0) return null
-    return try {
-        context.getString(resId).takeIf { it.isNotBlank() }
-    } catch (_: Exception) {
-        null
-    }
+internal fun resolveWebClientId(context: Context): String? = try {
+    context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
+} catch (_: Exception) {
+    null
 }
 
 fun attemptAutoSignIn(
@@ -249,7 +244,7 @@ fun GoogleSignInButton(
         onClick = {
             isLoading = true
             onGoogleSignInClicked(
-                context = context,
+                context = activityContext,
                 credentialManager = credentialManager,
                 onAuthSuccess = {
                     isLoading = false

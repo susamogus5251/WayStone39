@@ -294,10 +294,13 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun configureAppCheck_skipsGracefullyWhenFirebaseNotConfigured() {
+    fun configureAppCheck_andFirebaseAuth_initializeCleanly() {
         val appContext: Context = RuntimeEnvironment.getApplication()
         com.example.ai.configureAppCheck(appContext, null)
-        assertNull(com.example.auth.safeFirebaseAuth(appContext))
+        assertNotNull(com.example.auth.safeFirebaseAuth(appContext))
+        val webClientId = com.example.auth.resolveWebClientId(appContext)
+        assertNotNull(webClientId)
+        assertTrue(webClientId!!.endsWith(".apps.googleusercontent.com"))
     }
 
     @Test
