@@ -186,11 +186,17 @@ class WayStoneRepository(
     suspend fun updateParcel(parcel: ScannedParcelEntity) = parcelDao.updateParcel(parcel)
 
     suspend fun deleteParcelsByIds(ids: List<Long>) {
-        if (ids.isEmpty()) return
+        val uniqueIds = ids.distinct()
+        if (uniqueIds.isEmpty()) return
         val (candidatePaths, remainingPaths) = db.withTransaction {
-            val doomed = parcelDao.getParcelsByIdsOnce(ids)
-            val doomedPaths = doomed.mapNotNull { it.scanImagePath.takeIf { p -> p.isNotBlank() } }
-            parcelDao.deleteParcelsByIds(ids)
+            val doomedPaths = mutableListOf<String>()
+            for (batch in uniqueIds.chunked(450)) {
+                val doomed = parcelDao.getParcelsByIdsOnce(batch)
+                doomed.forEach { parcel ->
+                    if (parcel.scanImagePath.isNotBlank()) doomedPaths.add(parcel.scanImagePath)
+                }
+                parcelDao.deleteParcelsByIds(batch)
+            }
             val stillUsed = (stopDao.getAllImagePathsOnce() + parcelDao.getAllImagePathsOnce()).toSet()
             doomedPaths to stillUsed
         }

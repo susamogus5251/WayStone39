@@ -153,7 +153,7 @@ private object OsmTileLoader {
                         return@withContext bmp
                     }
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
             null
         }
@@ -203,7 +203,7 @@ private object OsmTileLoader {
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     null
                 }
             }
@@ -251,14 +251,15 @@ private fun fitBoundsZoom(
     viewHeightPx: Int,
     tilePx: Double
 ): Triple<Double, Double, Double>? {
-    if (points.isEmpty()) return null
-    val minLat = points.minOf { it.first }
-    val maxLat = points.maxOf { it.first }
-    val minLng = points.minOf { it.second }
-    val maxLng = points.maxOf { it.second }
-    val centerLat = (minLat + maxLat) / 2.0
-    val centerLng = (minLng + maxLng) / 2.0
-    if (points.size == 1 || (abs(maxLat - minLat) < 1e-4 && abs(maxLng - minLng) < 1e-4)) {
+    val validPoints = points.filter { AddressNormalizer.isValidCoordinatePair(it.first, it.second) }
+    if (validPoints.isEmpty()) return null
+    val minLat = validPoints.minOf { it.first }
+    val maxLat = validPoints.maxOf { it.first }
+    val minLng = validPoints.minOf { it.second }
+    val maxLng = validPoints.maxOf { it.second }
+    val centerLat = ((minLat + maxLat) / 2.0).coerceIn(-85.0, 85.0)
+    val centerLng = ((minLng + maxLng) / 2.0).coerceIn(-180.0, 180.0)
+    if (validPoints.size == 1 || (abs(maxLat - minLat) < 1e-4 && abs(maxLng - minLng) < 1e-4)) {
         return Triple(centerLat, centerLng, 15.0)
     }
 
@@ -268,7 +269,8 @@ private fun fitBoundsZoom(
     val baseSpanY = (latToWorldY(minLat, 0.0, tilePx) - latToWorldY(maxLat, 0.0, tilePx)).coerceAtLeast(1e-7)
     val zoomX = ln(targetW / baseSpanX) / ln(2.0)
     val zoomY = ln(targetH / baseSpanY) / ln(2.0)
-    val fitZoom = minOf(zoomX, zoomY).coerceIn(7.5, 16.0)
+    val rawFit = minOf(zoomX, zoomY)
+    val fitZoom = (if (rawFit.isFinite()) rawFit else 12.0).coerceIn(7.5, 16.0)
     return Triple(centerLat, centerLng, fitZoom)
 }
 
@@ -403,14 +405,21 @@ fun InAppMapPreview(
         }
 
         val tileZoom = floor(zoomLevel).toInt().coerceIn(5, 18)
+        val tileCountPerAxis = 1 shl tileZoom
         val tileScaleFactor = 2.0.pow(zoomLevel - tileZoom)
         val renderedTilePx = tilePxDouble * tileScaleFactor
-        val centerWXBounds = lonToWorldX(centerLng, zoomLevel, tilePxDouble)
-        val centerWYBounds = latToWorldY(centerLat, zoomLevel, tilePxDouble)
-        val minTileX = floor((centerWXBounds - viewWidthPx / 2.0) / renderedTilePx).toInt()
-        val maxTileX = floor((centerWXBounds + viewWidthPx / 2.0) / renderedTilePx).toInt()
-        val minTileY = floor((centerWYBounds - viewHeightPx / 2.0) / renderedTilePx).toInt()
-        val maxTileY = floor((centerWYBounds + viewHeightPx / 2.0) / renderedTilePx).toInt()
+        val safeCenterLat = centerLat.takeIf { it.isFinite() }?.coerceIn(-85.0, 85.0) ?: 45.0703
+        val safeCenterLng = centerLng.takeIf { it.isFinite() }?.coerceIn(-180.0, 180.0) ?: 7.6869
+        val centerWXBounds = lonToWorldX(safeCenterLng, zoomLevel, tilePxDouble)
+        val centerWYBounds = latToWorldY(safeCenterLat, zoomLevel, tilePxDouble)
+        val rawMinTileX = floor((centerWXBounds - viewWidthPx / 2.0) / renderedTilePx).toInt()
+        val rawMaxTileX = floor((centerWXBounds + viewWidthPx / 2.0) / renderedTilePx).toInt()
+        val rawMinTileY = floor((centerWYBounds - viewHeightPx / 2.0) / renderedTilePx).toInt()
+        val rawMaxTileY = floor((centerWYBounds + viewHeightPx / 2.0) / renderedTilePx).toInt()
+        val minTileX = rawMinTileX
+        val maxTileX = minOf(rawMaxTileX, rawMinTileX + 14)
+        val minTileY = rawMinTileY.coerceIn(0, tileCountPerAxis - 1)
+        val maxTileY = minOf(rawMaxTileY, rawMinTileY + 14).coerceIn(minTileY, tileCountPerAxis - 1)
 
         // 1. Immediate disk & memory hydration for all visible viewport tiles + memory pruning
         LaunchedEffect(tileZoom, minTileX, maxTileX, minTileY, maxTileY) {
@@ -564,8 +573,10 @@ fun InAppMapPreview(
                     }
                 }
         ) {
-            val centerWX = lonToWorldX(centerLng, zoomLevel, tilePxDouble)
-            val centerWY = latToWorldY(centerLat, zoomLevel, tilePxDouble)
+            val renderLat = centerLat.takeIf { it.isFinite() }?.coerceIn(-85.0, 85.0) ?: 45.0703
+            val renderLng = centerLng.takeIf { it.isFinite() }?.coerceIn(-180.0, 180.0) ?: 7.6869
+            val centerWX = lonToWorldX(renderLng, zoomLevel, tilePxDouble)
+            val centerWY = latToWorldY(renderLat, zoomLevel, tilePxDouble)
             val halfW = size.width / 2f
             val halfH = size.height / 2f
 
@@ -592,11 +603,14 @@ fun InAppMapPreview(
             }
 
             // 2. Render cached/online OpenStreetMap tiles scaled cleanly to current fractional zoom
-            val drawTilePxInt = ceil(renderedTilePx).toInt() + 1
+            val drawTilePxInt = ceil(renderedTilePx).toInt().coerceAtLeast(1) + 1
             val drawMinX = floor((centerWX - halfW) / renderedTilePx).toInt()
-            val drawMaxX = floor((centerWX + halfW) / renderedTilePx).toInt()
-            val drawMinY = floor((centerWY - halfH) / renderedTilePx).toInt()
-            val drawMaxY = floor((centerWY + halfH) / renderedTilePx).toInt()
+            val drawMaxX = minOf(floor((centerWX + halfW) / renderedTilePx).toInt(), drawMinX + 14)
+            val drawMinY = floor((centerWY - halfH) / renderedTilePx).toInt().coerceIn(0, tileCountPerAxis - 1)
+            val drawMaxY = minOf(
+                floor((centerWY + halfH) / renderedTilePx).toInt(),
+                drawMinY + 14
+            ).coerceIn(drawMinY, tileCountPerAxis - 1)
             for (tx in drawMinX..drawMaxX) {
                 for (ty in drawMinY..drawMaxY) {
                     val key = "$tileZoom/$tx/$ty"
@@ -618,7 +632,11 @@ fun InAppMapPreview(
                 val lngA = road.lngA
                 val latB = road.latB
                 val lngB = road.lngB
-                if (road.isActive && latA != null && lngA != null && latB != null && lngB != null) {
+                if (road.isActive &&
+                    latA != null && lngA != null && latB != null && lngB != null &&
+                    AddressNormalizer.isValidCoordinatePair(latA, lngA) &&
+                    AddressNormalizer.isValidCoordinatePair(latB, lngB)
+                ) {
                     val pA = toScreen(latA, lngA)
                     val pB = toScreen(latB, lngB)
                     drawLine(
@@ -633,22 +651,33 @@ fun InAppMapPreview(
             }
 
             // 4. Draw optimized road polyline if available, else connect ordered stops
-            val routePoints = if (routePolyline.size >= 2) {
-                routePolyline.map { (lat, lng) -> toScreen(lat, lng) }
+            val validPolyline = routePolyline.filter {
+                AddressNormalizer.isValidCoordinatePair(it.first, it.second)
+            }
+            val routePoints = if (validPolyline.size >= 2) {
+                validPolyline.map { (lat, lng) -> toScreen(lat, lng) }
             } else {
                 buildList {
-                    if (startLat != null && startLng != null) add(toScreen(startLat, startLng))
+                    if (startLat != null && startLng != null &&
+                        AddressNormalizer.isValidCoordinatePair(startLat, startLng)
+                    ) {
+                        add(toScreen(startLat, startLng))
+                    }
                     stops.asSequence()
                         .filter { it.stop.isAddressFound && it.stop.latitude != null && it.stop.longitude != null }
                         .sortedBy { it.stop.orderIndex }
                         .forEach { item ->
                             val lat = item.stop.latitude
                             val lng = item.stop.longitude
-                            if (lat != null && lng != null) {
+                            if (lat != null && lng != null && AddressNormalizer.isValidCoordinatePair(lat, lng)) {
                                 add(toScreen(lat, lng))
                             }
                         }
-                    if (endLat != null && endLng != null) add(toScreen(endLat, endLng))
+                    if (endLat != null && endLng != null &&
+                        AddressNormalizer.isValidCoordinatePair(endLat, endLng)
+                    ) {
+                        add(toScreen(endLat, endLng))
+                    }
                 }
             }
 
@@ -671,12 +700,16 @@ fun InAppMapPreview(
             }
 
             // 5. Draw Start & End markers
-            if (startLat != null && startLng != null) {
+            if (startLat != null && startLng != null &&
+                AddressNormalizer.isValidCoordinatePair(startLat, startLng)
+            ) {
                 val sp = toScreen(startLat, startLng)
                 drawCircle(Color(0xFF059669), radius = 14f, center = sp)
                 drawCircle(Color.White, radius = 6f, center = sp)
             }
-            if (endLat != null && endLng != null) {
+            if (endLat != null && endLng != null &&
+                AddressNormalizer.isValidCoordinatePair(endLat, endLng)
+            ) {
                 val ep = toScreen(endLat, endLng)
                 drawCircle(Color(0xFF334155), radius = 14f, center = ep)
                 drawCircle(Color.White, radius = 6f, center = ep)
@@ -686,6 +719,7 @@ fun InAppMapPreview(
             stops.forEach { item ->
                 val lat = item.stop.latitude ?: return@forEach
                 val lng = item.stop.longitude ?: return@forEach
+                if (!AddressNormalizer.isValidCoordinatePair(lat, lng)) return@forEach
                 val pos = toScreen(lat, lng)
                 val isActive = activeStopId != null && item.stop.id == activeStopId
                 if (isActive) {
@@ -701,7 +735,9 @@ fun InAppMapPreview(
             }
 
             // 7. Draw Courier GPS User Location dot
-            if (userLocation != null) {
+            if (userLocation != null &&
+                AddressNormalizer.isValidCoordinatePair(userLocation.latitude, userLocation.longitude)
+            ) {
                 val up = toScreen(userLocation.latitude, userLocation.longitude)
                 drawCircle(Color(0xFF2563EB).copy(alpha = 0.25f), radius = 26f, center = up)
                 drawCircle(Color.White, radius = 12f, center = up)
@@ -709,7 +745,9 @@ fun InAppMapPreview(
             }
 
             // 8. Draw Picker Pin if in Picker Mode
-            if (pickerMode && pickedLat != null && pickedLng != null) {
+            if (pickerMode && pickedLat != null && pickedLng != null &&
+                AddressNormalizer.isValidCoordinatePair(pickedLat, pickedLng)
+            ) {
                 val pp = toScreen(pickedLat, pickedLng)
                 drawCircle(Color(0xFFD97706).copy(alpha = 0.28f), radius = 32f, center = pp)
                 drawCircle(Color.White, radius = 16f, center = pp)

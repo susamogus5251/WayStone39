@@ -721,11 +721,7 @@ object GitHubUpdateManager {
             .distinct()
         val chosenApkName = (bestApkSource?.apkAssetName?.ifBlank { best.apkAssetName } ?: best.apkAssetName)
             .ifBlank { if (mergedParts.isNotEmpty() || chosenApkUrl.isNotBlank()) "WayStone39-v${best.versionName}.apk" else "" }
-        val chosenApkSize = if ((bestApkSource?.apkSizeBytes ?: 0L) > 0L) {
-            bestApkSource!!.apkSizeBytes
-        } else {
-            best.apkSizeBytes
-        }
+        val chosenApkSize = bestApkSource?.apkSizeBytes?.takeIf { it > 0L } ?: best.apkSizeBytes
         val chosenSha256 = bestApkSource?.apkSha256?.ifBlank { best.apkSha256 } ?: best.apkSha256
         val chosenDigestUrl = bestApkSource?.digestSourceUrl?.ifBlank {
             if (chosenSha256.isNotBlank()) chosenApkUrl else ""

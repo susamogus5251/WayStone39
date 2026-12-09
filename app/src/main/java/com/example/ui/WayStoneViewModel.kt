@@ -23,6 +23,7 @@ import com.example.ai.MapsSourceLink
 import com.example.ai.MissingPersonalAiKeyException
 import com.example.ai.RoadRoutingEngine
 import com.example.ai.WayStoneAiService
+import com.example.crash.WayStoneCrashReporter
 import com.example.data.local.AddressNormalizer
 import com.example.data.local.ArchiveMergeResult
 import com.example.data.local.ArchiveMergeStrategy
@@ -630,6 +631,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     fun selectSection(section: NavSection) {
         _selectedSection.value = section
+        WayStoneCrashReporter.recordScreen(section.name)
     }
 
     fun clearActionState() {
@@ -1520,6 +1522,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         addr.ifBlank { type.lowercase(Locale.ITALIAN) }
 
     fun optimizeCurrentRoute() {
+        WayStoneCrashReporter.recordAction("Ottimizzazione giro")
         viewModelScope.launch {
             val route = currentRoute.value ?: return@launch
             val rawStops = repository.getStopsForRouteOnce(route.id)
@@ -2130,6 +2133,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun analyzeSingleCroppedBitmap(bitmap: Bitmap, forceCloudAi: Boolean? = null) {
+        WayStoneCrashReporter.recordAction("Analisi singola etichetta")
         viewModelScope.launch {
             val prefs = preferences.value
             val useCloudAi = forceCloudAi ?: (isUserSignedIn.value && prefs.isOnlineMode && prefs.useAiScan)
@@ -2320,6 +2324,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     ) {
         val boundedUris = uris.take(200)
         if (boundedUris.isEmpty()) return
+        WayStoneCrashReporter.recordAction("Scansione batch galleria (${boundedUris.size} foto)")
         batchScanJob?.cancel()
         batchScanJob = viewModelScope.launch {
             val prefs = preferences.value
@@ -2550,14 +2555,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         cropSpec: BatchCropSpec?,
         maxDim: Int
     ): Bitmap? {
-        val raw = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        fun decodeWithCap(capDim: Int): Bitmap? {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val source = ImageDecoder.createSource(context.contentResolver, uri)
                 ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     val maxSide = maxOf(info.size.width, info.size.height)
-                    if (maxSide > maxDim) {
-                        val scale = maxDim.toFloat() / maxSide.toFloat()
+                    if (maxSide > capDim) {
+                        val scale = capDim.toFloat() / maxSide.toFloat()
                         decoder.setTargetSize(
                             (info.size.width * scale).toInt().coerceAtLeast(1),
                             (info.size.height * scale).toInt().coerceAtLeast(1)
@@ -2571,7 +2576,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 }
                 var sampleSize = 1
                 val maxSide = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
-                while (maxSide / sampleSize > maxDim * 2) {
+                while (maxSide > 0 && maxSide / sampleSize > capDim * 2) {
                     sampleSize *= 2
                 }
                 val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize.coerceAtLeast(1) }
@@ -2579,7 +2584,17 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     BitmapFactory.decodeStream(stream, null, decodeOpts)
                 }
             }
-        } catch (_: Exception) {
+        }
+
+        val raw = try {
+            decodeWithCap(maxDim)
+        } catch (_: OutOfMemoryError) {
+            try {
+                decodeWithCap((maxDim / 2).coerceAtLeast(480))
+            } catch (_: Throwable) {
+                null
+            }
+        } catch (_: Throwable) {
             null
         } ?: return null
 
@@ -2588,9 +2603,13 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         val y = (cropSpec.yFrac * raw.height).toInt().coerceIn(0, (raw.height - 1).coerceAtLeast(0))
         val w = (cropSpec.wFrac * raw.width).toInt().coerceIn(1, (raw.width - x).coerceAtLeast(1))
         val h = (cropSpec.hFrac * raw.height).toInt().coerceIn(1, (raw.height - y).coerceAtLeast(1))
-        val cropped = Bitmap.createBitmap(raw, x, y, w, h)
-        if (cropped !== raw && !raw.isRecycled) raw.recycle()
-        return cropped
+        return try {
+            val cropped = Bitmap.createBitmap(raw, x, y, w, h)
+            if (cropped !== raw && !raw.isRecycled) raw.recycle()
+            cropped
+        } catch (_: Throwable) {
+            raw
+        }
     }
 
     fun processBatchCaptures(
@@ -2599,6 +2618,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         forceCloudAi: Boolean? = null
     ) {
         if (bitmaps.isEmpty()) return
+        WayStoneCrashReporter.recordAction("Scansione batch fotocamera (${bitmaps.size} scatti)")
         batchScanJob?.cancel()
         batchScanJob = viewModelScope.launch {
             val prefs = preferences.value

@@ -1273,8 +1273,16 @@ private fun BatchCameraScannerDialog(
                             torchEnabled = torchEnabled,
                             onToggleTorch = {
                                 val next = !torchEnabled
-                                torchEnabled = next
-                                runCatching { cameraController.enableTorch(next) }
+                                val hasFlash = runCatching {
+                                    cameraController.cameraInfo?.hasFlashUnit() == true
+                                }.getOrDefault(true)
+                                if (hasFlash) {
+                                    torchEnabled = next
+                                    runCatching { cameraController.enableTorch(next) }
+                                } else {
+                                    torchEnabled = false
+                                    Toast.makeText(context, "Torcia non disponibile su questo dispositivo.", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -1656,14 +1664,14 @@ private fun calculateInSampleSize(width: Int, height: Int, maxDim: Int): Int {
 }
 
 private fun decodeSampledBitmapFromUri(context: Context, uri: Uri, maxDim: Int): Bitmap? {
-    return try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+    fun decodeWithCap(capDim: Int): Bitmap? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(context.contentResolver, uri)
             ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val maxSide = maxOf(info.size.width, info.size.height)
-                if (maxSide > maxDim) {
-                    val scale = maxDim.toFloat() / maxSide.toFloat()
+                if (maxSide > capDim) {
+                    val scale = capDim.toFloat() / maxSide.toFloat()
                     decoder.setTargetSize(
                         (info.size.width * scale).toInt().coerceAtLeast(1),
                         (info.size.height * scale).toInt().coerceAtLeast(1)
@@ -1676,31 +1684,73 @@ private fun decodeSampledBitmapFromUri(context: Context, uri: Uri, maxDim: Int):
                 BitmapFactory.decodeStream(stream, null, boundsOpts)
             }
             val sampleSize = if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
-                calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
+                calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, capDim)
             } else 1
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             }
         }
-    } catch (_: Exception) {
+    }
+
+    return try {
+        decodeWithCap(maxDim)
+    } catch (_: OutOfMemoryError) {
+        try {
+            decodeWithCap((maxDim / 2).coerceAtLeast(480))
+        } catch (_: Throwable) {
+            null
+        }
+    } catch (_: Throwable) {
         null
     }
 }
 
 private fun decodeSampledBitmapFromBytes(bytes: ByteArray, rotationDegrees: Int, maxDim: Int): Bitmap? {
+    if (bytes.isEmpty()) return null
     val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
-    val sampleSize = if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+    try {
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+    } catch (_: Throwable) {
+        return null
+    }
+    val initialSample = if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
         calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
     } else 1
-    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-    val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+
+    val raw = try {
+        BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = initialSample }
+        )
+    } catch (_: OutOfMemoryError) {
+        try {
+            BitmapFactory.decodeByteArray(
+                bytes,
+                0,
+                bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = (initialSample * 2).coerceAtLeast(2) }
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    } catch (_: Throwable) {
+        null
+    } ?: return null
+
     if (rotationDegrees == 0) return raw
     val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
-    val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
-    if (rotated !== raw && !raw.isRecycled) raw.recycle()
-    return rotated
+    return try {
+        val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+        if (rotated !== raw && !raw.isRecycled) raw.recycle()
+        rotated
+    } catch (_: OutOfMemoryError) {
+        raw
+    } catch (_: Throwable) {
+        raw
+    }
 }
 
 private enum class CropDragMode {
@@ -1759,17 +1809,23 @@ private fun MultiImageCropQueueDialog(
     }
 
     fun cropCurrentSquare(): Bitmap {
-        if (imageRect.width <= 1f || imageRect.height <= 1f || sqSide <= 1f) return currentBitmap
+        if (currentBitmap.isRecycled || imageRect.width <= 1f || imageRect.height <= 1f || sqSide <= 1f) {
+            return currentBitmap
+        }
         val xFrac = ((sqLeft - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
         val yFrac = ((sqTop - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
         val wFrac = (sqSide / imageRect.width).coerceIn(0f, 1f - xFrac)
         val hFrac = (sqSide / imageRect.height).coerceIn(0f, 1f - yFrac)
 
-        val x = (xFrac * currentBitmap.width).toInt().coerceIn(0, currentBitmap.width - 1)
-        val y = (yFrac * currentBitmap.height).toInt().coerceIn(0, currentBitmap.height - 1)
-        val w = (wFrac * currentBitmap.width).toInt().coerceIn(1, currentBitmap.width - x)
-        val h = (hFrac * currentBitmap.height).toInt().coerceIn(1, currentBitmap.height - y)
-        return Bitmap.createBitmap(currentBitmap, x, y, w, h)
+        val x = (xFrac * currentBitmap.width).toInt().coerceIn(0, (currentBitmap.width - 1).coerceAtLeast(0))
+        val y = (yFrac * currentBitmap.height).toInt().coerceIn(0, (currentBitmap.height - 1).coerceAtLeast(0))
+        val w = (wFrac * currentBitmap.width).toInt().coerceIn(1, (currentBitmap.width - x).coerceAtLeast(1))
+        val h = (hFrac * currentBitmap.height).toInt().coerceIn(1, (currentBitmap.height - y).coerceAtLeast(1))
+        return try {
+            Bitmap.createBitmap(currentBitmap, x, y, w, h)
+        } catch (_: Throwable) {
+            currentBitmap
+        }
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {

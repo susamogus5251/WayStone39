@@ -33,10 +33,10 @@ class VoiceNavigationHelper(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
-    private var isTtsReady = false
-    private var ttsInitializing = false
-    private var pendingSpeakMessage: String? = null
-    private var continuousMode = false
+    @Volatile private var isTtsReady = false
+    @Volatile private var ttsInitializing = false
+    @Volatile private var pendingSpeakMessage: String? = null
+    @Volatile private var continuousMode = false
     private var consecutiveTimeouts = 0
     private var consecutiveErrors = 0
 
@@ -64,18 +64,24 @@ class VoiceNavigationHelper(
                     val queued = pendingSpeakMessage
                     pendingSpeakMessage = null
                     if (isTtsReady && !queued.isNullOrBlank()) {
-                        tts?.speak(queued, TextToSpeech.QUEUE_FLUSH, null, "waystone_tts_${System.currentTimeMillis()}")
+                        try {
+                            tts?.speak(queued, TextToSpeech.QUEUE_FLUSH, null, "waystone_tts_${System.currentTimeMillis()}")
+                        } catch (_: Exception) {
+                        }
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             ttsInitializing = false
         }
     }
 
     fun speak(message: String) {
         if (isTtsReady) {
-            tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "waystone_tts_${System.currentTimeMillis()}")
+            try {
+                tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "waystone_tts_${System.currentTimeMillis()}")
+            } catch (_: Exception) {
+            }
         } else {
             pendingSpeakMessage = message
             ensureTtsInitialized()
@@ -105,8 +111,17 @@ class VoiceNavigationHelper(
             }
             _voiceError.value = null
             if (speechRecognizer == null) {
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
-                    setRecognitionListener(createListener())
+                speechRecognizer = try {
+                    SpeechRecognizer.createSpeechRecognizer(appContext).apply {
+                        setRecognitionListener(createListener())
+                    }
+                } catch (t: Throwable) {
+                    Log.e("VoiceNav", "Failed to create SpeechRecognizer", t)
+                    _voiceError.value = "Servizio vocale non disponibile su questo dispositivo."
+                    _isListening.value = false
+                    continuousMode = false
+                    _isSessionActive.value = false
+                    return@post
                 }
             }
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -119,8 +134,8 @@ class VoiceNavigationHelper(
             try {
                 speechRecognizer?.startListening(intent)
                 _isListening.value = true
-            } catch (e: Exception) {
-                Log.e("VoiceNav", "Failed to start SpeechRecognizer", e)
+            } catch (t: Throwable) {
+                Log.e("VoiceNav", "Failed to start SpeechRecognizer", t)
                 _voiceError.value = "Impossibile avviare il microfono."
                 _isListening.value = false
                 continuousMode = false

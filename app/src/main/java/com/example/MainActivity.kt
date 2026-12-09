@@ -36,6 +36,7 @@ import androidx.core.content.ContextCompat
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.safeFirebaseAuth
 import com.example.auth.signOutGoogleAccount
+import com.example.crash.WayStoneCrashReporter
 import com.example.notifications.WayStoneNotificationHelper
 import com.example.overlay.FloatingNavOverlayService
 import com.example.ui.ApiKeySetupStage
@@ -44,6 +45,7 @@ import com.example.ui.NavSection
 import com.example.ui.WayStoneViewModel
 import com.example.ui.components.AppTutorial
 import com.example.ui.components.AppUpdateDialog
+import com.example.ui.components.CrashRecoveryDialog
 import com.example.ui.components.CreditsDisclaimerDialog
 import com.example.ui.components.FloatingContextualTutorialCard
 import com.example.ui.components.LearnedArchiveDialog
@@ -117,6 +119,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        WayStoneCrashReporter.install(applicationContext)
+
         // STEP 1: Configure App Check with launch intent before any UI or Firebase operations
         configureAppCheck(this, intent)
         latestIntentState = intent
@@ -125,6 +129,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val activityContext = this@MainActivity
+            var pendingCrashReport by remember {
+                mutableStateOf(WayStoneCrashReporter.peekPendingCrash(activityContext))
+            }
             val auth = remember { safeFirebaseAuth(activityContext) }
             var currentUser by remember { mutableStateOf(auth?.currentUser) }
             val scope = rememberCoroutineScope()
@@ -158,11 +165,23 @@ class MainActivity : ComponentActivity() {
 
             val signedInUid = currentUser?.uid
             if (signedInUid == null && !skippedLogin) {
+                LaunchedEffect(Unit) {
+                    WayStoneCrashReporter.recordScreen("LOGIN")
+                }
                 WayStoneTheme(darkTheme = false) {
                     GoogleAuthGateScreen(
                         onAuthSuccess = { currentUser = auth?.currentUser },
                         onSkipLogin = { skippedLogin = true }
                     )
+                    pendingCrashReport?.let { crashReport ->
+                        CrashRecoveryDialog(
+                            report = crashReport,
+                            onDismiss = {
+                                WayStoneCrashReporter.clearPendingCrash(activityContext)
+                                pendingCrashReport = null
+                            }
+                        )
+                    }
                 }
             } else {
                 val vmKey = signedInUid ?: "guest"
@@ -232,6 +251,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             ApiKeySetupStage.NeedsInput -> {
+                                LaunchedEffect(Unit) {
+                                    WayStoneCrashReporter.recordScreen("API_SETUP")
+                                }
                                 BackHandler {
                                     vm.skipPersonalApiKeySetup()
                                 }
@@ -254,6 +276,16 @@ class MainActivity : ComponentActivity() {
                                     onResetSkipLogin = { skippedLogin = false }
                                 )
                             }
+                        }
+
+                        pendingCrashReport?.let { crashReport ->
+                            CrashRecoveryDialog(
+                                report = crashReport,
+                                onDismiss = {
+                                    WayStoneCrashReporter.clearPendingCrash(activityContext)
+                                    pendingCrashReport = null
+                                }
+                            )
                         }
                     }
                 }
@@ -292,6 +324,10 @@ fun WayStoneApp(
     val learnedAddresses by viewModel.learnedAddresses.collectAsStateWithLifecycle()
     val showLearnedArchiveDialog by viewModel.showLearnedArchiveDialog.collectAsStateWithLifecycle()
     val lastArchiveMergeResult by viewModel.lastArchiveMergeResult.collectAsStateWithLifecycle()
+
+    LaunchedEffect(selectedSection) {
+        WayStoneCrashReporter.recordScreen(selectedSection.name)
+    }
 
     var scannerEditorOpen by remember { mutableStateOf(false) }
     var showCreditsDisclaimer by remember { mutableStateOf(false) }

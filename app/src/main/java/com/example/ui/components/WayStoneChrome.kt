@@ -1,7 +1,9 @@
 package com.example.ui.components
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -86,6 +88,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.widthIn
 import com.example.BuildConfig
 import com.example.R
+import com.example.crash.CrashReport
 import com.example.data.local.UserPreferences
 import com.example.ui.NavSection
 import com.example.update.GitHubUpdateManager
@@ -2002,5 +2005,215 @@ private fun formatBytesCompact(bytes: Long): String {
     } else {
         val kb = (bytes / 1024L).coerceAtLeast(1L)
         "$kb KB"
+    }
+}
+
+@Composable
+fun CrashRecoveryDialog(
+    report: CrashReport,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var showTechnical by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 540.dp)
+                .padding(vertical = 20.dp)
+                .testTag("crash_recovery_dialog")
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(20.dp)
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = CircleShape,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = AppIcons.Error,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.crash_recovery_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = report.formattedTimestamp(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("crash_recovery_close_icon")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.crash_recovery_dismiss)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.crash_recovery_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.42f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Text(
+                                text = "Cosa è andato storto:",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = report.userExplanation,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("crash_recovery_explanation_text")
+                            )
+                            if (report.lastScreen.isNotBlank() || report.lastAction.isNotBlank()) {
+                                Text(
+                                    text = listOfNotNull(
+                                        report.lastScreen.takeIf { it.isNotBlank() }?.let { "Sezione: $it" },
+                                        report.lastAction.takeIf { it.isNotBlank() }?.let { "Operazione: $it" }
+                                    ).joinToString(" • "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (report.technicalDetails.isNotBlank() || report.exceptionClass.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showTechnical = !showTechnical }
+                                .padding(horizontal = 6.dp, vertical = 6.dp)
+                                .testTag("crash_recovery_toggle_technical")
+                        ) {
+                            Text(
+                                text = if (showTechnical) "Nascondi dettagli tecnici" else "Mostra dettagli tecnici (${report.exceptionClass})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = if (showTechnical) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        AnimatedVisibility(visible = showTechnical) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = report.technicalDetails.ifBlank {
+                                        "${report.exceptionClass}: ${report.exceptionMessage}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val copiedMsg = context.getString(R.string.crash_recovery_copied)
+                            runCatching {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipboard?.setPrimaryClip(
+                                    ClipData.newPlainText("WayStone39 Crash Report", report.toShareableText())
+                                )
+                            }
+                            Toast.makeText(context, copiedMsg, Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("crash_recovery_copy_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.crash_recovery_copy),
+                            softWrap = false,
+                            maxLines = 1
+                        )
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .heightIn(min = 48.dp)
+                            .testTag("crash_recovery_dismiss_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.crash_recovery_dismiss),
+                            fontWeight = FontWeight.Bold,
+                            softWrap = false,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
     }
 }

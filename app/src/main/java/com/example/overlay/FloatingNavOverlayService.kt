@@ -283,6 +283,14 @@ class FloatingNavOverlayService : Service() {
                         } else {
                             onSingleTap?.invoke()
                         }
+                        isDragging = false
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        if (isDragging) {
+                            saveOverlayPosition(params.x, params.y)
+                        }
+                        isDragging = false
                         true
                     }
                     else -> false

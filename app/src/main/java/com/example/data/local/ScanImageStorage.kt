@@ -31,7 +31,11 @@ object ScanImageStorage {
             val scale = MAX_DIMENSION_PX.toFloat() / maxSide.toFloat()
             val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
             val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+            try {
+                Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+            } catch (_: OutOfMemoryError) {
+                bitmap
+            }
         } else {
             bitmap
         }
@@ -46,7 +50,7 @@ object ScanImageStorage {
                 }
             }
             file.absolutePath
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             runCatching { file.delete() }
             null
         } finally {
@@ -66,7 +70,7 @@ object ScanImageStorage {
 
     fun decodeBoundedBitmap(path: String, maxDim: Int = 1600): Bitmap? {
         if (!imageExists(path)) return null
-        return runCatching {
+        return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
             val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
@@ -77,8 +81,15 @@ object ScanImageStorage {
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize.coerceAtLeast(1)
             }
-            BitmapFactory.decodeFile(path, opts)
-        }.getOrNull()
+            try {
+                BitmapFactory.decodeFile(path, opts)
+            } catch (_: OutOfMemoryError) {
+                opts.inSampleSize = (sampleSize * 2).coerceAtLeast(2)
+                BitmapFactory.decodeFile(path, opts)
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun deleteImageFile(context: Context, path: String): Boolean {

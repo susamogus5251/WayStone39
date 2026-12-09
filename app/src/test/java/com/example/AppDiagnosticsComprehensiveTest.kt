@@ -1,0 +1,527 @@
+package com.example
+
+import android.app.Application
+import android.content.ClipboardManager
+import android.content.Context
+import android.database.sqlite.SQLiteException
+import android.graphics.Bitmap
+import android.view.WindowManager
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import androidx.room.Room
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import com.example.ai.WayStoneAiService
+import com.example.crash.WayStoneCrashReporter
+import com.example.data.local.DeliveryStopEntity
+import com.example.data.local.IcyRoadEntity
+import com.example.data.local.PhoneContactEntity
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.ScanImageStorage
+import com.example.data.local.ScannedParcelEntity
+import com.example.data.local.WayStoneDatabase
+import com.example.data.local.WayStoneRepository
+import com.example.ui.NavSection
+import com.example.ui.StopWithParcels
+import com.example.ui.WayStoneViewModel
+import com.example.ui.components.CrashRecoveryDialog
+import com.example.ui.components.InAppMapPreview
+import com.example.ui.screens.CodesScreen
+import com.example.ui.screens.HistoryAnalyticsScreen
+import com.example.ui.screens.IcyRoadsScreen
+import com.example.ui.screens.PhonebookScreen
+import com.example.ui.screens.RouteScreen
+import com.example.ui.screens.ScannerCode39Screen
+import com.example.ui.theme.WayStoneTheme
+import com.example.util.Code39Encoder
+import com.example.util.VoiceCommand
+import com.example.util.VoiceNavigationHelper
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.json.JSONException
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.net.UnknownHostException
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class AppDiagnosticsComprehensiveTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private lateinit var app: Application
+    private lateinit var db: WayStoneDatabase
+    private lateinit var repository: WayStoneRepository
+
+    @Before
+    fun setUp() {
+        app = ApplicationProvider.getApplicationContext()
+        WayStoneCrashReporter.resetForTest(app)
+        db = Room.inMemoryDatabaseBuilder(app, WayStoneDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repository = WayStoneRepository(db, app)
+    }
+
+    @After
+    fun tearDown() {
+        WayStoneCrashReporter.resetForTest(app)
+        db.close()
+    }
+
+    // --- 1. Crash Reporter & First-Launch Recovery Diagnostics ---
+
+    @Test
+    fun crashReporter_uncaughtHandlerPersistsSynchronouslyAndDelegates() {
+        var delegatedCalled = false
+        var delegatedThrowable: Throwable? = null
+        val previousHandler = Thread.UncaughtExceptionHandler { _, e ->
+            delegatedCalled = true
+            delegatedThrowable = e
+        }
+
+        val original = Thread.getDefaultUncaughtExceptionHandler()
+        try {
+            Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+            WayStoneCrashReporter.install(app)
+            WayStoneCrashReporter.recordScreen("SCANNER")
+            WayStoneCrashReporter.recordAction("Scansione batch galleria (5 foto)")
+
+            val testCrash = OutOfMemoryError("bitmap 8192x8192 allocation failed")
+            Thread.getDefaultUncaughtExceptionHandler()
+                ?.uncaughtException(Thread.currentThread(), testCrash)
+
+            assertTrue("Previous uncaught handler must still be notified", delegatedCalled)
+            assertEquals(testCrash, delegatedThrowable)
+
+            val saved = WayStoneCrashReporter.peekPendingCrash(app)
+            assertNotNull("Crash report must be persisted synchronously", saved)
+            assertEquals("OutOfMemoryError", saved!!.exceptionClass)
+            assertEquals("SCANNER", saved.lastScreen)
+            assertEquals("Scansione batch galleria (5 foto)", saved.lastAction)
+            assertTrue(saved.userExplanation.contains("Memoria esaurita", ignoreCase = true))
+            assertTrue(saved.technicalDetails.contains("OutOfMemoryError"))
+
+            WayStoneCrashReporter.clearPendingCrash(app)
+            assertNull(WayStoneCrashReporter.peekPendingCrash(app))
+        } finally {
+            WayStoneCrashReporter.resetForTest(app)
+            Thread.setDefaultUncaughtExceptionHandler(original)
+        }
+    }
+
+    @Test
+    fun crashReporter_explainsAllMajorExceptionCategoriesInPlainItalian() {
+        val cases = listOf(
+            OutOfMemoryError("heap") to "Memoria esaurita",
+            SecurityException("CAMERA denied") to "Permesso mancante",
+            SQLiteException("too many SQL variables") to "archivio locale",
+            WindowManager.BadTokenException("token invalid") to "widget flottante",
+            UnknownHostException("github.com") to "Connessione di rete",
+            JSONException("Unterminated string") to "Dati non validi",
+            IllegalStateException("Camera closed prematurely") to "fotocamera",
+            IllegalStateException("State machine invalid transition") to "stato imprevisto"
+        )
+
+        WayStoneCrashReporter.recordScreen("ROUTE")
+        WayStoneCrashReporter.recordAction("Test diagnostico")
+        cases.forEach { (throwable, expectedSnippet) ->
+            val explanation = WayStoneCrashReporter.buildUserExplanation(throwable)
+            assertTrue(
+                "Expected '$expectedSnippet' in explanation '$explanation' for ${throwable::class.java.simpleName}",
+                explanation.contains(expectedSnippet, ignoreCase = true)
+            )
+            assertTrue("Explanation should include section name", explanation.contains("Giro"))
+        }
+    }
+
+    @Test
+    fun crashRecoveryDialog_displaysExplanationCopiesAndDismissesOnce() {
+        WayStoneCrashReporter.recordScreen("CODES")
+        WayStoneCrashReporter.recordAction("Esportazione PNG")
+        val report = WayStoneCrashReporter.recordCrashSync(
+            app,
+            RuntimeException("Impossibile scrivere file PNG temporaneo")
+        )
+        var visible by mutableStateOf(true)
+        var dismissedCount = 0
+
+        composeRule.setContent {
+            WayStoneTheme(darkTheme = false) {
+                if (visible) {
+                    CrashRecoveryDialog(
+                        report = report,
+                        onDismiss = {
+                            WayStoneCrashReporter.clearPendingCrash(app)
+                            visible = false
+                            dismissedCount++
+                        }
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("crash_recovery_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("crash_recovery_explanation_text")
+            .assertTextContains("Chiusura inaspettata", substring = true)
+
+        composeRule.onNodeWithTag("crash_recovery_toggle_technical").performClick()
+        composeRule.onNodeWithTag("crash_recovery_toggle_technical")
+            .assertTextContains("Nascondi", substring = true)
+        assertTrue(
+            composeRule.onAllNodesWithText("RuntimeException", substring = true)
+                .fetchSemanticsNodes().size >= 2
+        )
+
+        composeRule.onNodeWithTag("crash_recovery_copy_button").performClick()
+        val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipText = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+        assertTrue(clipText.contains("WayStone39"))
+        assertTrue(clipText.contains("CODES"))
+
+        composeRule.onNodeWithTag("crash_recovery_dismiss_button").performClick()
+        assertEquals(1, dismissedCount)
+        assertNull(WayStoneCrashReporter.peekPendingCrash(app))
+        assertTrue(composeRule.onAllNodesWithTag("crash_recovery_dialog").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun mainActivity_firstLaunchAfterCrashShowsDialogOnlyOnce() {
+        WayStoneCrashReporter.recordScreen("SCANNER")
+        WayStoneCrashReporter.recordAction("Scansione videocamera live")
+        WayStoneCrashReporter.recordCrashSync(
+            app,
+            IllegalStateException("Preview surface detached")
+        )
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitUntil(timeoutMillis = 8_000L) {
+                composeRule.onAllNodesWithTag("crash_recovery_dialog")
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            composeRule.onNodeWithTag("crash_recovery_explanation_text")
+                .assertTextContains("Preview surface detached", substring = true)
+            composeRule.onNodeWithTag("crash_recovery_dismiss_button").performClick()
+            composeRule.waitForIdle()
+            assertNull(
+                "Pending crash report must be cleared once dismissed",
+                WayStoneCrashReporter.peekPendingCrash(app)
+            )
+        }
+
+        // Second launch must NOT display the crash dialog again
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitForIdle()
+            assertTrue(
+                "Crash recovery dialog must not reappear on clean next launch",
+                composeRule.onAllNodesWithTag("crash_recovery_dialog").fetchSemanticsNodes().isEmpty()
+            )
+        }
+    }
+
+    // --- 2. Database, SQLite Limits & Storage Diagnostics ---
+
+    @Test
+    fun repository_bulkDeleteOver1000ParcelsSucceedsViaChunking() = runBlocking {
+        val insertedIds = mutableListOf<Long>()
+        val scanDir = ScanImageStorage.imageDir(app).apply { mkdirs() }
+        val dummyFile = File(scanDir, "ws_test_bulk.jpg").apply { writeText("img") }
+
+        repeat(1050) { idx ->
+            val id = repository.insertStandaloneParcel(
+                ScannedParcelEntity(
+                    routeId = null,
+                    code39 = "BULK${idx.toString().padStart(5, '0')}",
+                    parcelName = "Via Test $idx, Torino",
+                    parcelType = if (idx % 2 == 0) "PACCO" else "RACCOMANDATA",
+                    dayKey = WayStoneRepository.todayKey(),
+                    scanImagePath = if (idx == 0) dummyFile.absolutePath else ""
+                )
+            )
+            insertedIds.add(id)
+        }
+
+        repository.deleteParcelsByIds(insertedIds)
+        val remaining = repository.allParcels.first()
+        assertEquals(0, remaining.size)
+        assertFalse("Associated snapshot file should be cleaned after bulk delete", dummyFile.exists())
+    }
+
+    @Test
+    fun repository_contactsMergeAndHistoryArchiveWorkCleanly() = runBlocking {
+        val routeId = repository.createAndActivateRoute(
+            name = "Giro Diagnostico",
+            startAddress = "Via Roma 1, Torino",
+            endAddress = "Via Po 10, Torino",
+            avgStopMinutes = 5
+        )
+        repository.addOrMergeStopWithParcel(
+            routeId = routeId,
+            address = "Corso Francia 20, Torino",
+            recipientName = "Luca Bianchi",
+            phoneNumber = "3331234567",
+            code39 = "WS390001122",
+            parcelType = "PACCO",
+            inTrunk = true,
+            details = "Citofono 4",
+            ambiguousPositions = "",
+            latitude = 45.075,
+            longitude = 7.655
+        )
+
+        val c1 = repository.insertContact(
+            PhoneContactEntity(name = "Luca Bianchi", phoneNumber = "333 123 4567", address = "Corso Francia 20")
+        )
+        val c2 = repository.insertContact(
+            PhoneContactEntity(name = "", phoneNumber = "+39 3331234567", address = "", notes = "Piano 2")
+        )
+        val contacts = repository.allContacts.first()
+        val first = contacts.first { it.id == c1 }
+        val second = contacts.first { it.id == c2 }
+        repository.mergeContacts(first, second)
+        val afterMerge = repository.allContacts.first()
+        assertEquals(1, afterMerge.size)
+        assertTrue(afterMerge.first().notes.contains("Piano 2"))
+
+        val activeRoute = repository.currentRoute.first()!!
+        val archived = repository.archiveRouteToHistory(activeRoute)
+        assertNotNull(archived)
+        assertEquals(1, archived!!.totalDeliveries)
+        assertEquals(1, archived.pacchiCount)
+        assertEquals(1, repository.allHistory.first().size)
+    }
+
+    @Test
+    fun preferencesRepository_persistsAndRecoversCleanly() = runBlocking {
+        val repo = PreferencesRepository(app)
+        repo.setUpdateSchedule(enabled = true, frequencyHours = 12, hour = 7, minute = 30)
+        repo.setPersonalApiKey("uid_diag_test", "AIzaSyDiagnosticTestKey12345")
+        val prefs = repo.preferencesFlow.first()
+        assertTrue(prefs.autoUpdateEnabled)
+        assertEquals(12, prefs.updateFrequencyHours)
+        assertEquals(7, prefs.updateCheckHour)
+        assertEquals(30, prefs.updateCheckMinute)
+        assertEquals("AIzaSyDiagnosticTestKey12345", repo.observePersonalApiKey("uid_diag_test").first())
+    }
+
+    // --- 3. Scanner Barcode, Storage, Offline Routing & Voice Command Diagnostics ---
+
+    @Test
+    fun code39AndImageStorage_handleOversizedAndMalformedInputsSafely() {
+        val clean = Code39Encoder.sanitizeCode39("ab*12?\$z")
+        assertEquals("AB12\$Z", clean)
+        val bars = Code39Encoder.encodeBars(clean)
+        assertTrue(bars.isNotEmpty())
+
+        val rendered = Code39Encoder.renderLabelBitmap(clean, "Destinatario Test", "Via Milano 5, Torino", "RACCOMANDATA")
+        assertEquals(1080, rendered.width)
+        assertEquals(560, rendered.height)
+        val savedPath = ScanImageStorage.saveScanBitmap(app, rendered)
+        rendered.recycle()
+
+        assertNotNull(savedPath)
+        assertTrue(ScanImageStorage.imageExists(savedPath!!))
+        val decoded = ScanImageStorage.decodeBoundedBitmap(savedPath, maxDim = 400)
+        assertNotNull(decoded)
+        assertTrue(maxOf(decoded!!.width, decoded.height) <= 400)
+        decoded.recycle()
+
+        assertNull("Non-existent path must return null safely", ScanImageStorage.decodeBoundedBitmap("/does/not/exist.jpg"))
+        ScanImageStorage.flushUnreferencedImages(app, emptySet())
+        assertFalse(ScanImageStorage.imageExists(savedPath))
+    }
+
+    @Test
+    fun offlineRoutingAndVoiceParser_processEdgeInputsSafely() = runBlocking {
+        val ai = WayStoneAiService()
+        val stops = listOf(
+            DeliveryStopEntity(
+                id = 1L,
+                routeId = 1L,
+                address = "Indirizzo da verificare",
+                isAddressFound = false
+            ),
+            DeliveryStopEntity(
+                id = 2L,
+                routeId = 1L,
+                address = "Via Po 30, Torino",
+                latitude = 45.067,
+                longitude = 7.694,
+                isAddressFound = true
+            ),
+            DeliveryStopEntity(
+                id = 3L,
+                routeId = 1L,
+                address = "Via Roma 5, Torino",
+                latitude = 45.070,
+                longitude = 7.686,
+                isAddressFound = true
+            )
+        )
+        val icy = listOf(
+            IcyRoadEntity(
+                id = 99L,
+                pointA = "Ponte Ghiacciato Nord",
+                pointB = "Ponte Ghiacciato Sud",
+                latA = 45.068,
+                lngA = 7.689,
+                latB = 45.069,
+                lngB = 7.691,
+                isActive = true
+            )
+        )
+
+        val result = ai.optimizeRoute(
+            context = app,
+            startAddress = "Partenza",
+            startLat = 45.071,
+            startLng = 7.684,
+            endAddress = "",
+            endLat = null,
+            endLng = null,
+            stops = stops,
+            icyRoads = icy,
+            isOnline = false,
+            userLat = null,
+            userLng = null,
+            personalApiKey = ""
+        )
+
+        assertFalse(result.usedOnlineAi)
+        assertEquals(3, result.orderedStops.size)
+        // Unfound stop should stay at index 0 for manual pin review
+        assertEquals(1L, result.orderedStops.first().stopId)
+        assertFalse(result.orderedStops.first().isAddressFound)
+
+        val voice = VoiceNavigationHelper(app) {}
+        assertEquals(VoiceCommand.MarkDelivered, voice.parseCommand("consegna fatta"))
+        assertEquals(VoiceCommand.NextStop, voice.parseCommand("prossima fermata"))
+        assertEquals(VoiceCommand.PreviousStop, voice.parseCommand("fermata precedente"))
+        assertEquals(VoiceCommand.CheckTrunk, voice.parseCommand("controlla baule"))
+        assertEquals(VoiceCommand.RepeatStop, voice.parseCommand("ripeti indirizzo"))
+        assertEquals(VoiceCommand.OpenMaps, voice.parseCommand("apri mappa"))
+        assertEquals(VoiceCommand.PauseVoice, voice.parseCommand("stop voce"))
+        voice.release()
+    }
+
+    // --- 4. Map Preview & All 6 Screens Compose Diagnostic Renders ---
+
+    @Test
+    fun inAppMapPreview_handlesNaNAndExtremeCoordinatesWithoutCrash() {
+        val malformedStops = listOf(
+            StopWithParcels(
+                stop = DeliveryStopEntity(
+                    id = 1L,
+                    routeId = 1L,
+                    address = "Corrotto NaN",
+                    latitude = Double.NaN,
+                    longitude = Double.POSITIVE_INFINITY,
+                    isAddressFound = true
+                ),
+                parcels = emptyList()
+            ),
+            StopWithParcels(
+                stop = DeliveryStopEntity(
+                    id = 2L,
+                    routeId = 1L,
+                    address = "Via Roma 1, Torino",
+                    latitude = 45.0703,
+                    longitude = 7.6869,
+                    isAddressFound = true
+                ),
+                parcels = emptyList()
+            )
+        )
+        composeRule.setContent {
+            WayStoneTheme(darkTheme = false) {
+                Box(modifier = Modifier.size(340.dp)) {
+                    InAppMapPreview(
+                        stops = malformedStops,
+                        icyRoads = listOf(
+                            IcyRoadEntity(
+                                id = 1L,
+                                pointA = "Corso Bad Nord",
+                                pointB = "Corso Bad Sud",
+                                latA = Double.NaN,
+                                lngA = 7.6,
+                                latB = 45.0,
+                                lngB = 7.7,
+                                isActive = true
+                            )
+                        ),
+                        startLat = Double.NaN,
+                        startLng = Double.NaN,
+                        endLat = 999.0,
+                        endLng = 999.0,
+                        userLocation = null,
+                        isOnline = false,
+                        isDarkTheme = false,
+                        onCenterOnUserRequest = {},
+                        routePolyline = listOf(Double.NaN to 7.6, 45.07 to 7.68),
+                        routeVersion = 2L,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("map_zoom_in_button").performClick()
+        composeRule.onNodeWithTag("map_zoom_out_button").performClick()
+        composeRule.onNodeWithTag("map_center_user_button").performClick()
+    }
+
+    @Test
+    fun allSixScreens_renderCleanlyUnderViewModel() {
+        val vm = WayStoneViewModel(app)
+        var currentSection by mutableStateOf(NavSection.ROUTE)
+
+        composeRule.setContent {
+            WayStoneTheme(darkTheme = false) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (currentSection) {
+                        NavSection.ROUTE -> RouteScreen(viewModel = vm, onNavigateToScanner = {})
+                        NavSection.SCANNER -> ScannerCode39Screen(viewModel = vm, onEditorVisibilityChanged = {})
+                        NavSection.CODES -> CodesScreen(viewModel = vm, onNavigateToScanner = {})
+                        NavSection.PHONEBOOK -> PhonebookScreen(viewModel = vm)
+                        NavSection.ICY_ROADS -> IcyRoadsScreen(viewModel = vm)
+                        NavSection.HISTORY -> HistoryAnalyticsScreen(viewModel = vm)
+                    }
+                }
+            }
+        }
+
+        NavSection.entries.forEach { section ->
+            composeRule.runOnIdle {
+                currentSection = section
+                vm.selectSection(section)
+            }
+            composeRule.waitForIdle()
+        }
+    }
+}

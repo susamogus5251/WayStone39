@@ -245,7 +245,18 @@ fun LearnedArchiveDialog(
                                     putExtra(Intent.EXTRA_SUBJECT, "Archivio coordinate WayStone39")
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, "Condividi archivio coordinate"))
+                                val chooser = Intent.createChooser(sendIntent, "Condividi archivio coordinate").apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                runCatching {
+                                    context.startActivity(chooser)
+                                }.onFailure {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Nessuna app compatibile per la condivisione.",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
                         },
                         enabled = entries.isNotEmpty(),

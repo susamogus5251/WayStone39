@@ -1,7 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -23,8 +25,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
@@ -42,145 +46,157 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.UserPreferences
 
+/**
+ * Contextual tutorials rewritten from scratch for the current WayStone39 UI.
+ * Every step describes only controls, button labels, switches, and gestures
+ * that actually exist on screen and can be tapped by the user.
+ */
 enum class AppTutorial(
     val id: String,
     val badge: String,
     val slides: List<TutorialSlide>
 ) {
     ROUTE_OVERVIEW(
-        id = "route_overview",
+        id = "v2_route_overview",
         badge = "Guida • Giro",
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.GIRO,
-                title = "Giro pulito & Mappa in tempo reale",
-                description = "Aggiungi o scansiona fermate direttamente dai due pulsanti in alto: i segnaposto appaiono subito sulla mappa. Tocca il chip \"Giri\" o l'icona opzioni per gestire più giri, archivio e configurazioni.",
-                highlightChips = listOf("Pin in tempo reale", "Menu Giri compatto", "Notifica Mascotte")
+                title = "Mappa, nuove fermate e ottimizzazione",
+                description = "Sulla mappa puoi pizzicare con due dita o premere \"+\" e \"-\" per lo zoom, e toccare l'icona GPS in alto a destra per centrarla su di te. Tocca \"Nuova fermata\" per scrivere un indirizzo a mano o \"Scansiona\" per acquisire etichette, poi premi il riquadro \"Ottimizza su strade più veloci e brevi (aggira strade bloccate).\" per ordinare il percorso.",
+                highlightChips = listOf("Nuova fermata", "Scansiona", "Ottimizza")
             ),
             TutorialSlide(
-                artIcon = WayStoneIcon.ONLINE,
-                title = "Ottimizzazione stradale intelligente",
-                description = "Tocca il banner di preparazione in alto per ordinare le consegne su strade reali evitando in automatico le tratte in blacklist (funziona anche senza login).",
-                highlightChips = listOf("Strade reali", "Evita blocchi", "Stima ETA")
+                artIcon = WayStoneIcon.LIST,
+                title = "Gestione giri e configurazione",
+                description = "Tocca \"Giri (...)\" per aprire la lista dei giri attivi, cambiare giro, creare un \"Nuovo giro\" o premere \"Archivia\". Tocca l'icona di regolazione accanto a \"Giri (...)\" per modificare \"Nome del giro\", \"Partenza\" (anche con l'icona GPS), \"Arrivo / Deposito finale\", \"Durata media fermata\" (-/+), \"Archiviazione automatica\" (+1h e interruttore) e \"Archivio coordinate salvate\", poi premi \"Salva configurazione giro\".",
+                highlightChips = listOf("Giri", "Nuovo giro", "Salva configurazione giro")
             )
         )
     ),
     ROUTE_CHECKLIST_VOICE(
-        id = "route_checklist_voice",
-        badge = "Guida • Consegne & Voce",
+        id = "v2_route_checklist_voice",
+        badge = "Guida • Consegna & Maps",
         slides = listOf(
             TutorialSlide(
-                artIcon = WayStoneIcon.PACCO,
-                title = "Widget Google Maps & Cambio Rapido",
-                description = "Con \"Avvia con Maps\", il widget flottante resta sopra Google Maps con frecce ◀ / ▶, microfono integrato e uscita automatica dal vecchio percorso quando cambi tappa.",
-                highlightChips = listOf("Frecce ◀ / ▶", "Mic nel widget", "Auto-uscita Maps")
+                artIcon = WayStoneIcon.AVVIA,
+                title = "Avviare il giro e gestire le fermate",
+                description = "Scegli tra \"Solo lista\" e \"Google Maps\", poi premi \"Avvia giro\" (o \"Avvia con Maps\") e usa \"Termina giro\" per fermarti. Quando il giro è avviato puoi spostarti con le frecce ◀ e ▶, toccare \"Consegna fatta\" o spuntare la casella a destra di ogni scheda. Su ciascuna fermata trovi i tasti \"Pacco\" / \"Raccomandata\", \"Nel baule\", \"Maps\" / \"Naviga Maps\", la matita e la puntina per correggere dati o posizione, e il cestino per rimuoverla.",
+                highlightChips = listOf("Avvia giro", "Consegna fatta", "Pacco / Raccomandata")
             ),
             TutorialSlide(
                 artIcon = WayStoneIcon.VOCE,
-                title = "Comandi vocali & Tipo sempre modificabile",
-                description = "Pronuncia \"Prossima fermata\", \"Indietro\" (o \"Fermata precedente\"), \"Consegna fatta\" o \"Baule\". Puoi cambiare Pacco/Raccomandata o aprire la foto allegata anche dopo aver aggiunto la fermata.",
-                highlightChips = listOf("\"Indietro\"", "\"Consegna fatta\"", "Foto allegata (00:00)")
+                title = "Opzioni Google Maps e Voce guida",
+                description = "Con \"Google Maps\" selezionato puoi aprire \"Opzioni Google Maps\" per premere \"Consenti\" (attiva il widget flottante sopra Maps con frecce ◀/▶, spunta, microfono e chiusura), \"Attiva\" per la \"Conferma automatica uscita su Maps\", oppure \"Apri giro multi-tappa su Google Maps\". Con \"Voce guida\" comandi il giro a voce dicendo \"Consegna fatta\", \"Avanti\", \"Indietro\", \"Fermata precedente\" o \"Baule\".",
+                highlightChips = listOf("Opzioni Google Maps", "Voce guida", "Frecce ◀ / ▶")
             )
         )
     ),
     ROUTE_UNFOUND_FIX(
-        id = "route_unfound_fix",
-        badge = "Guida • Indirizzi & Mappa",
+        id = "v2_route_unfound_fix",
+        badge = "Guida • Indirizzi da posizionare",
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.FERMATA_PIN,
-                title = "Ricerca in tempo reale & Pin manuale",
-                description = "Mentre scrivi un indirizzo vedi subito i suggerimenti stradali (via + civico). Se non viene trovato automaticamente, tocca \"Posiziona su mappa\" per salvare il pin nell'archivio locale.",
-                highlightChips = listOf("Suggerimenti live", "Pin su mappa", "Archivio appreso")
+                title = "Posizionare sulla mappa gli indirizzi non trovati",
+                description = "Le fermate non localizzate vengono messe in cima con bordo rosso. Tocca \"Posiziona su mappa\" (o la scheda rossa), cerca l'indirizzo nel campo in alto oppure tocca direttamente il punto sulla mappa e premi \"OK, Conferma\". Le coordinate salvate finiscono in \"Archivio coordinate\" per essere riconosciute subito nei giri futuri, anche offline.",
+                highlightChips = listOf("Posiziona su mappa", "OK, Conferma", "Archivio coordinate")
             )
         )
     ),
     SCANNER_INTRO(
-        id = "scanner_intro",
+        id = "v2_scanner_intro",
         badge = "Guida • Scansione",
         slides = listOf(
             TutorialSlide(
-                artIcon = WayStoneIcon.SCANSIONE,
-                title = "Fotocamera, Galleria & Foto Allegata",
-                description = "Scatta o carica fino a 200 foto dalla galleria con ritaglio sugli angoli, oppure apri \"Manuale\". Ogni foto resta allegata al pacco fino all'archiviazione notturna (00:00) per poterla rivedere in ogni momento.",
-                highlightChips = listOf("Galleria 200", "OCR / AI Gemini", "Foto fino a 00:00")
+                artIcon = WayStoneIcon.CAMERA,
+                title = "Fotocamera, Galleria fino a 200 foto e Manuale",
+                description = "Tocca \"Scatta foto\" per aprire la fotocamera con il pulsante torcia in alto a destra, \"Scatta (+1)\" per più etichette di fila e \"Analizza (...)\" per elaborarle (con una sola foto compare anche \"Ritaglia foto scattata\"). Tocca \"Galleria (200)\" per scegliere fino a 200 immagini, spostare o ridimensionare il quadrato dai bordi e premere \"Analizza tutte (...)\" o \"Analizza Ritaglio\". Per scrivere tutto a mano usa \"Manuale\" in alto a destra.",
+                highlightChips = listOf("Scatta foto", "Galleria (200)", "Manuale")
+            ),
+            TutorialSlide(
+                artIcon = WayStoneIcon.ONLINE,
+                title = "OCR Locale e AI Gemini",
+                description = "Usa i due pulsanti centrali per scegliere \"OCR Locale\" (funziona sempre senza login e offline) oppure \"AI Gemini\" (se non hai effettuato l'accesso si apre la finestra per \"Accedi con Google\" e per salvare la chiave). Ogni foto scansionata resta allegata alla fermata e al codice fino all'archiviazione del giro.",
+                highlightChips = listOf("OCR Locale", "AI Gemini", "Accedi")
             )
         )
     ),
     SCANNER_EDITOR_TIPS(
-        id = "scanner_editor_tips",
-        badge = "Guida • Verifica Etichetta",
+        id = "v2_scanner_editor_tips",
+        badge = "Guida • Editor CODE39",
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.CODE_BTN,
-                title = "Destinatario esatto, CODE39 & Mappa live",
-                description = "Il lettore isola via e civico del destinatario ignorando mittenti e pesi. Verifica i caratteri ambigui CODE39, usa i suggerimenti indirizzo in tempo reale o piazza il pin su mappa; i dati extra sono nel pannello compatto.",
-                highlightChips = listOf("Solo destinatario", "Check CODE39", "Ricerca live + Pin")
+                title = "Verificare i campi, la foto e salvare",
+                description = "Controlla \"Codice CODE39 (13 caratteri)\" (se compaiono chip gialli puoi toccare il carattere corretto) e verifica \"Indirizzo destinatario\" premendo \"Usa\" sui risultati o \"Imposta manualmente su mappa\". Tocca \"Foto originale allegata\" per ingrandire l'etichetta con pizzico o -/+ e applicare \"Salva correzioni\". Imposta \"Pacco\"/\"Racc.\" e \"Nel baule\", apri se serve \"Destinatario, telefono & citofono\" o \"Anteprima & export PNG CODE39\" (\"Salva PNG\" / \"Condividi\"), poi premi \"Salva Codice CODE39\" (o \"Conferma e aggiungi al giro\").",
+                highlightChips = listOf("Foto originale allegata", "Salva PNG", "Salva Codice CODE39")
             )
         )
     ),
     CODES_INTRO(
-        id = "codes_intro",
+        id = "v2_codes_intro",
         badge = "Guida • Codici",
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.CODICI,
-                title = "Filtri rapidi, Foto & Selezione multipla",
-                description = "Filtra al volo tra Tutti, Oggi, Pacchi o Raccomandate. Tocca \"Seleziona\" per azioni in blocco, cambia Pacco/Raccomandata con un tocco o apri la miniatura foto per correggere i dati.",
-                highlightChips = listOf("Filtri rapidi", "Seleziona in blocco", "Foto & PNG")
+                title = "Cercare, modificare e selezionare più codici",
+                description = "Usa \"Cerca codice, nome, indirizzo...\" e i filtri \"Tutti\", \"Oggi\", \"Pacchi\" e \"Racc.\", oppure premi \"Nuovo\" per scansionare subito. Su ogni scheda puoi cambiare \"Pacco\" / \"Racc.\" e \"Baule\", toccare la miniatura della foto per ingrandirla e correggerla, premere la matita per modificare o l'icona di scaricamento per esportare il PNG. Tocca \"Seleziona\" per scegliere più schede (anche con \"Tutti (...)\") e usare \"Al giro (...)\" o \"Elimina (...)\".",
+                highlightChips = listOf("Nuovo", "Tutti / Oggi / Pacchi / Racc.", "Seleziona")
             )
         )
     ),
     ICY_ROADS_INTRO(
-        id = "icy_roads_intro",
+        id = "v2_icy_roads_intro",
         badge = "Guida • Strade da evitare",
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.GHIACCIO,
-                title = "Blacklist compatta A → B",
-                description = "Premi \"Nuovo\" in alto per aggiungere tratte bloccate o ghiacciate da Punto A a Punto B. Ogni tratto attivo viene aggirato in automatico dal calcolo stradale.",
-                highlightChips = listOf("Da A → B", "Aggirati su strada", "Switch rapido")
+                title = "Segnalare tratti chiusi o ghiacciati",
+                description = "Premi \"Nuovo\" in alto a destra (o \"Chiudi\" per ripiegare il modulo), compila \"Da Punto A\", \"A Punto B\" ed eventuali \"Note\", poi tocca \"Aggiungi a Blacklist\". Nella lista sotto puoi usare l'interruttore di ogni tratto per attivarlo o sospenderlo temporaneamente nei ricalcoli del giro, oppure il cestino per eliminarlo.",
+                highlightChips = listOf("Nuovo", "Aggiungi a Blacklist", "Interruttore attivo")
             )
         )
     ),
     HISTORY_INTRO(
-        id = "history_intro",
+        id = "v2_history_intro",
         badge = "Guida • Storico",
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.STORICO,
-                title = "Statistiche & Archiviazione 00:00",
-                description = "Monitora i totali di Giri, Fermate, Pacchi e Raccomandate per Settimana, Mese o Anno. A mezzanotte (00:00) i giri conclusi vengono archiviati qui eliminando automaticamente le vecchie foto.",
-                highlightChips = listOf("Settimana/Mese/Anno", "Pulizia foto 00:00")
+                title = "Totali consegnati, grafico e pulizia",
+                description = "I quattro riquadri in alto mostrano i totali archiviati per \"GIRI\", \"FERMATE\", \"PACCHI\" e \"RACCOMANDATE\". Sotto puoi premere \"Settimana\", \"Mese\" o \"Anno\" per cambiare l'intervallo del grafico \"Consegne\" e leggere l'elenco dei giri conclusi. Se vuoi azzerare tutto premi \"Ripulisci\" e conferma.",
+                highlightChips = listOf("Settimana / Mese / Anno", "Consegne", "Ripulisci")
             )
         )
     ),
     PHONEBOOK_INTRO(
-        id = "phonebook_intro",
+        id = "v2_phonebook_intro",
         badge = "Guida • Rubrica",
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.RUBRICA,
-                title = "Rubrica intelligente & Duplicati",
-                description = "Salva con un tocco i numeri trovati sulle etichette, raggruppa per Nome o Indirizzo e usa il tasto compatto \"Duplicati\" accanto alla ricerca per unire i contatti doppi.",
-                highlightChips = listOf("Chiama subito", "Per Nome/Indirizzo", "Unisci duplicati")
+                title = "Contatti, chiamata rapida e duplicati",
+                description = "Premi \"Nuovo\" per aggiungere un contatto oppure salva automaticamente i numeri trovati nelle etichette. Cerca da \"Cerca nome, via o numero...\", raggruppa con \"Tutti\", \"Per nome\" o \"Per indirizzo\" e tocca il pulsante con il numero di telefono per avviare la chiamata o l'indirizzo per aprirlo su Maps. Con \"Duplicati\" puoi trovare i contatti doppi e unirli con \"Unisci Contatti\", mentre matita e cestino modificano o eliminano la scheda.",
+                highlightChips = listOf("Nuovo", "Duplicati", "Chiama / Apri Maps")
             )
         )
     ),
     DRAWER_INTRO(
-        id = "drawer_intro",
+        id = "v2_drawer_intro",
         badge = "Guida • Menu",
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.TUTORIAL,
-                title = "Menu ordinato a sezioni & Preferenze",
-                description = "Scorri da qualsiasi punto dello schermo per aprire il menu, ora organizzato in sezioni chiare con \"Preferenze & Aspetto\" e \"Account Google & AI\" richiudibili, più aggiornamenti rapidi da GitHub.",
-                highlightChips = listOf("Swipe ovunque", "Menu Sinistra/Destra", "Aggiornamenti GitHub")
+                title = "Menu laterale, barra superiore e strumenti",
+                description = "Apri questo menu dall'icona in alto (o scorrendo dal bordo). In alto nella barra trovi la mascotte per attivare o disattivare la notifica persistente, il tasto \"Online\" / \"Offline\" e l'icona del tema chiaro/scuro. Qui dentro puoi aprire le 6 sezioni, espandere \"Preferenze & Aspetto\" (incluso \"Sinistra\" / \"Destra\" per il menu e \"Suoni tasti\"), gestire \"Account Google & AI\", aprire \"Archivio coordinate\", premere \"Verifica\" o la riga \"Aggiornamenti\" per gli aggiornamenti GitHub, oppure usare \"Tutorial\" e \"Crediti\".",
+                highlightChips = listOf("Preferenze & Aspetto", "Account Google & AI", "Aggiornamenti & Tutorial")
             )
         )
     );
@@ -249,10 +265,18 @@ private fun TutorialCardBody(
     val hasNext = safeIndex < tutorial.slides.lastIndex
     val hasPrev = safeIndex > 0
 
+    val borderBrush = Brush.linearGradient(
+        colors = listOf(
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.70f)
+        )
+    )
+
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.5.dp, borderBrush),
+        tonalElevation = 4.dp,
         shadowElevation = 10.dp,
         modifier = Modifier
             .fillMaxWidth()
@@ -262,13 +286,13 @@ private fun TutorialCardBody(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.padding(14.dp)
         ) {
-            // Top bar: Bespoke WayStone Icon Badge + Badge + Skip All + Accessible 48dp Close
+            // Top bar: Icon Badge + Section Badge + Skip All + 48dp Close button
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                     modifier = Modifier.size(42.dp)
@@ -331,47 +355,54 @@ private fun TutorialCardBody(
                 }
             }
 
-            // Title & concise copy
-            Text(
-                text = slide.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = slide.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            // Scrollable body guarantees readability at any font scale without pushing buttons off-screen
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = slide.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = slide.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
-            // Feature highlight pills
-            if (slide.highlightChips.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    slide.highlightChips.forEach { chip ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                        ) {
-                            Text(
-                                text = chip,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                                softWrap = false,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                if (slide.highlightChips.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        slide.highlightChips.forEach { chip ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                            ) {
+                                Text(
+                                    text = chip,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Animated progress dots + Back / Skip / Next actions
+            // Progress dots + Back / Skip / Next actions (pinned at bottom with 48dp touch targets)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -382,6 +413,7 @@ private fun TutorialCardBody(
                         tutorial.slides.indices.forEach { idx ->
                             val dotWidth by animateDpAsState(
                                 targetValue = if (idx == safeIndex) 18.dp else 6.dp,
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                 label = "tutorialDotWidth"
                             )
                             Box(
@@ -402,7 +434,9 @@ private fun TutorialCardBody(
                     TextButton(
                         onClick = { slideIndex -= 1 },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("tutorial_back_button")
                     ) {
                         Text("Indietro", softWrap = false, maxLines = 1)
                     }
