@@ -1,11 +1,17 @@
-{
-  "versionName": "1.4.1",
-  "versionCode": 6,
-  "tagName": "v1.4.1",
-  "title": "WayStone39 v1.4.1",
-  "notes": "Aggiornamento WayStone39 v1.4.1 pronto per il download e installazione automatica.",
-  "apkUrl": "releases/WayStone39-v1.4.1.apk",
-  "releaseUrl": "https://github.com/susamogus5251/WayStone39/releases/latest",
-  "apkSizeBytes": 82128918,
-  "apkSha256": "84815c329cad6e607236b9f2a6831d584d91c0ad1e46bfdee10bfc734f0e58e9"
-}
+  {
+    "versionName": "1.4.1",
+    "versionCode": 6,
+    "tagName": "v1.4.1",
+    "title": "WayStone39 v1.4.1",
+    "notes": "Aggiornamento WayStone39 v1.4.1 pronto per il download e installazione automatica.",
+    "apkUrl": "releases/WayStone39-v1.4.1.apk",
+    "apkParts": [
+      "releases/parts/WayStone39-v1.4.1.apk.p01",
+"releases/parts/WayStone39-v1.4.1.apk.p02",
+"releases/parts/WayStone39-v1.4.1.apk.p03",
+"releases/parts/WayStone39-v1.4.1.apk.p04"
+    ],
+    "releaseUrl": "https://github.com/susamogus5251/WayStone39/releases/latest",
+    "apkSizeBytes": 49004439,
+    "apkSha256": "aeb71ceee2211261eab2ae35a9d20ed9d4d689b0e2992320c653c0f9951350e2"
+  }

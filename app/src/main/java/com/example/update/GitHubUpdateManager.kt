@@ -41,10 +41,13 @@ data class GitHubReleaseInfo(
     val apkAssetName: String = "",
     val apkSizeBytes: Long = 0L,
     val apkSha256: String = "",
-    val sourceLabel: String = "Release GitHub"
+    val sourceLabel: String = "Release GitHub",
+    val fallbackApkUrls: List<String> = emptyList(),
+    val apkParts: List<String> = emptyList(),
+    val digestSourceUrl: String = ""
 ) {
     val hasDirectApk: Boolean
-        get() = apkDownloadUrl.isNotBlank()
+        get() = apkDownloadUrl.isNotBlank() || fallbackApkUrls.isNotEmpty() || apkParts.isNotEmpty()
 }
 
 sealed interface UpdateCheckState {
@@ -350,22 +353,76 @@ object GitHubUpdateManager {
 
             val base = selectBestCandidate(listOfNotNull(gradleParsed, jsonParsed)) ?: continue
 
-            // If there is no APK yet, check git tree or canonical raw APK paths on the branch
-            if (!base.hasDirectApk) {
-                val repoApk = if (allowTreeApi) {
-                    findApkInRepoTree(branch, base.versionName, currentVersion)
-                } else null
-                val directApk = repoApk ?: probeDirectRepoApk(branch, base.versionName, currentVersion)
-                if (directApk != null) {
-                    return base.copy(
-                        apkDownloadUrl = directApk.first,
-                        apkAssetName = directApk.second,
-                        apkSizeBytes = directApk.third,
-                        assetCount = maxOf(base.assetCount, 1)
-                    )
-                }
+            val fallbackSingleUrls = buildBranchCandidateApkUrls(
+                branch = branch,
+                versionName = base.versionName,
+                existing = listOfNotNull(
+                    base.apkDownloadUrl.takeIf { it.isNotBlank() }
+                ) + base.fallbackApkUrls
+            )
+
+            // Verify declared primary URL; if missing/404, probe repo tree, release URLs, and split parts
+            val declaredReachable = if (base.apkDownloadUrl.isNotBlank()) {
+                isRemoteBinaryReachable(base.apkDownloadUrl, currentVersion)
+            } else {
+                false to 0L
             }
-            return base
+
+            if (declaredReachable.first) {
+                val resolvedSize = if (base.apkSizeBytes > 0L) base.apkSizeBytes else declaredReachable.second
+                return base.copy(
+                    apkSizeBytes = resolvedSize,
+                    fallbackApkUrls = fallbackSingleUrls.filter { it != base.apkDownloadUrl },
+                    digestSourceUrl = base.digestSourceUrl.ifBlank { base.apkDownloadUrl }
+                )
+            }
+
+            val repoApk = if (allowTreeApi) {
+                findApkInRepoTree(branch, base.versionName, currentVersion)
+            } else null
+
+            val reachableSingle = if (repoApk != null && isRemoteBinaryReachable(repoApk.first, currentVersion).first) {
+                repoApk
+            } else {
+                probeUrlListReachability(fallbackSingleUrls, currentVersion)
+            }
+
+            if (reachableSingle != null) {
+                val resolvedSize = if (base.apkSizeBytes > 0L && reachableSingle.first == base.apkDownloadUrl) {
+                    base.apkSizeBytes
+                } else {
+                    reachableSingle.third
+                }
+                return base.copy(
+                    apkDownloadUrl = reachableSingle.first,
+                    apkAssetName = reachableSingle.second,
+                    apkSizeBytes = resolvedSize,
+                    assetCount = maxOf(base.assetCount, 1),
+                    fallbackApkUrls = fallbackSingleUrls.filter { it != reachableSingle.first },
+                    digestSourceUrl = base.digestSourceUrl
+                )
+            }
+
+            // If single large APK returned 404 (e.g. skipped on push), check if split parts exist on branch
+            val firstPart = base.apkParts.firstOrNull()
+            val partsReachable = if (!firstPart.isNullOrBlank()) {
+                isRemoteBinaryReachable(firstPart, currentVersion).first
+            } else false
+
+            if (partsReachable) {
+                return base.copy(
+                    apkDownloadUrl = "",
+                    apkAssetName = base.apkAssetName.ifBlank { "WayStone39-v${base.versionName}.apk" },
+                    assetCount = maxOf(base.assetCount, base.apkParts.size),
+                    fallbackApkUrls = fallbackSingleUrls,
+                    digestSourceUrl = base.digestSourceUrl
+                )
+            }
+
+            return base.copy(
+                apkAssetName = base.apkAssetName.ifBlank { "WayStone39-v${base.versionName}.apk" },
+                fallbackApkUrls = fallbackSingleUrls.filter { it != base.apkDownloadUrl }
+            )
         }
         return null
     }
@@ -407,42 +464,101 @@ object GitHubUpdateManager {
         return Triple(rawUrl, best.name, best.size)
     }
 
+    private fun buildBranchCandidateApkUrls(
+        branch: String,
+        versionName: String,
+        existing: List<String> = emptyList()
+    ): List<String> {
+        val cleanVer = normalizeVersionTag(versionName)
+        return buildList {
+            addAll(existing.filter { it.isNotBlank() })
+            if (cleanVer.isNotBlank()) {
+                add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/v$cleanVer/WayStone39-v$cleanVer-release.apk")
+                add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/v$cleanVer/WayStone39-v$cleanVer.apk")
+                add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/v$cleanVer/WayStone39-latest.apk")
+                add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/releases/WayStone39-v$cleanVer.apk")
+                add("https://github.com/$REPO_OWNER/$REPO_NAME/raw/$branch/releases/WayStone39-v$cleanVer.apk")
+                add("https://media.githubusercontent.com/media/$REPO_OWNER/$REPO_NAME/$branch/releases/WayStone39-v$cleanVer.apk")
+                add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/releases/WayStone39-$cleanVer.apk")
+                add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/WayStone39-v$cleanVer.apk")
+                add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/WayStone39-v$cleanVer.apk")
+            }
+            add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/WayStone39-latest.apk")
+            add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/releases/WayStone39-latest.apk")
+            add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/.build-outputs/app-debug.apk")
+        }.distinct()
+    }
+
+    private fun isRemoteBinaryReachable(url: String, currentVersion: String): Pair<Boolean, Long> {
+        val headReq = Request.Builder()
+            .url(url)
+            .head()
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("User-Agent", "WayStone39/$currentVersion (Android)")
+            .build()
+        val headResult = runCatching {
+            AppNetwork.baseClient.newCall(headReq).execute().use { resp ->
+                if (resp.code == 405 || resp.code == 501) return@use null
+                if (!resp.isSuccessful) return@use false to 0L
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                if ("text/html" in contentType) return@use false to 0L
+                val size = resp.header("Content-Length")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                true to size
+            }
+        }.getOrNull()
+        if (headResult != null) return headResult
+
+        val rangeReq = Request.Builder()
+            .url(url)
+            .get()
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Range", "bytes=0-0")
+            .header("User-Agent", "WayStone39/$currentVersion (Android)")
+            .build()
+        return runCatching {
+            AppNetwork.baseClient.newCall(rangeReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false to 0L
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                if ("text/html" in contentType) return@use false to 0L
+                val totalFromRange = resp.header("Content-Range")
+                    ?.substringAfter('/', "")
+                    ?.trim()
+                    ?.toLongOrNull()
+                    ?.coerceAtLeast(0L)
+                    ?: 0L
+                val size = if (totalFromRange > 0L) {
+                    totalFromRange
+                } else {
+                    resp.header("Content-Length")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                }
+                true to size
+            }
+        }.getOrDefault(false to 0L)
+    }
+
+    private fun probeUrlListReachability(
+        urls: List<String>,
+        currentVersion: String
+    ): Triple<String, String, Long>? {
+        for (url in urls.distinct()) {
+            val (ok, size) = isRemoteBinaryReachable(url, currentVersion)
+            if (ok) {
+                val fileName = url.substringAfterLast('/').substringBefore('?').ifBlank { "WayStone39.apk" }
+                return Triple(url, fileName, size)
+            }
+        }
+        return null
+    }
+
     private fun probeDirectRepoApk(
         branch: String,
         targetVersion: String,
         currentVersion: String
     ): Triple<String, String, Long>? {
-        val cleanVer = normalizeVersionTag(targetVersion)
-        val candidatePaths = buildList {
-            if (cleanVer.isNotBlank()) {
-                add("releases/WayStone39-v$cleanVer.apk")
-                add("releases/WayStone39-$cleanVer.apk")
-                add("WayStone39-v$cleanVer.apk")
-            }
-            add("releases/WayStone39-latest.apk")
-            add(".build-outputs/app-debug.apk")
-        }
-        for (relPath in candidatePaths) {
-            val encodedPath = relPath.split('/').joinToString("/") { Uri.encode(it) }
-            val rawUrl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/$encodedPath"
-            val req = Request.Builder()
-                .url(rawUrl)
-                .head()
-                .cacheControl(CacheControl.FORCE_NETWORK)
-                .header("User-Agent", "WayStone39/$currentVersion (Android)")
-                .build()
-            val hit = runCatching {
-                AppNetwork.baseClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
-                    if ("text/html" in contentType) return@use null
-                    val size = resp.header("Content-Length")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-                    Triple(rawUrl, relPath.substringAfterLast('/'), size)
-                }
-            }.getOrNull()
-            if (hit != null) return hit
-        }
-        return null
+        return probeUrlListReachability(
+            urls = buildBranchCandidateApkUrls(branch, targetVersion),
+            currentVersion = currentVersion
+        )
     }
 
     fun parseGradleVersionInfo(gradleText: String, branch: String = "main"): GitHubReleaseInfo? {
@@ -467,6 +583,18 @@ object GitHubUpdateManager {
         )
     }
 
+    private fun resolveBranchPathToUrl(rawPathOrUrl: String, branch: String): String {
+        val trimmed = rawPathOrUrl.trim()
+        if (trimmed.isBlank()) return ""
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        val cleanRel = trimmed.trimStart('/').split('/').joinToString("/") { Uri.encode(it) }
+        return "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/$cleanRel"
+    }
+
     fun parseVersionJsonInfo(jsonText: String, branch: String = "main"): GitHubReleaseInfo? {
         return try {
             val obj = JSONObject(jsonText)
@@ -481,15 +609,28 @@ object GitHubUpdateManager {
                 .ifBlank { obj.optString("downloadUrl", "") }
                 .ifBlank { obj.optString("apkDownloadUrl", "") }
                 .trim()
-            val apkUrl = when {
-                rawApkUrl.isBlank() -> ""
-                rawApkUrl.startsWith("http://", ignoreCase = true) ||
-                    rawApkUrl.startsWith("https://", ignoreCase = true) -> rawApkUrl
-                else -> {
-                    val cleanRel = rawApkUrl.trimStart('/').split('/').joinToString("/") { Uri.encode(it) }
-                    "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/$cleanRel"
+            val apkUrl = resolveBranchPathToUrl(rawApkUrl, branch)
+
+            val extraFallbacks = mutableListOf<String>()
+            val singleFallback = resolveBranchPathToUrl(obj.optString("apkFallbackUrl", ""), branch)
+            if (singleFallback.isNotBlank() && singleFallback != apkUrl) extraFallbacks += singleFallback
+            val fallbackArray = obj.optJSONArray("fallbackApkUrls")
+            if (fallbackArray != null) {
+                for (i in 0 until fallbackArray.length()) {
+                    val resolved = resolveBranchPathToUrl(fallbackArray.optString(i, ""), branch)
+                    if (resolved.isNotBlank() && resolved != apkUrl) extraFallbacks += resolved
                 }
             }
+
+            val partsList = mutableListOf<String>()
+            val partsArray = obj.optJSONArray("apkParts")
+            if (partsArray != null) {
+                for (i in 0 until partsArray.length()) {
+                    val resolvedPart = resolveBranchPathToUrl(partsArray.optString(i, ""), branch)
+                    if (resolvedPart.isNotBlank()) partsList += resolvedPart
+                }
+            }
+
             val releaseUrl = obj.optString("releaseUrl", "")
                 .ifBlank { obj.optString("htmlUrl", "") }
                 .ifBlank { "$REPO_URL/tree/$branch" }
@@ -497,6 +638,8 @@ object GitHubUpdateManager {
             val notes = obj.optString("notes", "")
                 .ifBlank { obj.optString("changelog", "") }
                 .trim()
+            val defaultAssetName = apkUrl.substringAfterLast('/').substringBefore('?')
+                .ifBlank { "WayStone39-v$normVer.apk" }
             GitHubReleaseInfo(
                 tagName = obj.optString("tagName", "").ifBlank { "v$normVer" },
                 versionName = normVer,
@@ -505,12 +648,15 @@ object GitHubUpdateManager {
                 notes = notes.ifBlank { "Aggiornamento rilevato sul ramo $branch." },
                 htmlUrl = releaseUrl,
                 publishedAt = obj.optString("publishedAt", ""),
-                assetCount = if (apkUrl.isNotBlank()) 1 else 0,
+                assetCount = maxOf(if (apkUrl.isNotBlank()) 1 else 0, partsList.size),
                 apkDownloadUrl = apkUrl,
-                apkAssetName = apkUrl.substringAfterLast('/').substringBefore('?'),
+                apkAssetName = defaultAssetName,
                 apkSizeBytes = obj.optLong("apkSizeBytes", 0L).coerceAtLeast(0L),
                 apkSha256 = obj.optString("apkSha256", "").trim().lowercase(),
-                sourceLabel = "Ramo $branch"
+                sourceLabel = "Ramo $branch",
+                fallbackApkUrls = extraFallbacks.distinct(),
+                apkParts = partsList,
+                digestSourceUrl = apkUrl
             )
         } catch (_: Exception) {
             null
@@ -532,13 +678,24 @@ object GitHubUpdateManager {
         val maxVersionCode = matchingSameVersion.maxOfOrNull { it.versionCode } ?: best.versionCode
 
         val chosenApkUrl = bestApkSource?.apkDownloadUrl?.ifBlank { best.apkDownloadUrl } ?: best.apkDownloadUrl
-        val chosenApkName = bestApkSource?.apkAssetName?.ifBlank { best.apkAssetName } ?: best.apkAssetName
+        val mergedParts = matchingSameVersion.firstOrNull { it.apkParts.isNotEmpty() }?.apkParts ?: best.apkParts
+        val mergedFallbackUrls = matchingSameVersion
+            .flatMap { cand ->
+                listOfNotNull(cand.apkDownloadUrl.takeIf { it.isNotBlank() }) + cand.fallbackApkUrls
+            }
+            .filter { it.isNotBlank() && it != chosenApkUrl }
+            .distinct()
+        val chosenApkName = (bestApkSource?.apkAssetName?.ifBlank { best.apkAssetName } ?: best.apkAssetName)
+            .ifBlank { if (mergedParts.isNotEmpty() || chosenApkUrl.isNotBlank()) "WayStone39-v${best.versionName}.apk" else "" }
         val chosenApkSize = if ((bestApkSource?.apkSizeBytes ?: 0L) > 0L) {
             bestApkSource!!.apkSizeBytes
         } else {
             best.apkSizeBytes
         }
         val chosenSha256 = bestApkSource?.apkSha256?.ifBlank { best.apkSha256 } ?: best.apkSha256
+        val chosenDigestUrl = bestApkSource?.digestSourceUrl?.ifBlank {
+            if (chosenSha256.isNotBlank()) chosenApkUrl else ""
+        } ?: best.digestSourceUrl
 
         return best.copy(
             versionCode = maxOf(best.versionCode, maxVersionCode),
@@ -551,7 +708,10 @@ object GitHubUpdateManager {
             apkAssetName = chosenApkName,
             apkSizeBytes = chosenApkSize,
             apkSha256 = chosenSha256,
-            assetCount = maxOf(best.assetCount, bestApkSource?.assetCount ?: 0)
+            assetCount = maxOf(best.assetCount, bestApkSource?.assetCount ?: 0),
+            fallbackApkUrls = mergedFallbackUrls,
+            apkParts = mergedParts,
+            digestSourceUrl = chosenDigestUrl
         )
     }
 
@@ -986,13 +1146,20 @@ object GitHubUpdateManager {
         release: GitHubReleaseInfo,
         onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long, statusMessage: String) -> Unit = { _, _, _, _ -> }
     ): File = withContext(Dispatchers.IO) {
-        val downloadUrl = release.apkDownloadUrl.trim()
-        if (downloadUrl.isBlank()) {
+        if (!release.hasDirectApk) {
             throw IllegalStateException("Nessun file APK allegato a questa release su GitHub.")
         }
 
         val targetFile = resolveApkCacheFile(context, release)
-        if (isValidApkFile(targetFile, release.apkSizeBytes, release.apkSha256)) {
+        val cachedValid = if (release.apkParts.isNotEmpty() ||
+            release.digestSourceUrl.isBlank() ||
+            release.digestSourceUrl == release.apkDownloadUrl
+        ) {
+            isValidApkFile(targetFile, release.apkSizeBytes, release.apkSha256)
+        } else {
+            isValidApkFile(targetFile)
+        }
+        if (cachedValid) {
             val cachedSize = targetFile.length()
             onProgress(1f, cachedSize, cachedSize, "APK pronto per l'installazione.")
             return@withContext targetFile
@@ -1008,79 +1175,297 @@ object GitHubUpdateManager {
         val partFile = File(updatesDir(context), "${targetFile.name}.part")
         if (partFile.exists()) partFile.delete()
 
+        val initialSingleUrls = buildList {
+            if (release.apkDownloadUrl.isNotBlank()) add(release.apkDownloadUrl.trim())
+            addAll(release.fallbackApkUrls.map { it.trim() }.filter { it.isNotBlank() })
+            addAll(buildBranchCandidateApkUrls("main", release.versionName, emptyList()))
+        }.distinct()
+
+        var lastHttpErrorCode = 0
+        var lastFailureDetail = ""
+
         onProgress(0.02f, 0L, release.apkSizeBytes, "Avvio download ${targetFile.name}...")
 
+        for (candidateUrl in initialSingleUrls) {
+            val enforceDigestForUrl = release.apkSha256.isNotBlank() &&
+                (release.digestSourceUrl.isBlank() || candidateUrl == release.digestSourceUrl)
+            val attempt = tryDownloadSingleApkUrl(
+                url = candidateUrl,
+                partFile = partFile,
+                expectedDigestSize = if (enforceDigestForUrl) release.apkSizeBytes else 0L,
+                expectedSha256 = if (enforceDigestForUrl) release.apkSha256 else "",
+                onProgress = onProgress
+            )
+            when (attempt) {
+                is SingleDownloadAttempt.Success -> {
+                    val compatIssue = inspectDownloadedApkCompatibility(context, partFile)
+                    if (compatIssue != null) {
+                        partFile.delete()
+                        throw IllegalStateException(compatIssue)
+                    }
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!partFile.renameTo(targetFile)) {
+                        partFile.copyTo(targetFile, overwrite = true)
+                        partFile.delete()
+                    }
+                    val finalBytes = targetFile.length()
+                    onProgress(1f, finalBytes, finalBytes, "Download completato. Avvio installazione...")
+                    return@withContext targetFile
+                }
+                is SingleDownloadAttempt.Failed -> {
+                    partFile.delete()
+                    if (attempt.httpCode > 0) lastHttpErrorCode = attempt.httpCode
+                    lastFailureDetail = attempt.reason
+                    Log.w(UPDATE_TAG, "Candidate APK source failed ($candidateUrl): ${attempt.reason}")
+                }
+            }
+        }
+
+        // Live query GitHub Release asset for matching tag just in case a Release was published after the check
+        val liveReleaseUrls = fetchLiveTagReleaseApkUrls(release.tagName, release.versionName)
+            .filter { it !in initialSingleUrls }
+        for (liveUrl in liveReleaseUrls) {
+            val attempt = tryDownloadSingleApkUrl(
+                url = liveUrl,
+                partFile = partFile,
+                expectedDigestSize = 0L,
+                expectedSha256 = "",
+                onProgress = onProgress
+            )
+            when (attempt) {
+                is SingleDownloadAttempt.Success -> {
+                    val compatIssue = inspectDownloadedApkCompatibility(context, partFile)
+                    if (compatIssue != null) {
+                        partFile.delete()
+                        throw IllegalStateException(compatIssue)
+                    }
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!partFile.renameTo(targetFile)) {
+                        partFile.copyTo(targetFile, overwrite = true)
+                        partFile.delete()
+                    }
+                    val finalBytes = targetFile.length()
+                    onProgress(1f, finalBytes, finalBytes, "Download completato. Avvio installazione...")
+                    return@withContext targetFile
+                }
+                is SingleDownloadAttempt.Failed -> {
+                    partFile.delete()
+                    if (attempt.httpCode > 0) lastHttpErrorCode = attempt.httpCode
+                    lastFailureDetail = attempt.reason
+                }
+            }
+        }
+
+        // Fallback: reassemble split APK chunks (e.g. releases/parts/*.p01..pNN) and verify SHA-256
+        if (release.apkParts.isNotEmpty()) {
+            val partsOutcome = downloadAndAssembleApkParts(
+                parts = release.apkParts,
+                partFile = partFile,
+                expectedTotalBytes = release.apkSizeBytes,
+                expectedSha256 = release.apkSha256,
+                onProgress = onProgress
+            )
+            when (partsOutcome) {
+                is SingleDownloadAttempt.Success -> {
+                    val compatIssue = inspectDownloadedApkCompatibility(context, partFile)
+                    if (compatIssue != null) {
+                        partFile.delete()
+                        throw IllegalStateException(compatIssue)
+                    }
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!partFile.renameTo(targetFile)) {
+                        partFile.copyTo(targetFile, overwrite = true)
+                        partFile.delete()
+                    }
+                    val finalBytes = targetFile.length()
+                    onProgress(1f, finalBytes, finalBytes, "Download completato. Avvio installazione...")
+                    return@withContext targetFile
+                }
+                is SingleDownloadAttempt.Failed -> {
+                    partFile.delete()
+                    if (partsOutcome.httpCode > 0) lastHttpErrorCode = partsOutcome.httpCode
+                    lastFailureDetail = partsOutcome.reason
+                }
+            }
+        }
+
+        val httpHint = if (lastHttpErrorCode > 0) "HTTP $lastHttpErrorCode" else lastFailureDetail.ifBlank { "risorsa non trovata" }
+        throw IllegalStateException(
+            "APK v${release.versionName} non trovato su GitHub ($httpHint). Verifica che releases/WayStone39-v${release.versionName}.apk (o releases/parts/) sia su GitHub oppure apri la pagina Release."
+        )
+    }
+
+    private sealed interface SingleDownloadAttempt {
+        data object Success : SingleDownloadAttempt
+        data class Failed(val reason: String, val httpCode: Int = 0) : SingleDownloadAttempt
+    }
+
+    private fun tryDownloadSingleApkUrl(
+        url: String,
+        partFile: File,
+        expectedDigestSize: Long,
+        expectedSha256: String,
+        onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long, statusMessage: String) -> Unit
+    ): SingleDownloadAttempt {
         val req = Request.Builder()
-            .url(downloadUrl)
+            .url(url)
             .cacheControl(CacheControl.FORCE_NETWORK)
             .header("Accept", "application/octet-stream, application/vnd.android.package-archive, */*")
             .header("User-Agent", "WayStone39/${BuildConfig.VERSION_NAME} (Android)")
             .build()
 
-        AppNetwork.downloadClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("Download APK fallito (HTTP ${resp.code}).")
-            }
-            val body = resp.body ?: throw IllegalStateException("Risposta vuota dal server GitHub.")
-            val contentType = resp.header("Content-Type").orEmpty().lowercase()
-            if ("text/html" in contentType) {
-                throw IllegalStateException("Il link GitHub ha restituito una pagina HTML invece del file APK.")
-            }
+        return try {
+            AppNetwork.downloadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return SingleDownloadAttempt.Failed("HTTP ${resp.code}", resp.code)
+                }
+                val body = resp.body ?: return SingleDownloadAttempt.Failed("Risposta vuota dal server GitHub.")
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                if ("text/html" in contentType) {
+                    return SingleDownloadAttempt.Failed("Pagina HTML al posto dell'APK.")
+                }
 
-            val contentLen = body.contentLength()
-            val expectedTotal = when {
-                contentLen > 0L -> contentLen
-                release.apkSizeBytes > 0L -> release.apkSizeBytes
-                else -> -1L
-            }
+                val contentLen = body.contentLength()
+                val expectedTotal = when {
+                    contentLen > 0L -> contentLen
+                    expectedDigestSize > 0L -> expectedDigestSize
+                    else -> -1L
+                }
 
-            body.byteStream().use { input ->
-                FileOutputStream(partFile).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    var downloaded = 0L
-                    var lastReportTime = 0L
-                    var lastReportedBytes = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastReportTime >= 90L || downloaded - lastReportedBytes >= 65_536L) {
-                            lastReportTime = now
-                            lastReportedBytes = downloaded
-                            val progress = if (expectedTotal > 0L) {
-                                (downloaded.toFloat() / expectedTotal.toFloat()).coerceIn(0f, 0.98f)
-                            } else {
-                                0.5f
+                body.byteStream().use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var downloaded = 0L
+                        var lastReportTime = 0L
+                        var lastReportedBytes = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportTime >= 90L || downloaded - lastReportedBytes >= 65_536L) {
+                                lastReportTime = now
+                                lastReportedBytes = downloaded
+                                val progress = if (expectedTotal > 0L) {
+                                    (downloaded.toFloat() / expectedTotal.toFloat()).coerceIn(0f, 0.98f)
+                                } else {
+                                    0.5f
+                                }
+                                onProgress(progress, downloaded, expectedTotal.coerceAtLeast(0L), "Scaricamento APK...")
                             }
-                            onProgress(progress, downloaded, expectedTotal.coerceAtLeast(0L), "Scaricamento APK...")
+                        }
+                        output.flush()
+                    }
+                }
+
+                val finalExpectedSize = when {
+                    expectedDigestSize > 0L -> expectedDigestSize
+                    contentLen > 0L -> contentLen
+                    else -> 0L
+                }
+                if (!isValidApkFile(partFile, expectedSizeBytes = finalExpectedSize, expectedSha256 = expectedSha256)) {
+                    partFile.delete()
+                    return SingleDownloadAttempt.Failed("File APK scaricato non valido o corrotto.")
+                }
+                SingleDownloadAttempt.Success
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SingleDownloadAttempt.Failed(e.localizedMessage ?: "Errore di rete durante il download.")
+        }
+    }
+
+    private fun downloadAndAssembleApkParts(
+        parts: List<String>,
+        partFile: File,
+        expectedTotalBytes: Long,
+        expectedSha256: String,
+        onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long, statusMessage: String) -> Unit
+    ): SingleDownloadAttempt {
+        if (parts.isEmpty()) return SingleDownloadAttempt.Failed("Nessuna parte APK disponibile.")
+        if (partFile.exists()) partFile.delete()
+        var totalDownloaded = 0L
+        var lastReportTime = 0L
+        var lastReportedBytes = 0L
+        return try {
+            FileOutputStream(partFile).use { output ->
+                parts.forEachIndexed { index, partUrl ->
+                    val req = Request.Builder()
+                        .url(partUrl)
+                        .cacheControl(CacheControl.FORCE_NETWORK)
+                        .header("Accept", "application/octet-stream, */*")
+                        .header("User-Agent", "WayStone39/${BuildConfig.VERSION_NAME} (Android)")
+                        .build()
+                    AppNetwork.downloadClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            return SingleDownloadAttempt.Failed("Parte ${index + 1} HTTP ${resp.code}", resp.code)
+                        }
+                        val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                        if ("text/html" in contentType) {
+                            return SingleDownloadAttempt.Failed("Parte ${index + 1} restituita come HTML.")
+                        }
+                        val body = resp.body ?: return SingleDownloadAttempt.Failed("Parte ${index + 1} vuota.")
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                totalDownloaded += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportTime >= 90L || totalDownloaded - lastReportedBytes >= 65_536L) {
+                                    lastReportTime = now
+                                    lastReportedBytes = totalDownloaded
+                                    val progress = if (expectedTotalBytes > 0L) {
+                                        (totalDownloaded.toFloat() / expectedTotalBytes.toFloat()).coerceIn(0f, 0.98f)
+                                    } else {
+                                        ((index.toFloat() + 0.5f) / parts.size.toFloat()).coerceIn(0f, 0.98f)
+                                    }
+                                    onProgress(
+                                        progress,
+                                        totalDownloaded,
+                                        expectedTotalBytes.coerceAtLeast(0L),
+                                        "Scaricamento pacchetto (${index + 1}/${parts.size})..."
+                                    )
+                                }
+                            }
                         }
                     }
-                    output.flush()
+                }
+                output.flush()
+            }
+            if (!isValidApkFile(partFile, expectedSizeBytes = expectedTotalBytes, expectedSha256 = expectedSha256)) {
+                partFile.delete()
+                return SingleDownloadAttempt.Failed("APK ricostruito dalle parti non valido o SHA-256 non corrispondente.")
+            }
+            SingleDownloadAttempt.Success
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SingleDownloadAttempt.Failed(e.localizedMessage ?: "Errore scaricamento parti APK.")
+        }
+    }
+
+    private fun fetchLiveTagReleaseApkUrls(tagName: String, versionName: String): List<String> {
+        val candidateTags = listOfNotNull(
+            tagName.takeIf { it.isNotBlank() },
+            versionName.takeIf { it.isNotBlank() }?.let { "v$it" },
+            versionName.takeIf { it.isNotBlank() }
+        ).distinct()
+        val foundUrls = mutableListOf<String>()
+        for (tag in candidateTags) {
+            val apiUrl = "$REPO_URL".replace("https://github.com/", "https://api.github.com/repos/") + "/releases/tags/${Uri.encode(tag)}"
+            val (code, body) = runCatching { executeGitHubGet(apiUrl, BuildConfig.VERSION_NAME) }.getOrNull() ?: continue
+            if (code == 200 && !body.isNullOrBlank()) {
+                val parsed = runCatching { parseReleaseObject(JSONObject(body)) }.getOrNull()
+                if (parsed != null && parsed.apkDownloadUrl.isNotBlank()) {
+                    foundUrls += parsed.apkDownloadUrl
                 }
             }
-
-            val finalExpectedSize = when {
-                release.apkSizeBytes > 0L -> release.apkSizeBytes
-                contentLen > 0L -> contentLen
-                else -> 0L
-            }
-            if (!isValidApkFile(partFile, expectedSizeBytes = finalExpectedSize, expectedSha256 = release.apkSha256)) {
-                partFile.delete()
-                throw IllegalStateException("File APK scaricato non valido o corrotto.")
-            }
-
-            if (targetFile.exists()) targetFile.delete()
-            if (!partFile.renameTo(targetFile)) {
-                partFile.copyTo(targetFile, overwrite = true)
-                partFile.delete()
-            }
-
-            val finalBytes = targetFile.length()
-            onProgress(1f, finalBytes, finalBytes, "Download completato. Avvio installazione...")
-            targetFile
         }
+        return foundUrls.distinct()
     }
 
     fun cleanupStaleDownloadedApks(

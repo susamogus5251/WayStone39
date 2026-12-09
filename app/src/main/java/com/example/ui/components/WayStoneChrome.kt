@@ -1611,10 +1611,14 @@ fun AppUpdateDialog(
                                 )
                                 if (release.hasDirectApk) {
                                     val sizeLabel = formatBytesCompact(release.apkSizeBytes)
+                                    val pkgName = release.apkAssetName.ifBlank { "WayStone39-v${release.versionName}.apk" }
                                     Text(
                                         text = buildString {
-                                            append("Pacchetto: ${release.apkAssetName}")
+                                            append("Pacchetto: $pkgName")
                                             if (sizeLabel.isNotBlank()) append(" ($sizeLabel)")
+                                            if (release.apkDownloadUrl.isBlank() && release.apkParts.isNotEmpty()) {
+                                                append(" • ${release.apkParts.size} parti")
+                                            }
                                         },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

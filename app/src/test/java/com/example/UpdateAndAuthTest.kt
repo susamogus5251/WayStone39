@@ -535,4 +535,61 @@ class UpdateAndAuthTest {
         val missing = File(updatesDir, "does-not-exist.apk")
         assertNotNull(GitHubUpdateManager.inspectDownloadedApkCompatibility(appContext, missing))
     }
+
+    @Test
+    fun versionJsonWithApkParts_resolvesPartsAndMergesFallbackUrls() {
+        val chunkedJson = """
+            {
+              "versionName": "1.4.2",
+              "versionCode": 7,
+              "apkUrl": "releases/WayStone39-v1.4.2.apk",
+              "apkParts": [
+                "releases/parts/WayStone39-v1.4.2.apk.p01",
+                "releases/parts/WayStone39-v1.4.2.apk.p02"
+              ],
+              "apkSizeBytes": 48000000,
+              "apkSha256": "abc123def456"
+            }
+        """.trimIndent()
+        val branchInfo = GitHubUpdateManager.parseVersionJsonInfo(chunkedJson, branch = "main")
+        assertNotNull(branchInfo)
+        assertTrue(branchInfo!!.hasDirectApk)
+        assertEquals(2, branchInfo.apkParts.size)
+        assertEquals(
+            "https://raw.githubusercontent.com/susamogus5251/WayStone39/main/releases/parts/WayStone39-v1.4.2.apk.p01",
+            branchInfo.apkParts[0]
+        )
+        assertEquals(
+            "https://raw.githubusercontent.com/susamogus5251/WayStone39/main/releases/parts/WayStone39-v1.4.2.apk.p02",
+            branchInfo.apkParts[1]
+        )
+
+        val releaseCandidate = GitHubUpdateManager.parseReleaseObject(
+            JSONObject(
+                """
+                {
+                  "tag_name": "v1.4.2",
+                  "name": "WayStone39 v1.4.2",
+                  "draft": false,
+                  "assets": [
+                    {
+                      "name": "WayStone39-v1.4.2.apk",
+                      "size": 48000000,
+                      "state": "uploaded",
+                      "content_type": "application/vnd.android.package-archive",
+                      "browser_download_url": "https://github.com/susamogus5251/WayStone39/releases/download/v1.4.2/WayStone39-v1.4.2.apk"
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        val merged = GitHubUpdateManager.selectBestCandidate(listOf(branchInfo, releaseCandidate))!!
+        assertEquals(
+            "https://github.com/susamogus5251/WayStone39/releases/download/v1.4.2/WayStone39-v1.4.2.apk",
+            merged.apkDownloadUrl
+        )
+        assertTrue(merged.fallbackApkUrls.contains(branchInfo.apkDownloadUrl))
+        assertEquals(2, merged.apkParts.size)
+    }
 }

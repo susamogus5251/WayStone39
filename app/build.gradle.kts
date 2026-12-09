@@ -76,6 +76,9 @@ android {
     includeInBundle = true
   }
   packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
     resources {
       excludes += listOf(
         "META-INF/LICENSE*",
@@ -182,6 +185,8 @@ abstract class PackageDownloadableApkTask : DefaultTask() {
     releasesDir.listFiles()
       ?.filter { it.extension.equals("apk", ignoreCase = true) }
       ?.forEach { it.delete() }
+    val partsDir = File(releasesDir, "parts").apply { mkdirs() }
+    partsDir.listFiles()?.forEach { it.delete() }
 
     val vName = verName.get()
     val vCode = verCode.get()
@@ -190,17 +195,42 @@ abstract class PackageDownloadableApkTask : DefaultTask() {
     apk.copyTo(targetApk, overwrite = true)
 
     val digest = MessageDigest.getInstance("SHA-256")
+    val partRelPaths = mutableListOf<String>()
+    val chunkSizeBytes = 14 * 1024 * 1024 // 14 MB (<20 MB base64 for GitHub REST/Web upload limits)
+    val copyBuf = ByteArray(16 * 1024)
     targetApk.inputStream().use { input ->
-      val buf = ByteArray(16 * 1024)
-      while (true) {
-        val read = input.read(buf)
-        if (read <= 0) break
-        digest.update(buf, 0, read)
+      var partIndex = 1
+      var currentPartOut: java.io.FileOutputStream? = null
+      var currentPartWritten = 0
+      try {
+        while (true) {
+          val read = input.read(copyBuf)
+          if (read <= 0) break
+          digest.update(copyBuf, 0, read)
+          var offset = 0
+          while (offset < read) {
+            if (currentPartOut == null || currentPartWritten >= chunkSizeBytes) {
+              currentPartOut?.close()
+              val partName = "$apkFileName.p%02d".format(Locale.US, partIndex++)
+              partRelPaths += "releases/parts/$partName"
+              currentPartOut = File(partsDir, partName).outputStream()
+              currentPartWritten = 0
+            }
+            val room = chunkSizeBytes - currentPartWritten
+            val toWrite = minOf(room, read - offset)
+            currentPartOut!!.write(copyBuf, offset, toWrite)
+            currentPartWritten += toWrite
+            offset += toWrite
+          }
+        }
+      } finally {
+        currentPartOut?.close()
       }
     }
     val sha256 = digest.digest().joinToString("") { b -> "%02x".format(b) }
     val sizeBytes = targetApk.length()
     val sizeMb = String.format(Locale.US, "%.2f", sizeBytes / (1024.0 * 1024.0))
+    val partsJsonArray = partRelPaths.joinToString(",\n    ") { "\"$it\"" }
 
     val versionJson = """
       {
@@ -210,13 +240,16 @@ abstract class PackageDownloadableApkTask : DefaultTask() {
         "title": "WayStone39 v$vName",
         "notes": "Aggiornamento WayStone39 v$vName pronto per il download e installazione automatica.",
         "apkUrl": "releases/$apkFileName",
+        "apkParts": [
+          $partsJsonArray
+        ],
         "releaseUrl": "https://github.com/susamogus5251/WayStone39/releases/latest",
         "apkSizeBytes": $sizeBytes,
         "apkSha256": "$sha256"
       }
     """.trimIndent() + "\n"
     versionManifestFile.get().asFile.writeText(versionJson)
-    logger.lifecycle("Bundled downloadable APK: releases/$apkFileName ($sizeMb MB, sha256=$sha256)")
+    logger.lifecycle("Bundled downloadable APK: releases/$apkFileName ($sizeMb MB, ${partRelPaths.size} parts, sha256=$sha256)")
   }
 }
 
