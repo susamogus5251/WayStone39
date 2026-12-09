@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
@@ -31,6 +33,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -117,7 +120,7 @@ fun PhonebookScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier.fillMaxSize()
     ) {
-        // Header matching Screenshot 4
+        // Header
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -130,7 +133,7 @@ fun PhonebookScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Contatti riconosciuti dalle etichette, cercabili per nome o indirizzo.",
+                        text = "${contacts.size} contatti salvati dalle etichette",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -140,7 +143,9 @@ fun PhonebookScreen(
                     onClick = { showAddDialog = true },
                     shape = RoundedCornerShape(14.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    modifier = Modifier.testTag("add_contact_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("add_contact_button")
                 ) {
                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
@@ -149,22 +154,50 @@ fun PhonebookScreen(
             }
         }
 
-        // Search input
+        // Combined Search + Duplicati row
         item {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                placeholder = { Text("Cerca per nome, indirizzo o numero...") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("phonebook_search_input")
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Svuota ricerca")
+                            }
+                        }
+                    },
+                    placeholder = { Text("Cerca nome, via o numero...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("phonebook_search_input")
+                )
+                FilledTonalButton(
+                    onClick = { viewModel.scanForDuplicateContacts() },
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                    modifier = Modifier
+                        .heightIn(min = 52.dp)
+                        .testTag("find_duplicates_button")
+                ) {
+                    Icon(AppIcons.MergeType, contentDescription = "Cerca duplicati", modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Duplicati", softWrap = false, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
 
-        // 3-tab grouping switcher in spacious dark container matching Screenshot 4 & 6
+        // 3-tab grouping switcher
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -206,23 +239,6 @@ fun PhonebookScreen(
                         }
                     }
                 }
-            }
-        }
-
-        // Full-width "Cerca Duplicati" action
-        item {
-            OutlinedButton(
-                onClick = { viewModel.scanForDuplicateContacts() },
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("find_duplicates_button")
-            ) {
-                Icon(AppIcons.MergeType, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Cerca Duplicati", softWrap = false, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -337,14 +353,20 @@ fun PhonebookScreen(
                                         )
                                     }
                                 }
-                                IconButton(onClick = { editingContact = contact }) {
+                                IconButton(
+                                    onClick = { editingContact = contact },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
                                     Icon(
                                         Icons.Filled.Edit,
                                         contentDescription = "Modifica contatto",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = { viewModel.deleteContact(contact) }) {
+                                IconButton(
+                                    onClick = { viewModel.deleteContact(contact) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
                                     Icon(
                                         Icons.Filled.Delete,
                                         contentDescription = "Elimina contatto",

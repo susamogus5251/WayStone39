@@ -229,8 +229,46 @@ fun HistoryAnalyticsScreen(
             }
         }
 
-        // History Header + Clear History button
-        if (history.isNotEmpty()) {
+        // History Header + Clear History button, or clean Empty State
+        if (history.isEmpty()) {
+            item {
+                val borderColor = MaterialTheme.colorScheme.outline
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .padding(2.dp)
+                ) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawRoundRect(
+                            color = borderColor,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = 3f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 12f), 0f)
+                            ),
+                            cornerRadius = CornerRadius(44f, 44f)
+                        )
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 28.dp)
+                    ) {
+                        WayStoneArtIcon(icon = WayStoneIcon.STORICO, contentDescription = null, modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Text("Nessun giro archiviato", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "I giri conclusi manualmente o archiviati automaticamente a mezzanotte appariranno qui.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+                }
+            }
+        } else {
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -242,18 +280,16 @@ fun HistoryAnalyticsScreen(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedButton(
+                    TextButton(
                         onClick = { showClearConfirm = true },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
+                        colors = ButtonDefaults.textButtonColors(
                             contentColor = MaterialTheme.colorScheme.error
                         ),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                         modifier = Modifier.testTag("clear_history_button")
                     ) {
-                        Icon(AppIcons.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Ripulisci storico", softWrap = false)
+                        Icon(AppIcons.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Ripulisci", softWrap = false)
                     }
                 }
             }

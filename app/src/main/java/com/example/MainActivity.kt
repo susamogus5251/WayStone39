@@ -513,7 +513,7 @@ fun WayStoneApp(
                         Box(modifier = Modifier.weight(1f)) {
                             Crossfade(
                                 targetState = selectedSection,
-                                animationSpec = tween(durationMillis = 90),
+                                animationSpec = tween(durationMillis = 150),
                                 label = "section_crossfade"
                             ) { section ->
                                 saveableStateHolder.SaveableStateProvider(section.name) {
@@ -676,12 +676,12 @@ private fun ActionStatusBanner(
                 modifier = Modifier.weight(1f)
             )
             if (state !is AsyncActionState.Loading) {
-                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = "Chiudi avviso",
                         tint = fg,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -14,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -207,6 +213,7 @@ fun WayStoneTopBar(
                         else MaterialTheme.colorScheme.outline
                     ),
                     modifier = Modifier
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable {
                             sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
@@ -216,7 +223,7 @@ fun WayStoneTopBar(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                     ) {
                         if (prefs.isOnlineMode) {
                             WayStoneArtIcon(
@@ -248,7 +255,7 @@ fun WayStoneTopBar(
                     }
                 }
 
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
 
                 TopSquareIconButton(
                     icon = if (prefs.isDarkMode) AppIcons.LightMode else AppIcons.DarkMode,
@@ -261,7 +268,7 @@ fun WayStoneTopBar(
                 )
 
                 if (prefs.drawerOnRight) {
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     TopSquareIconButton(
                         icon = Icons.Filled.Menu,
                         contentDescription = stringResource(R.string.open_menu_cd),
@@ -290,7 +297,7 @@ private fun TopSquareIconButton(
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = modifier
-            .size(44.dp)
+            .size(48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
     ) {
@@ -341,14 +348,19 @@ fun WayStoneDrawerContent(
     onOpenCreditsDisclaimer: () -> Unit
 ) {
     val sfx = LocalWayStoneSound.current
-    val navItems = listOf(
+    val primaryNavItems = listOf(
         DrawerNavItem(NavSection.ROUTE, stringResource(R.string.nav_route), "Fermate, percorso e consegne", WayStoneIcon.GIRO),
         DrawerNavItem(NavSection.SCANNER, stringResource(R.string.nav_scanner), "Etichette e indirizzi", WayStoneIcon.SCANSIONE),
-        DrawerNavItem(NavSection.CODES, stringResource(R.string.nav_codes), "Barcode CODE39 salvati", WayStoneIcon.CODICI),
+        DrawerNavItem(NavSection.CODES, stringResource(R.string.nav_codes), "Barcode CODE39 salvati", WayStoneIcon.CODICI)
+    )
+    val toolNavItems = listOf(
         DrawerNavItem(NavSection.ICY_ROADS, stringResource(R.string.nav_icy_roads), "Tratti chiusi o da evitare (A → B)", WayStoneIcon.GHIACCIO),
         DrawerNavItem(NavSection.HISTORY, stringResource(R.string.nav_history), "Giri conclusi e statistiche", WayStoneIcon.STORICO),
         DrawerNavItem(NavSection.PHONEBOOK, stringResource(R.string.nav_phonebook), "Contatti dei destinatari", WayStoneIcon.RUBRICA)
     )
+
+    var prefsExpanded by remember { mutableStateOf(false) }
+    var accountExpanded by remember { mutableStateOf(false) }
 
     ModalDrawerSheet(
         drawerContainerColor = MaterialTheme.colorScheme.surface,
@@ -358,9 +370,9 @@ fun WayStoneDrawerContent(
             modifier = Modifier
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 18.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            // Drawer Header with WayStone Mascot + Menu title + Emerald-ringed Close X
+            // Drawer Header with WayStone Mascot + Title + Version pill + Accessible 48dp Close
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
@@ -369,429 +381,299 @@ fun WayStoneDrawerContent(
                     painter = painterResource(R.drawable.waystone_mascot),
                     contentDescription = null,
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(9.dp))
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
                 )
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "Menu",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "WayStone39",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
                         .clickable {
                             sfx.playSfx(WayStoneSfx.MENU_CLOSE)
                             onCloseDrawer()
                         }
                         .testTag("close_drawer_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Chiudi menu",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Chiudi menu",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
             InlineDrawerTutorialCard(
                 visible = prefs.shouldShowTutorial(AppTutorial.DRAWER_INTRO),
                 onDismissCurrent = onDismissDrawerTutorial,
                 onSkipAll = onSkipAllTutorials,
-                modifier = Modifier.padding(bottom = 12.dp)
+                modifier = Modifier.padding(bottom = 10.dp)
             )
 
-            // Cohesive Menu Icon Cards using custom WayStone39 illustrations
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                navItems.forEach { item ->
-                    val selected = selectedSection == item.section
-                    Surface(
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(
-                            width = if (selected) 1.5.dp else 1.dp,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.78f)
-                            } else {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
-                            }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable {
-                                sfx.playSfx(WayStoneSfx.NAV_SELECT)
-                                onSelectSection(item.section)
-                            }
-                            .testTag("drawer_item_${item.section.name.lowercase()}")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
-                        ) {
-                            Surface(
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.surface
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                shape = RoundedCornerShape(13.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                    else MaterialTheme.colorScheme.outline
-                                ),
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(6.dp)
-                                ) {
-                                    WayStoneArtIcon(
-                                        icon = item.artIcon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(34.dp)
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = item.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            Spacer(Modifier.height(14.dp))
-
-            // LATO DEL MENU cohesive segmented control (Sinistra / Destra)
-            Text(
-                text = "LATO DEL MENU",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                letterSpacing = 0.8.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(4.dp)
-                ) {
-                    listOf(false to "Sinistra", true to "Destra").forEach { (isRight, label) ->
-                        val active = prefs.drawerOnRight == isRight
-                        Surface(
-                            color = if (active) MaterialTheme.colorScheme.surface else Color.Transparent,
-                            shape = RoundedCornerShape(10.dp),
-                            border = if (active) {
-                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
-                            } else null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                    onSetDrawerSide(isRight)
-                                }
-                                .testTag(if (isRight) "drawer_side_right_button" else "drawer_side_left_button")
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    softWrap = false,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            DrawerSectionLabel(text = "OPERATIVITÀ")
             Spacer(Modifier.height(6.dp))
-            Text(
-                text = if (prefs.drawerOnRight) {
-                    "Scorri dal bordo destro dello schermo per riaprire il menu."
-                } else {
-                    "Scorri dal bordo sinistro dello schermo per riaprire il menu."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(Modifier.height(12.dp))
-
-            // Cohesive Online & Dark mode preference cards
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                onToggleOnline()
-                            }
-                            .padding(vertical = 4.dp)
-                    ) {
-                        if (prefs.isOnlineMode) {
-                            WayStoneArtIcon(icon = WayStoneIcon.ONLINE, modifier = Modifier.size(24.dp))
-                        } else {
-                            Icon(
-                                imageVector = AppIcons.CloudOff,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                primaryNavItems.forEach { item ->
+                    DrawerNavRow(
+                        item = item,
+                        selected = selectedSection == item.section,
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                            onSelectSection(item.section)
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = when {
-                                !prefs.isOnlineMode -> "Offline (Locale)"
-                                isUserSignedIn -> "Online (Maps + AI)"
-                                else -> "Online (Maps & Routing)"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = prefs.isOnlineMode,
-                            onCheckedChange = {
-                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                onToggleOnline()
-                            }
-                        )
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                onToggleDarkMode()
-                            }
-                            .padding(vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (prefs.isDarkMode) AppIcons.DarkMode else AppIcons.LightMode,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = "Tema scuro (Antracite)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = prefs.isDarkMode,
-                            onCheckedChange = {
-                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                onToggleDarkMode()
-                            }
-                        )
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                if (!prefs.soundEffectsEnabled) {
-                                    sfx?.enabled = true
-                                    sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                }
-                                onToggleSoundEffects()
-                            }
-                            .padding(vertical = 4.dp)
-                            .testTag("drawer_sound_toggle_row")
-                    ) {
-                        Icon(
-                            imageVector = if (prefs.soundEffectsEnabled) {
-                                AppIcons.VolumeUp
-                            } else {
-                                AppIcons.VolumeOff
-                            },
-                            contentDescription = null,
-                            tint = if (prefs.soundEffectsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = stringResource(R.string.sound_effects_label),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = prefs.soundEffectsEnabled,
-                            onCheckedChange = { enabled ->
-                                if (enabled) {
-                                    sfx?.enabled = true
-                                    sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                }
-                                onToggleSoundEffects()
-                            }
-                        )
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                onToggleFloatingOverlay()
-                            }
-                            .padding(vertical = 4.dp)
-                            .testTag("drawer_floating_overlay_row")
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.Layers,
-                            contentDescription = null,
-                            tint = if (prefs.floatingOverlayEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = "Widget flottante su Maps",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = prefs.floatingOverlayEnabled,
-                            onCheckedChange = {
-                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                onToggleFloatingOverlay()
-                            },
-                            modifier = Modifier.testTag("drawer_floating_overlay_switch")
-                        )
-                    }
+                    )
                 }
             }
 
             Spacer(Modifier.height(12.dp))
+            DrawerSectionLabel(text = "STRUMENTI")
+            Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                toolNavItems.forEach { item ->
+                    DrawerNavRow(
+                        item = item,
+                        selected = selectedSection == item.section,
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                            onSelectSection(item.section)
+                        }
+                    )
+                }
+            }
 
-            // Account Google & Personal AI Quota Card
-            Text(
-                text = "ACCOUNT GOOGLE & QUOTA AI",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                letterSpacing = 0.8.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
-                modifier = Modifier.fillMaxWidth()
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+            Spacer(Modifier.height(12.dp))
+
+            // 1. Collapsible Preferenze & Aspetto accordion
+            val prefsSummary = listOf(
+                if (prefs.isOnlineMode) "Online" else "Offline",
+                if (prefs.isDarkMode) "Antracite" else "Chiaro",
+                if (prefs.drawerOnRight) "Menu Dx" else "Menu Sx"
+            ).joinToString(" • ")
+
+            DrawerAccordionCard(
+                icon = AppIcons.Tune,
+                title = "Preferenze & Aspetto",
+                subtitle = prefsSummary,
+                expanded = prefsExpanded,
+                onToggleExpand = {
+                    sfx.playSfx(if (!prefsExpanded) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
+                    prefsExpanded = !prefsExpanded
+                },
+                testTag = "drawer_preferences_accordion"
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(12.dp)
+                    modifier = Modifier.padding(top = 6.dp)
                 ) {
-                    if (isUserSignedIn) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Filled.AccountCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = userDisplayName.ifBlank { userEmail.ifBlank { "Account Google" } },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (userEmail.isNotBlank()) {
-                                    Text(
-                                        text = userEmail,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                    Text(
+                        text = "Lato apertura menu",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(4.dp)
+                        ) {
+                            listOf(false to "Sinistra", true to "Destra").forEach { (isRight, label) ->
+                                val active = prefs.drawerOnRight == isRight
+                                Surface(
+                                    color = if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f) else Color.Transparent,
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = if (active) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)) else null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 40.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .clickable {
+                                            sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                                            onSetDrawerSide(isRight)
+                                        }
+                                        .testTag(if (isRight) "drawer_side_right_button" else "drawer_side_left_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
 
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    DrawerSwitchRow(
+                        label = when {
+                            !prefs.isOnlineMode -> "Offline (Locale)"
+                            isUserSignedIn -> "Online (Maps + AI)"
+                            else -> "Online (Maps & Routing)"
+                        },
+                        checked = prefs.isOnlineMode,
+                        onToggle = {
+                            sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                            onToggleOnline()
+                        },
+                        leadingContent = {
+                            if (prefs.isOnlineMode) {
+                                WayStoneArtIcon(icon = WayStoneIcon.ONLINE, modifier = Modifier.size(22.dp))
+                            } else {
+                                Icon(
+                                    imageVector = AppIcons.CloudOff,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    DrawerSwitchRow(
+                        label = "Tema scuro (Antracite)",
+                        checked = prefs.isDarkMode,
+                        onToggle = {
+                            sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                            onToggleDarkMode()
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = if (prefs.isDarkMode) AppIcons.DarkMode else AppIcons.LightMode,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    DrawerSwitchRow(
+                        label = stringResource(R.string.sound_effects_label),
+                        checked = prefs.soundEffectsEnabled,
+                        onToggle = {
+                            if (!prefs.soundEffectsEnabled) {
+                                sfx?.enabled = true
+                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                            }
+                            onToggleSoundEffects()
+                        },
+                        modifier = Modifier.testTag("drawer_sound_toggle_row"),
+                        leadingContent = {
+                            Icon(
+                                imageVector = if (prefs.soundEffectsEnabled) AppIcons.VolumeUp else AppIcons.VolumeOff,
+                                contentDescription = null,
+                                tint = if (prefs.soundEffectsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    DrawerSwitchRow(
+                        label = "Widget flottante su Maps",
+                        checked = prefs.floatingOverlayEnabled,
+                        onToggle = {
+                            sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                            onToggleFloatingOverlay()
+                        },
+                        modifier = Modifier.testTag("drawer_floating_overlay_row"),
+                        switchModifier = Modifier.testTag("drawer_floating_overlay_switch"),
+                        leadingContent = {
+                            Icon(
+                                imageVector = AppIcons.Layers,
+                                contentDescription = null,
+                                tint = if (prefs.floatingOverlayEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // 2. Collapsible Account Google & AI accordion
+            val accountSummary = if (isUserSignedIn) {
+                val base = userDisplayName.ifBlank { userEmail.ifBlank { "Connesso" } }
+                if (hasPersonalApiKey) "$base • AI attiva" else "$base • Imposta chiave AI"
+            } else {
+                "Senza login • Maps e OCR attivi"
+            }
+
+            DrawerAccordionCard(
+                icon = Icons.Filled.AccountCircle,
+                title = "Account Google & AI",
+                subtitle = accountSummary,
+                accentSubtitle = isUserSignedIn && !hasPersonalApiKey,
+                expanded = accountExpanded,
+                onToggleExpand = {
+                    sfx.playSfx(if (!accountExpanded) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
+                    accountExpanded = !accountExpanded
+                },
+                testTag = "drawer_account_accordion"
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 6.dp)
+                ) {
+                    if (isUserSignedIn) {
+                        if (userEmail.isNotBlank()) {
+                            Text(
+                                text = userEmail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Text(
                             text = if (hasPersonalApiKey) {
                                 "Chiave Google AI Studio personale attiva (token dal tuo account)."
                             } else {
-                                "Chiave AI personale non configurata (impostala per scansioni online)."
+                                "Chiave AI personale non configurata (opzionale per scansioni Gemini)."
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (hasPersonalApiKey) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            }
+                            color = if (hasPersonalApiKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                         )
-
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -828,28 +710,11 @@ fun WayStoneDrawerContent(
                             }
                         }
                     } else {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Filled.AccountCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Modalità senza login",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Maps & Routing attivi • Login richiesto solo per AI",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
+                        Text(
+                            text = "Accedi con Google solo se desideri usare l'AI Gemini. Mappe online, routing e OCR funzionano liberamente.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Button(
                             onClick = {
                                 sfx.playSfx(WayStoneSfx.MENU_OPEN)
@@ -869,186 +734,134 @@ fun WayStoneDrawerContent(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
-
-            Text(
-                text = "PRECISIONE & ARCHIVIO",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                letterSpacing = 0.8.sp
-            )
             Spacer(Modifier.height(8.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable {
-                        sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                        onOpenLearnedArchive()
-                    }
-                    .testTag("drawer_learned_archive_button")
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(12.dp)
-                ) {
-                    Icon(
-                        imageVector = AppIcons.EditLocationAlt,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.learned_archive_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (learnedCoordinatesCount > 0) {
-                                "$learnedCoordinatesCount fermate salvate • Importa / Esporta"
-                            } else {
-                                "Salva pin corretti • Importa / Esporta"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+
+            // 3. Grouped Dati & Aggiornamenti Card
+            val updateSubtitle = when (updateCheckState) {
+                is UpdateCheckState.Checking -> updateCheckState.statusMessage
+                is UpdateCheckState.UpdateAvailable -> "Disponibile ${updateCheckState.release.tagName} su GitHub"
+                is UpdateCheckState.UpToDate -> "Aggiornato • Auto ${if (prefs.autoUpdateEnabled) "attivo" else "off"}"
+                is UpdateCheckState.Error -> updateCheckState.message
+                UpdateCheckState.Idle -> if (prefs.autoUpdateEnabled) {
+                    "Auto ogni ${prefs.updateFrequencyHours}h alle ${String.format(Locale.ITALY, "%02d:%02d", prefs.updateCheckHour, prefs.updateCheckMinute)}"
+                } else {
+                    "Controllo automatico disattivato"
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
-
-            Text(
-                text = "AGGIORNAMENTI APP",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                letterSpacing = 0.8.sp
-            )
-            Spacer(Modifier.height(8.dp))
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(12.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                onOpenLearnedArchive()
+                            }
+                            .padding(horizontal = 4.dp, vertical = 8.dp)
+                            .testTag("drawer_learned_archive_button")
+                    ) {
                         Icon(
-                            imageVector = AppIcons.TipsAndUpdates,
+                            imageVector = AppIcons.EditLocationAlt,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Versione v${BuildConfig.VERSION_NAME}",
-                                style = MaterialTheme.typography.titleSmall,
+                                text = stringResource(R.string.learned_archive_title),
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
                             )
-                            val subtitleText = when (updateCheckState) {
-                                is UpdateCheckState.Checking -> updateCheckState.statusMessage
-                                is UpdateCheckState.UpdateAvailable ->
-                                    "Nuova versione ${updateCheckState.release.tagName} su GitHub"
-                                is UpdateCheckState.UpToDate ->
-                                    "Aggiornato • Controllo auto ${if (prefs.autoUpdateEnabled) "attivo" else "off"}"
-                                is UpdateCheckState.Error -> updateCheckState.message
-                                UpdateCheckState.Idle -> {
-                                    val freqLabel = when (prefs.updateFrequencyHours) {
-                                        24 -> "ogni giorno"
-                                        72 -> "ogni 3 giorni"
-                                        168 -> "ogni settimana"
-                                        else -> "ogni ${prefs.updateFrequencyHours}h"
-                                    }
-                                    if (prefs.autoUpdateEnabled) {
-                                        "Auto $freqLabel alle ${String.format(Locale.ITALY, "%02d:%02d", prefs.updateCheckHour, prefs.updateCheckMinute)}"
-                                    } else {
-                                        "Controllo automatico disattivato"
-                                    }
-                                }
-                            }
                             Text(
-                                text = subtitleText,
+                                text = if (learnedCoordinatesCount > 0) "$learnedCoordinatesCount fermate salvate • JSON" else "Pin corretti salvati in locale",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (updateCheckState is UpdateCheckState.UpdateAvailable) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                maxLines = 2,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-
-                    if (updateCheckState is UpdateCheckState.Checking) {
-                        LinearProgressIndicator(
-                            progress = { updateCheckState.progress.coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(999.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.SOFT_POP)
-                                onCheckUpdatesNow()
-                            },
-                            enabled = updateCheckState !is UpdateCheckState.Checking,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("drawer_check_updates_now_button")
-                        ) {
-                            Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Controlla ora", softWrap = false, maxLines = 1, fontSize = 12.sp)
-                        }
-                        Button(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                onOpenUpdateDialog()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                    onOpenUpdateDialog()
+                                }
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
                                 .testTag("open_updates_dialog_button")
                         ) {
                             Icon(
-                                imageVector = if (updateCheckState is UpdateCheckState.UpdateAvailable) {
-                                    AppIcons.Download
-                                } else {
-                                    AppIcons.Schedule
-                                },
+                                imageVector = AppIcons.TipsAndUpdates,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (updateCheckState is UpdateCheckState.UpdateAvailable) "Aggiorna" else "Pianifica",
-                                softWrap = false,
-                                maxLines = 1,
-                                fontSize = 12.sp
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Aggiornamenti v${BuildConfig.VERSION_NAME}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = updateSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (updateCheckState is UpdateCheckState.UpdateAvailable) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.SOFT_POP)
+                                    onCheckUpdatesNow()
+                                },
+                                enabled = updateCheckState !is UpdateCheckState.Checking,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("drawer_check_updates_now_button")
+                            ) {
+                                Text(
+                                    text = if (updateCheckState is UpdateCheckState.UpdateAvailable) "Apri" else "Verifica",
+                                    softWrap = false,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        if (updateCheckState is UpdateCheckState.Checking) {
+                            LinearProgressIndicator(
+                                progress = { updateCheckState.progress.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(999.dp))
                             )
                         }
                     }
@@ -1057,60 +870,256 @@ fun WayStoneDrawerContent(
 
             Spacer(Modifier.height(10.dp))
 
-            OutlinedButton(
-                onClick = {
-                    sfx.playSfx(WayStoneSfx.SOFT_POP)
-                    onResetTutorials()
-                },
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("reset_tutorials_button")
+            // Compact balanced footer buttons (Tutorial + Crediti)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                WayStoneArtIcon(
-                    icon = WayStoneIcon.TUTORIAL,
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Rivedi tutorial funzioni", softWrap = false, maxLines = 1, fontWeight = FontWeight.SemiBold)
-            }
+                OutlinedButton(
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.SOFT_POP)
+                        onResetTutorials()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("reset_tutorials_button")
+                ) {
+                    WayStoneArtIcon(
+                        icon = WayStoneIcon.TUTORIAL,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Tutorial", softWrap = false, maxLines = 1, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
 
-            Spacer(Modifier.height(8.dp))
-
-            OutlinedButton(
-                onClick = {
-                    sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
-                    onOpenCreditsDisclaimer()
-                },
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("credits_disclaimer_button")
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.waystone_mascot_credits),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.credits_disclaimer_label),
-                    softWrap = false,
-                    maxLines = 1,
-                    fontWeight = FontWeight.SemiBold
-                )
+                OutlinedButton(
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                        onOpenCreditsDisclaimer()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("credits_disclaimer_button")
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.waystone_mascot_credits),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Crediti", softWrap = false, maxLines = 1, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
             }
 
             Spacer(Modifier.weight(1f))
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             CreditsWatermarkFooter()
         }
+    }
+}
+
+@Composable
+private fun DrawerSectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        letterSpacing = 0.9.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(horizontal = 4.dp)
+    )
+}
+
+@Composable
+private fun DrawerNavRow(
+    item: DrawerNavItem,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f)
+        },
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.78f)
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("drawer_item_${item.section.name.lowercase()}")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+        ) {
+            Surface(
+                color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(11.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
+                ),
+                modifier = Modifier.size(42.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(5.dp)) {
+                    WayStoneArtIcon(
+                        icon = item.artIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerAccordionCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accentSubtitle: Boolean = false,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    testTag: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            1.dp,
+            if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onToggleExpand)
+                    .padding(vertical = 2.dp)
+                    .testTag(testTag)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (accentSubtitle) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                    contentDescription = if (expanded) "Comprimi" else "Espandi",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerSwitchRow(
+    label: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    switchModifier: Modifier = Modifier,
+    leadingContent: @Composable () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onToggle)
+            .padding(vertical = 2.dp)
+    ) {
+        leadingContent()
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = { onToggle() },
+            modifier = switchModifier
+        )
     }
 }
 

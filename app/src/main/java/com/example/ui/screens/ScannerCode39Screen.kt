@@ -22,6 +22,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -172,6 +174,13 @@ fun ScannerCode39Screen(
     var galleryUriQueue by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var showDraftImageInspector by remember { mutableStateOf(false) }
     var showDraftMapPicker by remember { mutableStateOf(false) }
+    val hasContactOrDetails = draft.recipientName.isNotBlank() ||
+        draft.phoneNumber.isNotBlank() ||
+        draft.details.isNotBlank()
+    var showContactSection by remember(draft.savedParcelId, hasContactOrDetails) {
+        mutableStateOf(hasContactOrDetails)
+    }
+    var showBarcodePreview by remember(draft.savedParcelId) { mutableStateOf(false) }
     val pickerMaxItems = remember { resolveSafePhotoPickerMaxItems() }
 
     LaunchedEffect(draft.isEditorOpen) {
@@ -209,26 +218,53 @@ fun ScannerCode39Screen(
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier.fillMaxSize()
     ) {
-        // Header
+        // Header with compact Manual toggle
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Scansiona etichetta",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Un'unica foto: codice, pacco/raccomandata, nome, telefono e indirizzo.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Scansione",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Codice, tipo, contatto e indirizzo in un clic.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                        viewModel.setScannerEditorOpen(!draft.isEditorOpen)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = if (draft.isEditorOpen) Icons.Filled.Close else Icons.Filled.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (draft.isEditorOpen) "Chiudi" else "Manuale",
+                        softWrap = false,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
-        // Action Box
+        // Streamlined Action Box
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -238,7 +274,7 @@ fun ScannerCode39Screen(
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(14.dp)
+                    modifier = Modifier.padding(12.dp)
                 ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -254,9 +290,10 @@ fun ScannerCode39Screen(
                                 else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                             },
                             shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .testTag("open_batch_camera_button")
                         ) {
                             WayStoneArtIcon(icon = WayStoneIcon.CAMERA, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -273,30 +310,16 @@ fun ScannerCode39Screen(
                             },
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .testTag("pick_photo_crop_button")
                         ) {
                             WayStoneArtIcon(icon = WayStoneIcon.GALLERY, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Galleria (200)", softWrap = false, maxLines = 1, fontSize = 13.sp)
                         }
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
-                            viewModel.setScannerEditorOpen(!draft.isEditorOpen)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        contentPadding = PaddingValues(vertical = 14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Inserisci a mano", softWrap = false)
                     }
 
                     val aiScanActive = isUserSignedIn && prefs.isOnlineMode && prefs.useAiScan
@@ -349,31 +372,26 @@ fun ScannerCode39Screen(
                     }
 
                     if (!isUserSignedIn) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
                                 .testTag("scanner_login_required_notice")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            Text(
+                                text = "OCR e mappe funzionano senza login • Google richiesto solo per Gemini.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { viewModel.openLoginRequiredDialog() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.heightIn(min = 40.dp)
                             ) {
-                                Text(
-                                    text = "Senza login: scansione OCR, mappe online e routing funzionano liberamente. Accedi con Google solo per l'AI Gemini.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    onClick = { viewModel.openLoginRequiredDialog() },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Text("Accedi", softWrap = false)
-                                }
+                                Text("Accedi", softWrap = false)
                             }
                         }
                     }
@@ -388,7 +406,7 @@ fun ScannerCode39Screen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Elaborazione: $done / ${activeProgress.total} (${batchQueueCount} rimanenti)",
+                                    text = "Elaborazione: $done / ${activeProgress.total} ($batchQueueCount rimanenti)",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.weight(1f)
@@ -456,7 +474,7 @@ fun ScannerCode39Screen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Scatta una foto o scegli fino a 200 immagini dalla galleria: i codici scansionati vengono salvati automaticamente nei Codici di oggi.",
+                            text = "Scatta o seleziona dalla galleria (fino a 200 foto): ogni scansione viene salvata subito nei Codici di oggi.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -476,35 +494,40 @@ fun ScannerCode39Screen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.padding(14.dp)
                     ) {
-                        Text(
-                            text = "Editor & Ricostruzione CODE39",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        if (draft.savedParcelId != null) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Editor CODE39",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (draft.savedParcelId != null) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.CheckCircle,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "Già salvato nei Codici di oggi (modifiche salvate in tempo reale)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        fontWeight = FontWeight.Medium
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CheckCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = "Salvato auto",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            fontWeight = FontWeight.SemiBold,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -619,116 +642,215 @@ fun ScannerCode39Screen(
                             onOpenMapPicker = { showDraftMapPicker = true },
                             isOnline = prefs.isOnlineMode,
                             pinnedCoordinates = draftCoords,
-                            label = "Nome per questo codice (Indirizzo rilevato)",
+                            label = "Indirizzo destinatario",
                             placeholder = "Es. Via Roma 12, Torino",
                             testTagPrefix = "code_address",
                             fieldTestTag = "code_address_name_input"
                         )
 
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            SegmentedButton(
-                                selected = draft.parcelType == "PACCO",
-                                onClick = {
-                                    viewModel.updateScannerDraft { it.copy(parcelType = "PACCO") }
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(0, 2)
-                            ) { Text("Pacco", softWrap = false) }
-                            SegmentedButton(
-                                selected = draft.parcelType == "RACCOMANDATA",
-                                onClick = {
-                                    viewModel.updateScannerDraft { it.copy(parcelType = "RACCOMANDATA", inTrunk = false) }
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(1, 2)
-                            ) { Text("Raccomandata", softWrap = false) }
-                        }
-
-                        if (draft.parcelType == "PACCO") {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(
-                                    checked = draft.inTrunk,
-                                    onCheckedChange = { checked ->
-                                        viewModel.updateScannerDraft { it.copy(inTrunk = checked) }
-                                    }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.weight(1f)) {
+                                SegmentedButton(
+                                    selected = draft.parcelType == "PACCO",
+                                    onClick = {
+                                        viewModel.updateScannerDraft { it.copy(parcelType = "PACCO") }
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(0, 2)
+                                ) { Text("Pacco", softWrap = false) }
+                                SegmentedButton(
+                                    selected = draft.parcelType == "RACCOMANDATA",
+                                    onClick = {
+                                        viewModel.updateScannerDraft { it.copy(parcelType = "RACCOMANDATA", inTrunk = false) }
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(1, 2)
+                                ) { Text("Racc.", softWrap = false) }
+                            }
+                            if (draft.parcelType == "PACCO") {
+                                FilterChip(
+                                    selected = draft.inTrunk,
+                                    onClick = {
+                                        viewModel.updateScannerDraft { it.copy(inTrunk = !it.inTrunk) }
+                                    },
+                                    leadingIcon = { Icon(AppIcons.Luggage, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("Nel baule", softWrap = false) }
                                 )
-                                Text("Pacco nel baule", style = MaterialTheme.typography.bodyMedium)
                             }
                         }
 
-                        OutlinedTextField(
-                            value = draft.recipientName,
-                            onValueChange = { v ->
-                                viewModel.updateScannerDraft { it.copy(recipientName = v) }
-                            },
-                            label = { Text("Nome destinatario") },
-                            singleLine = true,
+                        // Collapsible Contact & Notes section (auto-expanded when OCR extracts contact info)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
                             modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = draft.phoneNumber,
-                            onValueChange = { v ->
-                                viewModel.updateScannerDraft { it.copy(phoneNumber = v) }
-                            },
-                            label = { Text("Telefono (se rilevato)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = draft.details,
-                            onValueChange = { v ->
-                                viewModel.updateScannerDraft { it.copy(details = v) }
-                            },
-                            label = { Text("Dettagli (citofono, piano, indicazioni)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        if (draft.code39.isNotBlank()) {
-                            Code39BarcodePreview(
-                                code = draft.code39,
-                                recipient = draft.recipientName,
-                                address = draft.addressName
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            val uri = withContext(Dispatchers.IO) {
-                                                Code39Encoder.saveBarcodePngToGallery(
-                                                    context, draft.code39, draft.recipientName, draft.addressName, draft.parcelType
-                                                )
-                                            }
-                                            Toast.makeText(
-                                                context,
-                                                if (uri != null) "PNG salvato in Pictures/WayStone39" else "Errore salvataggio PNG",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("export_png_button")
+                                        .fillMaxWidth()
+                                        .heightIn(min = 40.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showContactSection = !showContactSection }
+                                        .padding(horizontal = 4.dp)
                                 ) {
-                                    Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Salva PNG", softWrap = false)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Destinatario, telefono & citofono",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (!showContactSection) {
+                                            Text(
+                                                text = listOf(draft.recipientName, draft.phoneNumber, draft.details)
+                                                    .filter { it.isNotBlank() }
+                                                    .joinToString(" • ")
+                                                    .ifBlank { "Opzionale • tocca per aggiungere" },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = if (showContactSection) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                                        contentDescription = if (showContactSection) "Comprimi dettagli" else "Espandi dettagli"
+                                    )
                                 }
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) {
-                                                Code39Encoder.shareBarcodePng(
-                                                    context, draft.code39, draft.recipientName, draft.addressName, draft.parcelType
-                                                )
+
+                                AnimatedVisibility(visible = showContactSection) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(top = 8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = draft.recipientName,
+                                            onValueChange = { v ->
+                                                viewModel.updateScannerDraft { it.copy(recipientName = v) }
+                                            },
+                                            label = { Text("Nome destinatario") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = draft.phoneNumber,
+                                            onValueChange = { v ->
+                                                viewModel.updateScannerDraft { it.copy(phoneNumber = v) }
+                                            },
+                                            label = { Text("Telefono (se rilevato)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = draft.details,
+                                            onValueChange = { v ->
+                                                viewModel.updateScannerDraft { it.copy(details = v) }
+                                            },
+                                            label = { Text("Dettagli (citofono, piano, indicazioni)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Collapsible CODE39 Barcode Preview & Export
+                        if (draft.code39.isNotBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 40.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { showBarcodePreview = !showBarcodePreview }
+                                            .padding(horizontal = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = "Anteprima & export PNG CODE39",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Icon(
+                                            imageVector = if (showBarcodePreview) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                                            contentDescription = if (showBarcodePreview) "Nascondi barcode" else "Mostra barcode"
+                                        )
+                                    }
+
+                                    AnimatedVisibility(visible = showBarcodePreview) {
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(top = 8.dp)
+                                        ) {
+                                            Code39BarcodePreview(
+                                                code = draft.code39,
+                                                recipient = draft.recipientName,
+                                                address = draft.addressName
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            val uri = withContext(Dispatchers.IO) {
+                                                                Code39Encoder.saveBarcodePngToGallery(
+                                                                    context, draft.code39, draft.recipientName, draft.addressName, draft.parcelType
+                                                                )
+                                                            }
+                                                            Toast.makeText(
+                                                                context,
+                                                                if (uri != null) "PNG salvato in Pictures/WayStone39" else "Errore salvataggio PNG",
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        }
+                                                    },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("export_png_button")
+                                                ) {
+                                                    Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Salva PNG", softWrap = false)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            withContext(Dispatchers.IO) {
+                                                                Code39Encoder.shareBarcodePng(
+                                                                    context, draft.code39, draft.recipientName, draft.addressName, draft.parcelType
+                                                                )
+                                                            }
+                                                        }
+                                                    },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                ) {
+                                                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Condividi", softWrap = false)
+                                                }
                                             }
                                         }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Condividi", softWrap = false)
+                                    }
                                 }
                             }
                         }
@@ -757,6 +879,7 @@ fun ScannerCode39Screen(
                             contentPadding = PaddingValues(vertical = 14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .testTag("save_code39_button")
                         ) {
                             Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))

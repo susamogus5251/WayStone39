@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,20 +16,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -50,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,7 +81,6 @@ import com.example.ai.AddressLookupCandidate
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.ScannedParcelEntity
 import com.example.data.local.WayStoneRepository
-import androidx.compose.runtime.LaunchedEffect
 import com.example.ui.WayStoneViewModel
 import com.example.ui.components.AppIcons
 import com.example.ui.components.CreditsWatermarkFooter
@@ -98,6 +102,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+private enum class CodesFilter(val label: String) {
+    ALL("Tutti"),
+    TODAY("Oggi"),
+    PACCHI("Pacchi"),
+    RACCOMANDATE("Racc.")
+}
+
 @Composable
 fun CodesScreen(
     viewModel: WayStoneViewModel,
@@ -112,6 +123,8 @@ fun CodesScreen(
     val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(CodesFilter.ALL) }
+    var selectionMode by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<Long>() }
     var editingParcel by remember { mutableStateOf<ScannedParcelEntity?>(null) }
     var inspectingParcel by remember { mutableStateOf<ScannedParcelEntity?>(null) }
@@ -120,29 +133,38 @@ fun CodesScreen(
     LaunchedEffect(allParcels) {
         val valid = allParcels.mapTo(HashSet(allParcels.size)) { it.id }
         selectedIds.removeAll { it !in valid }
-    }
-
-    val filtered = remember(allParcels, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isEmpty()) allParcels
-        else allParcels.filter {
-            it.code39.contains(q, ignoreCase = true) ||
-                it.parcelName.contains(q, ignoreCase = true) ||
-                it.recipientName.contains(q, ignoreCase = true) ||
-                it.details.contains(q, ignoreCase = true)
-        }
+        if (allParcels.isEmpty()) selectionMode = false
     }
 
     val todayKey = remember(allParcels) { WayStoneRepository.todayKey() }
+    val filtered = remember(allParcels, searchQuery, activeFilter, todayKey) {
+        val q = searchQuery.trim()
+        allParcels.filter { parcel ->
+            val matchesFilter = when (activeFilter) {
+                CodesFilter.ALL -> true
+                CodesFilter.TODAY -> parcel.dayKey == todayKey
+                CodesFilter.PACCHI -> parcel.parcelType == "PACCO"
+                CodesFilter.RACCOMANDATE -> parcel.parcelType == "RACCOMANDATA"
+            }
+            val matchesQuery = q.isEmpty() ||
+                parcel.code39.contains(q, ignoreCase = true) ||
+                parcel.parcelName.contains(q, ignoreCase = true) ||
+                parcel.recipientName.contains(q, ignoreCase = true) ||
+                parcel.details.contains(q, ignoreCase = true)
+            matchesFilter && matchesQuery
+        }
+    }
+
     val todayParcels = remember(filtered, todayKey) { filtered.filter { it.dayKey == todayKey } }
     val previousParcels = remember(filtered, todayKey) { filtered.filter { it.dayKey != todayKey } }
+    val isSelecting = selectionMode || selectedIds.isNotEmpty()
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier.fillMaxSize()
     ) {
-        // Header matching Screenshot 5
+        // Header
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -155,7 +177,7 @@ fun CodesScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Codici CODE39 salvati, divisi per giorno.",
+                        text = "${allParcels.size} salvati • divisi per giorno",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -168,7 +190,9 @@ fun CodesScreen(
                     },
                     shape = RoundedCornerShape(14.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    modifier = Modifier.testTag("codes_new_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("codes_new_button")
                 ) {
                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
@@ -183,6 +207,16 @@ fun CodesScreen(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Svuota ricerca")
+                        }
+                    }
+                },
                 label = { Text("Cerca codice, nome, indirizzo...") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
@@ -190,82 +224,142 @@ fun CodesScreen(
             )
         }
 
-        // Multi-Select Controls (spacious 2-button rows so every button shows full text)
+        // Sleek Filter Chips + Select Toggle + Animated Multi-Select Bar
         if (allParcels.isNotEmpty()) {
             item {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(10.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        CodesFilter.entries.forEach { option ->
+                            FilterChip(
+                                selected = activeFilter == option,
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                    activeFilter = option
+                                },
+                                label = { Text(option.label, softWrap = false) },
+                                modifier = Modifier.testTag("codes_filter_${option.name.lowercase()}")
+                            )
+                        }
+                        FilterChip(
+                            selected = isSelecting,
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                if (isSelecting) {
+                                    selectionMode = false
+                                    selectedIds.clear()
+                                } else {
+                                    selectionMode = true
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isSelecting) Icons.Filled.Check else AppIcons.SelectAll,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = if (selectedIds.isNotEmpty()) "Seleziona (${selectedIds.size})" else "Seleziona",
+                                    softWrap = false
+                                )
+                            },
+                            modifier = Modifier.testTag("toggle_codes_selection_button")
+                        )
+                    }
+
+                    AnimatedVisibility(visible = isSelecting) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            OutlinedButton(
-                                onClick = {
-                                    selectedIds.clear()
-                                    selectedIds.addAll(filtered.map { it.id })
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("select_all_codes_button")
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(10.dp)
                             ) {
-                                Icon(AppIcons.SelectAll, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Seleziona tutti", softWrap = false)
-                            }
-                            OutlinedButton(
-                                onClick = { selectedIds.clear() },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("deselect_all_codes_button")
-                            ) {
-                                Icon(AppIcons.Deselect, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Deseleziona", softWrap = false)
-                            }
-                        }
-
-                        if (selectedIds.isNotEmpty()) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Button(
-                                    onClick = {
-                                        sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
-                                        val chosen = allParcels.filter { it.id in selectedIds }
-                                        viewModel.addSelectedParcelsToActiveRoute(chosen)
-                                        selectedIds.clear()
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(AppIcons.AddRoad, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Al giro (${selectedIds.size})", softWrap = false)
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedIds.clear()
+                                            selectedIds.addAll(filtered.map { it.id })
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("select_all_codes_button")
+                                    ) {
+                                        Icon(AppIcons.SelectAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Tutti (${filtered.size})", softWrap = false)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedIds.clear()
+                                            selectionMode = false
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("deselect_all_codes_button")
+                                    ) {
+                                        Icon(AppIcons.Deselect, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Chiudi", softWrap = false)
+                                    }
                                 }
-                                OutlinedButton(
-                                    onClick = {
-                                        viewModel.deleteSelectedParcels(selectedIds.toList())
-                                        selectedIds.clear()
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("delete_selected_codes_button")
-                                ) {
-                                    Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Elimina (${selectedIds.size})", color = MaterialTheme.colorScheme.error, softWrap = false)
+
+                                AnimatedVisibility(visible = selectedIds.isNotEmpty()) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                                val chosen = allParcels.filter { it.id in selectedIds }
+                                                viewModel.addSelectedParcelsToActiveRoute(chosen)
+                                                selectedIds.clear()
+                                                selectionMode = false
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(AppIcons.AddRoad, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Al giro (${selectedIds.size})", softWrap = false)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.deleteSelectedParcels(selectedIds.toList())
+                                                selectedIds.clear()
+                                                selectionMode = false
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("delete_selected_codes_button")
+                                        ) {
+                                            Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Elimina (${selectedIds.size})", color = MaterialTheme.colorScheme.error, softWrap = false)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -274,7 +368,7 @@ fun CodesScreen(
             }
         }
 
-        // Empty State matching Screenshot 5
+        // Empty State
         if (filtered.isEmpty()) {
             item {
                 val borderColor = MaterialTheme.colorScheme.outline
@@ -303,10 +397,18 @@ fun CodesScreen(
                     ) {
                         WayStoneArtIcon(icon = WayStoneIcon.CODICI, contentDescription = null, modifier = Modifier.size(52.dp))
                         Spacer(Modifier.height(10.dp))
-                        Text("Nessun codice", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (allParcels.isEmpty()) "Nessun codice" else "Nessun risultato",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Scansiona un'etichetta o inserisci un codice a mano.",
+                            text = if (allParcels.isEmpty()) {
+                                "Scansiona un'etichetta o inserisci un codice a mano."
+                            } else {
+                                "Prova a cambiare filtro o testo di ricerca."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -315,42 +417,45 @@ fun CodesScreen(
                 }
             }
         } else {
-            item {
-                Text(
-                    text = "Oggi (${todayParcels.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            items(todayParcels, key = { it.id }, contentType = { "parcel_card" }) { parcel ->
-                SavedParcelRowCard(
-                    parcel = parcel,
-                    isSelected = parcel.id in selectedIds,
-                    onToggleSelect = {
-                        if (parcel.id in selectedIds) selectedIds.remove(parcel.id) else selectedIds.add(parcel.id)
-                    },
-                    onToggleTrunk = {
-                        sfx.playSfx(WayStoneSfx.SOFT_POP)
-                        viewModel.toggleParcelInTrunk(parcel)
-                    },
-                    onChangeType = { newType ->
-                        sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
-                        viewModel.updateParcelType(parcel, newType)
-                    },
-                    onEdit = { editingParcel = parcel },
-                    onInspectImage = { inspectingParcel = parcel },
-                    onExportPng = {
-                        scope.launch {
-                            val uri = withContext(Dispatchers.IO) {
-                                Code39Encoder.saveBarcodePngToGallery(
-                                    context, parcel.code39, parcel.recipientName, parcel.parcelName, parcel.parcelType
-                                )
+            if (todayParcels.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Oggi (${todayParcels.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                items(todayParcels, key = { it.id }, contentType = { "parcel_card" }) { parcel ->
+                    SavedParcelRowCard(
+                        parcel = parcel,
+                        showCheckbox = isSelecting,
+                        isSelected = parcel.id in selectedIds,
+                        onToggleSelect = {
+                            if (parcel.id in selectedIds) selectedIds.remove(parcel.id) else selectedIds.add(parcel.id)
+                        },
+                        onToggleTrunk = {
+                            sfx.playSfx(WayStoneSfx.SOFT_POP)
+                            viewModel.toggleParcelInTrunk(parcel)
+                        },
+                        onChangeType = { newType ->
+                            sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                            viewModel.updateParcelType(parcel, newType)
+                        },
+                        onEdit = { editingParcel = parcel },
+                        onInspectImage = { inspectingParcel = parcel },
+                        onExportPng = {
+                            scope.launch {
+                                val uri = withContext(Dispatchers.IO) {
+                                    Code39Encoder.saveBarcodePngToGallery(
+                                        context, parcel.code39, parcel.recipientName, parcel.parcelName, parcel.parcelType
+                                    )
+                                }
+                                Toast.makeText(context, if (uri != null) "PNG esportato con nome e indirizzo" else "Errore export", Toast.LENGTH_SHORT).show()
                             }
-                            Toast.makeText(context, if (uri != null) "PNG esportato con nome e indirizzo" else "Errore export", Toast.LENGTH_SHORT).show()
                         }
-                    }
-                )
+                    )
+                }
             }
 
             if (previousParcels.isNotEmpty()) {
@@ -366,6 +471,7 @@ fun CodesScreen(
                 items(previousParcels, key = { "prev_${it.id}" }, contentType = { "parcel_card" }) { parcel ->
                     SavedParcelRowCard(
                         parcel = parcel,
+                        showCheckbox = isSelecting,
                         isSelected = parcel.id in selectedIds,
                         onToggleSelect = {
                             if (parcel.id in selectedIds) selectedIds.remove(parcel.id) else selectedIds.add(parcel.id)
@@ -509,6 +615,7 @@ fun CodesScreen(
 @Composable
 private fun SavedParcelRowCard(
     parcel: ScannedParcelEntity,
+    showCheckbox: Boolean,
     isSelected: Boolean,
     onToggleSelect: () -> Unit,
     onToggleTrunk: () -> Unit,
@@ -518,6 +625,7 @@ private fun SavedParcelRowCard(
     onExportPng: () -> Unit
 ) {
     val semantic = LocalWayStoneColors.current
+    val isRacc = parcel.parcelType == "RACCOMANDATA"
     Card(
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
@@ -529,27 +637,65 @@ private fun SavedParcelRowCard(
                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
             } else MaterialTheme.colorScheme.surface
         ),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (showCheckbox) Modifier.clickable(onClick = onToggleSelect) else Modifier)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = isSelected, onCheckedChange = { onToggleSelect() })
+                AnimatedVisibility(visible = showCheckbox) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect() },
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                }
                 if (parcel.scanImagePath.isNotBlank()) {
                     ScanImageThumbnailBadge(
                         imagePath = parcel.scanImagePath,
                         onClick = onInspectImage,
                         modifier = Modifier
-                            .padding(end = 8.dp)
+                            .padding(end = 10.dp)
                             .testTag("parcel_scan_thumb_${parcel.id}")
                     )
+                } else {
+                    Surface(
+                        color = if (isRacc) semantic.raccomandataContainer else semantic.paccoContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            WayStoneArtIcon(
+                                icon = if (isRacc) WayStoneIcon.RACCOMANDATA else WayStoneIcon.PACCO,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = parcel.code39.ifBlank { "FERMATA MANUALE" },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = parcel.code39.ifBlank { "FERMATA MANUALE" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Text(
+                            text = "• ${parcel.dayKey}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            softWrap = false
+                        )
+                    }
                     Text(
                         text = parcel.parcelName,
                         style = MaterialTheme.typography.bodyMedium,
@@ -585,55 +731,33 @@ private fun SavedParcelRowCard(
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 12.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Surface(
-                    color = if (parcel.parcelType == "RACCOMANDATA") semantic.raccomandataContainer else semantic.paccoContainer,
-                    shape = RoundedCornerShape(8.dp)
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("saved_parcel_type_toggle_${parcel.id}")
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        WayStoneArtIcon(
-                            icon = if (parcel.parcelType == "RACCOMANDATA") WayStoneIcon.RACCOMANDATA else WayStoneIcon.PACCO,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = parcel.parcelType,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (parcel.parcelType == "RACCOMANDATA") semantic.raccomandataAccent else semantic.paccoAccent,
-                            softWrap = false
-                        )
-                    }
+                    SegmentedButton(
+                        selected = !isRacc,
+                        onClick = { onChangeType("PACCO") },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2)
+                    ) { Text("Pacco", fontSize = 12.sp, softWrap = false) }
+                    SegmentedButton(
+                        selected = isRacc,
+                        onClick = { onChangeType("RACCOMANDATA") },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2)
+                    ) { Text("Racc.", fontSize = 12.sp, softWrap = false) }
                 }
-                if (parcel.parcelType == "PACCO") {
+
+                if (!isRacc) {
                     FilterChip(
                         selected = parcel.inTrunk,
                         onClick = onToggleTrunk,
-                        label = { Text("Nel baule", fontSize = 11.sp, softWrap = false) }
+                        leadingIcon = { Icon(AppIcons.Luggage, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                        label = { Text("Baule", fontSize = 11.sp, softWrap = false) }
                     )
                 }
-                Text(parcel.dayKey, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("saved_parcel_type_toggle_${parcel.id}")
-            ) {
-                SegmentedButton(
-                    selected = parcel.parcelType == "PACCO",
-                    onClick = { onChangeType("PACCO") },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2)
-                ) { Text("Pacco", fontSize = 12.sp, softWrap = false) }
-                SegmentedButton(
-                    selected = parcel.parcelType == "RACCOMANDATA",
-                    onClick = { onChangeType("RACCOMANDATA") },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2)
-                ) { Text("Raccomandata", fontSize = 12.sp, softWrap = false) }
             }
         }
     }

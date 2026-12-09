@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -57,45 +58,45 @@ enum class AppTutorial(
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.GIRO,
-                title = "Organizza il tuo giro & mappa live",
-                description = "Appena scansioni un'etichetta, l'indirizzo appare subito sulla mappa per farti vedere la zona in tempo reale prima ancora di ottimizzare. Tocca la mascotte in alto per la notifica persistente.",
-                highlightChips = listOf("Pin in tempo reale", "+ Nuovo giro", "Notifica Mascotte")
+                title = "Giro pulito & Mappa in tempo reale",
+                description = "Aggiungi o scansiona fermate direttamente dai due pulsanti in alto: i segnaposto appaiono subito sulla mappa. Tocca il chip \"Giri\" o l'icona opzioni per gestire più giri, archivio e configurazioni.",
+                highlightChips = listOf("Pin in tempo reale", "Menu Giri compatto", "Notifica Mascotte")
             ),
             TutorialSlide(
                 artIcon = WayStoneIcon.ONLINE,
-                title = "Ottimizzazione stradale veloce",
-                description = "Tocca il banner in alto per calcolare l'ordine migliore delle fermate su strade reali ed evitare in automatico tutte le tratte in blacklist (funziona anche senza login).",
+                title = "Ottimizzazione stradale intelligente",
+                description = "Tocca il banner di preparazione in alto per ordinare le consegne su strade reali evitando in automatico le tratte in blacklist (funziona anche senza login).",
                 highlightChips = listOf("Strade reali", "Evita blocchi", "Stima ETA")
             )
         )
     ),
     ROUTE_CHECKLIST_VOICE(
         id = "route_checklist_voice",
-        badge = "Guida • Consegne",
+        badge = "Guida • Consegne & Voce",
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.PACCO,
-                title = "Widget su Google Maps & Frecce",
-                description = "Durante \"Avvia con Maps\", il widget flottante rimane sopra Google Maps con la fermata attuale tra le frecce ◀ e ▶: tocca una freccia per interrompere subito il percorso attuale e riavviare Maps verso la nuova destinazione.",
-                highlightChips = listOf("Frecce ◀ / ▶", "Tandem Google Maps", "Suono all'arrivo")
+                title = "Widget Google Maps & Cambio Rapido",
+                description = "Con \"Avvia con Maps\", il widget flottante resta sopra Google Maps con frecce ◀ / ▶, microfono integrato e uscita automatica dal vecchio percorso quando cambi tappa.",
+                highlightChips = listOf("Frecce ◀ / ▶", "Mic nel widget", "Auto-uscita Maps")
             ),
             TutorialSlide(
                 artIcon = WayStoneIcon.VOCE,
-                title = "Guida a mani libere con la voce",
-                description = "Attiva il microfono nella barra comandi: pronuncia \"Prossima fermata\", \"Consegna fatta\" o \"Baule\" mentre guidi senza distrazioni.",
-                highlightChips = listOf("Prossima fermata", "Consegna fatta", "Consegnato")
+                title = "Comandi vocali & Tipo sempre modificabile",
+                description = "Pronuncia \"Prossima fermata\", \"Indietro\" (o \"Fermata precedente\"), \"Consegna fatta\" o \"Baule\". Puoi cambiare Pacco/Raccomandata o aprire la foto allegata anche dopo aver aggiunto la fermata.",
+                highlightChips = listOf("\"Indietro\"", "\"Consegna fatta\"", "Foto allegata (00:00)")
             )
         )
     ),
     ROUTE_UNFOUND_FIX(
         id = "route_unfound_fix",
-        badge = "Guida • Mappa",
+        badge = "Guida • Indirizzi & Mappa",
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.FERMATA_PIN,
-                title = "Indirizzi non trovati in cima",
-                description = "Le fermate evidenziate in alto non sono state trovate automaticamente. Tocca \"Posiziona su mappa\" per piazzare il segnaposto manuale (salvato in locale per i prossimi giri), poi ricalcola il percorso.",
-                highlightChips = listOf("Pin manuale", "Archivio locale")
+                title = "Ricerca in tempo reale & Pin manuale",
+                description = "Mentre scrivi un indirizzo vedi subito i suggerimenti stradali (via + civico). Se non viene trovato automaticamente, tocca \"Posiziona su mappa\" per salvare il pin nell'archivio locale.",
+                highlightChips = listOf("Suggerimenti live", "Pin su mappa", "Archivio appreso")
             )
         )
     ),
@@ -105,21 +106,21 @@ enum class AppTutorial(
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.SCANSIONE,
-                title = "Scatto, Galleria multipla & Mappa live",
-                description = "Scatta o scegli fino a 200 foto dalla galleria, ritaglia ogni etichetta trascinando e ridimensionando il riquadro sugli angoli: i codici vengono salvati subito nei Codici di oggi e posizionati sulla mappa in tempo reale.",
-                highlightChips = listOf("Galleria multipla", "Riquadro trascinabile", "Auto-salvataggio")
+                title = "Fotocamera, Galleria & Foto Allegata",
+                description = "Scatta o carica fino a 200 foto dalla galleria con ritaglio sugli angoli, oppure apri \"Manuale\". Ogni foto resta allegata al pacco fino all'archiviazione notturna (00:00) per poterla rivedere in ogni momento.",
+                highlightChips = listOf("Galleria 200", "OCR / AI Gemini", "Foto fino a 00:00")
             )
         )
     ),
     SCANNER_EDITOR_TIPS(
         id = "scanner_editor_tips",
-        badge = "Guida • Verifica",
+        badge = "Guida • Verifica Etichetta",
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.CODE_BTN,
-                title = "Dettagli puliti, CODE39 & Baule",
-                description = "I caratteri ambigui del CODE39 (es. 0/O, 1/I) vengono evidenziati e i Dettagli filtrano pesi o codici di linea per mostrarti solo citofono e note utili. Ogni modifica resta salvata anche se cambi schermata.",
-                highlightChips = listOf("Check CODE39", "Solo note utili", "Pacco nel baule")
+                title = "Destinatario esatto, CODE39 & Mappa live",
+                description = "Il lettore isola via e civico del destinatario ignorando mittenti e pesi. Verifica i caratteri ambigui CODE39, usa i suggerimenti indirizzo in tempo reale o piazza il pin su mappa; i dati extra sono nel pannello compatto.",
+                highlightChips = listOf("Solo destinatario", "Check CODE39", "Ricerca live + Pin")
             )
         )
     ),
@@ -129,9 +130,9 @@ enum class AppTutorial(
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.CODICI,
-                title = "Codici CODE39 divisi per giorno",
-                description = "Trovi gli invii divisi tra Oggi e Giorni Precedenti. Usa la selezione multipla per aggiungerli in blocco a un giro o esporta il barcode PNG con nome e indirizzo.",
-                highlightChips = listOf("Oggi / Precedenti", "Al giro", "Esporta PNG")
+                title = "Filtri rapidi, Foto & Selezione multipla",
+                description = "Filtra al volo tra Tutti, Oggi, Pacchi o Raccomandate. Tocca \"Seleziona\" per azioni in blocco, cambia Pacco/Raccomandata con un tocco o apri la miniatura foto per correggere i dati.",
+                highlightChips = listOf("Filtri rapidi", "Seleziona in blocco", "Foto & PNG")
             )
         )
     ),
@@ -141,8 +142,8 @@ enum class AppTutorial(
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.GHIACCIO,
-                title = "Blacklist Strade bloccate/da evitare",
-                description = "Aggiungi tratti bloccati o da evitare da Punto A a Punto B. Il motore stradale li aggira ad ogni preparazione del giro; puoi attivarli o disattivarli in qualsiasi momento.",
+                title = "Blacklist compatta A → B",
+                description = "Premi \"Nuovo\" in alto per aggiungere tratte bloccate o ghiacciate da Punto A a Punto B. Ogni tratto attivo viene aggirato in automatico dal calcolo stradale.",
                 highlightChips = listOf("Da A → B", "Aggirati su strada", "Switch rapido")
             )
         )
@@ -153,9 +154,9 @@ enum class AppTutorial(
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.STORICO,
-                title = "Statistiche e archivio giri",
-                description = "Tieni d'occhio totali di Giri, Fermate, Pacchi e Raccomandate e analizza l'andamento per Settimana, Mese o Anno. Puoi ripulire lo storico quando vuoi.",
-                highlightChips = listOf("Settimana/Mese/Anno", "Archivio auto")
+                title = "Statistiche & Archiviazione 00:00",
+                description = "Monitora i totali di Giri, Fermate, Pacchi e Raccomandate per Settimana, Mese o Anno. A mezzanotte (00:00) i giri conclusi vengono archiviati qui eliminando automaticamente le vecchie foto.",
+                highlightChips = listOf("Settimana/Mese/Anno", "Pulizia foto 00:00")
             )
         )
     ),
@@ -165,8 +166,8 @@ enum class AppTutorial(
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.RUBRICA,
-                title = "Rubrica automatica & duplicati",
-                description = "Quando una scansione contiene un numero di telefono puoi salvarlo qui con un tocco. Raggruppa per Nome o Indirizzo e usa \"Cerca Duplicati\" per unire i doppioni.",
+                title = "Rubrica intelligente & Duplicati",
+                description = "Salva con un tocco i numeri trovati sulle etichette, raggruppa per Nome o Indirizzo e usa il tasto compatto \"Duplicati\" accanto alla ricerca per unire i contatti doppi.",
                 highlightChips = listOf("Chiama subito", "Per Nome/Indirizzo", "Unisci duplicati")
             )
         )
@@ -177,9 +178,9 @@ enum class AppTutorial(
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.TUTORIAL,
-                title = "Apri con uno swipe & personalizza",
-                description = "Scorri da qualsiasi punto dello schermo (non serve partire dal bordo!) per aprire il menu, scegli il lato Sinistra/Destra per usarlo con una mano, attiva Suoni, Offline o Tema Antracite.",
-                highlightChips = listOf("Swipe ovunque", "Sinistra / Destra", "Tema Antracite")
+                title = "Menu ordinato a sezioni & Preferenze",
+                description = "Scorri da qualsiasi punto dello schermo per aprire il menu, ora organizzato in sezioni chiare con \"Preferenze & Aspetto\" e \"Account Google & AI\" richiudibili, più aggiornamenti rapidi da GitHub.",
+                highlightChips = listOf("Swipe ovunque", "Menu Sinistra/Destra", "Aggiornamenti GitHub")
             )
         )
     );
@@ -246,6 +247,7 @@ private fun TutorialCardBody(
     val safeIndex = slideIndex.coerceIn(0, tutorial.slides.lastIndex)
     val slide = tutorial.slides[safeIndex]
     val hasNext = safeIndex < tutorial.slides.lastIndex
+    val hasPrev = safeIndex > 0
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -260,7 +262,7 @@ private fun TutorialCardBody(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.padding(14.dp)
         ) {
-            // Top bar: Bespoke WayStone Icon Badge + Badge + Skip All + Close
+            // Top bar: Bespoke WayStone Icon Badge + Badge + Skip All + Accessible 48dp Close
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
@@ -298,25 +300,34 @@ private fun TutorialCardBody(
                 TextButton(
                     onClick = onSkipAll,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("tutorial_skip_all_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("tutorial_skip_all_button")
                 ) {
                     Text("Salta tutti", softWrap = false, maxLines = 1)
                 }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
                         .clickable { onDismissCurrent() }
                         .testTag("tutorial_close_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Salta questo tutorial",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Salta questo tutorial",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
 
@@ -360,18 +371,22 @@ private fun TutorialCardBody(
                 }
             }
 
-            // Progress dots + Spacious full-text actions
+            // Animated progress dots + Back / Skip / Next actions
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (tutorial.slides.size > 1) {
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         tutorial.slides.indices.forEach { idx ->
+                            val dotWidth by animateDpAsState(
+                                targetValue = if (idx == safeIndex) 18.dp else 6.dp,
+                                label = "tutorialDotWidth"
+                            )
                             Box(
                                 modifier = Modifier
-                                    .width(if (idx == safeIndex) 16.dp else 6.dp)
+                                    .width(dotWidth)
                                     .height(6.dp)
                                     .clip(CircleShape)
                                     .background(
@@ -383,14 +398,26 @@ private fun TutorialCardBody(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                OutlinedButton(
-                    onClick = onDismissCurrent,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.testTag("tutorial_skip_one_button")
-                ) {
-                    Text("Salta", softWrap = false, maxLines = 1)
+                if (hasPrev) {
+                    TextButton(
+                        onClick = { slideIndex -= 1 },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Indietro", softWrap = false, maxLines = 1)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onDismissCurrent,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("tutorial_skip_one_button")
+                    ) {
+                        Text("Salta", softWrap = false, maxLines = 1)
+                    }
                 }
                 Button(
                     onClick = {
@@ -398,7 +425,9 @@ private fun TutorialCardBody(
                     },
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    modifier = Modifier.testTag("tutorial_next_done_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("tutorial_next_done_button")
                 ) {
                     Text(
                         text = if (hasNext) "Avanti" else "Capito",

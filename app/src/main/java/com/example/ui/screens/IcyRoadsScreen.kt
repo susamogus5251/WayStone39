@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,15 +22,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,6 +71,8 @@ fun IcyRoadsScreen(
     var pointA by remember { mutableStateOf("") }
     var pointB by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    var manualToggleForm by remember { mutableStateOf<Boolean?>(null) }
+    val showAddForm = manualToggleForm ?: icyRoads.isEmpty()
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -75,117 +80,138 @@ fun IcyRoadsScreen(
         modifier = modifier.fillMaxSize()
     ) {
         item {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "Strade bloccate/da evitare",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Tratti bloccati o da evitare durante l'ottimizzazione AI.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        item {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, semantic.iceAccent.copy(alpha = 0.45f)),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(14.dp)
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(semantic.iceAccent.copy(alpha = 0.14f))
-                    ) {
-                        WayStoneArtIcon(
-                            icon = WayStoneIcon.GHIACCIO,
-                            contentDescription = null,
-                            modifier = Modifier.size(32.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Ogni tratto inserito in questa blacklist viene ricordato automaticamente dall'AI ad ogni preparazione dell'itinerario.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = "Strade bloccate",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
                     )
+                    Text(
+                        text = "Tratti aggirati in automatico dal routing.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                        manualToggleForm = !showAddForm
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("toggle_add_icy_road_button")
+                ) {
+                    Icon(
+                        imageVector = if (showAddForm) Icons.Filled.Close else Icons.Filled.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (showAddForm) "Chiudi" else "Nuovo", softWrap = false, fontWeight = FontWeight.Bold)
                 }
             }
         }
 
         item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(16.dp)
+            AnimatedVisibility(visible = showAddForm) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
-                    Text(
-                        text = "Aggiungi tratto bloccato / da evitare",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    OutlinedTextField(
-                        value = pointA,
-                        onValueChange = { pointA = it },
-                        label = { Text("Da Punto A (es. Bivio Colle Braida)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("icy_point_a_input")
-                    )
-                    OutlinedTextField(
-                        value = pointB,
-                        onValueChange = { pointB = it },
-                        label = { Text("A Punto B (es. Borgata Molino)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("icy_point_b_input")
-                    )
-                    OutlinedTextField(
-                        value = notes,
-                        onValueChange = { notes = it },
-                        label = { Text("Note (es. Strada chiusa, lavori o ghiaccio)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = {
-                            if (pointA.isNotBlank() && pointB.isNotBlank()) {
-                                sfx.playSfx(WayStoneSfx.DELIVERY_DING)
-                                viewModel.addIcyRoad(pointA, pointB, notes)
-                                pointA = ""
-                                pointB = ""
-                                notes = ""
-                            }
-                        },
-                        enabled = pointA.isNotBlank() && pointB.isNotBlank(),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("add_icy_road_button")
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(16.dp)
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Aggiungi a Blacklist", softWrap = false, fontWeight = FontWeight.Bold)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(semantic.iceAccent.copy(alpha = 0.14f))
+                            ) {
+                                WayStoneArtIcon(
+                                    icon = WayStoneIcon.GHIACCIO,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Aggiungi tratto bloccato / da evitare",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Ogni tratto attivo viene aggirato automaticamente ad ogni calcolo.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = pointA,
+                            onValueChange = { pointA = it },
+                            label = { Text("Da Punto A (es. Bivio Colle Braida)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("icy_point_a_input")
+                        )
+                        OutlinedTextField(
+                            value = pointB,
+                            onValueChange = { pointB = it },
+                            label = { Text("A Punto B (es. Borgata Molino)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("icy_point_b_input")
+                        )
+                        OutlinedTextField(
+                            value = notes,
+                            onValueChange = { notes = it },
+                            label = { Text("Note (es. Strada chiusa, lavori o ghiaccio)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                if (pointA.isNotBlank() && pointB.isNotBlank()) {
+                                    sfx.playSfx(WayStoneSfx.DELIVERY_DING)
+                                    viewModel.addIcyRoad(pointA, pointB, notes)
+                                    pointA = ""
+                                    pointB = ""
+                                    notes = ""
+                                    manualToggleForm = false
+                                }
+                            },
+                            enabled = pointA.isNotBlank() && pointB.isNotBlank(),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("add_icy_road_button")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Aggiungi a Blacklist", softWrap = false, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -231,6 +257,15 @@ fun IcyRoadsScreen(
                 }
             }
         } else {
+            item {
+                val activeCount = icyRoads.count { it.isActive }
+                Text(
+                    text = "Tratti salvati (${icyRoads.size} • $activeCount attivi)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
             items(icyRoads, key = { it.id }, contentType = { "icy_road_card" }) { road ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -288,7 +323,10 @@ fun IcyRoadsScreen(
                                 viewModel.toggleIcyRoadActive(road)
                             }
                         )
-                        IconButton(onClick = { viewModel.deleteIcyRoad(road) }) {
+                        IconButton(
+                            onClick = { viewModel.deleteIcyRoad(road) },
+                            modifier = Modifier.size(48.dp)
+                        ) {
                             Icon(Icons.Filled.Delete, contentDescription = "Elimina tratto")
                         }
                     }
