@@ -13,7 +13,13 @@ import com.example.data.local.AddressNormalizer
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.IcyRoadEntity
 import com.example.data.local.LearnedAddressEntity
+import com.example.util.Code39Encoder
+import com.google.mlkit.vision.barcode.BarcodeScanner
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.CancellationException
@@ -114,10 +120,50 @@ data class RouteOptimizationResult(
     val routePolyline: List<Pair<Double, Double>> = emptyList()
 )
 
+enum class LiveDetectionKind {
+    BARCODE,
+    CODE39_TEXT,
+    RECIPIENT_ADDR
+}
+
+data class LiveBarcodeBox(
+    val rawValue: String,
+    val format: Int,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val corners: List<Pair<Float, Float>> = emptyList()
+)
+
+data class LiveOcrLineBox(
+    val text: String,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val corners: List<Pair<Float, Float>> = emptyList()
+)
+
+data class LiveCameraHighlight(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val corners: List<Pair<Float, Float>> = emptyList(),
+    val label: String,
+    val value: String,
+    val kind: LiveDetectionKind
+)
+
 class WayStoneAiService {
 
     private val offlineRecognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    private val offlineBarcodeScanner: BarcodeScanner by lazy {
+        createShippingBarcodeScanner()
     }
 
     private val geocodeCache = LruCache<String, Pair<Double, Double>>(350)
@@ -429,19 +475,236 @@ class WayStoneAiService {
         )
     }
 
-    suspend fun analyzeLabelOffline(bitmap: Bitmap): LabelScanResult {
+    suspend fun analyzeLabelOffline(bitmap: Bitmap): LabelScanResult = coroutineScope {
         val image = InputImage.fromBitmap(bitmap, 0)
-        val rawText = suspendCancellableCoroutine { cont ->
-            offlineRecognizer.process(image)
-                .addOnSuccessListener { result ->
-                    val blockText = result.textBlocks
-                        .mapNotNull { block -> block.text.trim().takeIf { it.isNotBlank() } }
-                        .joinToString("\n\n")
-                    cont.resume(blockText.ifBlank { result.text })
+        val barcodeDeferred = async {
+            runCatching {
+                suspendCancellableCoroutine { cont ->
+                    offlineBarcodeScanner.process(image)
+                        .addOnSuccessListener { barcodes -> cont.resume(barcodes) }
+                        .addOnFailureListener { cont.resume(emptyList()) }
                 }
-                .addOnFailureListener { exc -> cont.resumeWithException(exc) }
+            }.getOrDefault(emptyList())
         }
-        return parseTextOffline(rawText)
+        val textDeferred = async {
+            suspendCancellableCoroutine { cont ->
+                offlineRecognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        val blockText = result.textBlocks
+                            .mapNotNull { block -> block.text.trim().takeIf { it.isNotBlank() } }
+                            .joinToString("\n\n")
+                        cont.resume(blockText.ifBlank { result.text })
+                    }
+                    .addOnFailureListener { exc -> cont.resumeWithException(exc) }
+            }
+        }
+
+        val barcodes = barcodeDeferred.await()
+        val rawText = textDeferred.await()
+        val parsed = parseTextOffline(rawText)
+        val scannedCode = pickBestShippingBarcode(barcodes)
+        if (scannedCode.isNotBlank()) {
+            parsed.copy(
+                code39 = scannedCode,
+                ambiguousChars = emptyList()
+            )
+        } else {
+            parsed
+        }
+    }
+
+    private fun pickBestShippingBarcode(barcodes: List<Barcode>): String {
+        if (barcodes.isEmpty()) return ""
+        val scored = barcodes.mapNotNull { barcode ->
+            val raw = barcode.rawValue?.trim().orEmpty()
+            if (raw.isBlank()) return@mapNotNull null
+            if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+                return@mapNotNull null
+            }
+            val clean = Code39Encoder.sanitizeCode39(raw).take(20)
+            if (clean.length < 6) return@mapNotNull null
+            val formatScore = when (barcode.format) {
+                Barcode.FORMAT_CODE_39 -> 200
+                Barcode.FORMAT_CODE_128, Barcode.FORMAT_ITF, Barcode.FORMAT_CODABAR -> 140
+                Barcode.FORMAT_DATA_MATRIX, Barcode.FORMAT_QR_CODE -> 110
+                else -> 60
+            }
+            val lengthScore = if (clean.length in 10..16) 40 else 0
+            val digitScore = clean.count { it.isDigit() } * 2
+            clean to (formatScore + lengthScore + digitScore)
+        }
+        return scored.maxByOrNull { it.second }?.first.orEmpty()
+    }
+
+    fun extractLiveOverlayHighlights(
+        barcodes: List<Barcode>,
+        textResult: Text?
+    ): List<LiveCameraHighlight> {
+        val barcodeBoxes = barcodes.mapNotNull { barcode ->
+            val box = barcode.boundingBox ?: return@mapNotNull null
+            val raw = (barcode.rawValue ?: barcode.displayValue)?.trim().orEmpty()
+            if (raw.length < 4) return@mapNotNull null
+            if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+                return@mapNotNull null
+            }
+            LiveBarcodeBox(
+                rawValue = raw,
+                format = barcode.format,
+                left = box.left.toFloat(),
+                top = box.top.toFloat(),
+                right = box.right.toFloat(),
+                bottom = box.bottom.toFloat(),
+                corners = barcode.cornerPoints?.map { it.x.toFloat() to it.y.toFloat() }.orEmpty()
+            )
+        }
+        val ocrBlocks = textResult?.textBlocks?.map { block ->
+            block.lines.mapNotNull { line ->
+                val box = line.boundingBox ?: return@mapNotNull null
+                val txt = line.text.trim()
+                if (txt.isBlank()) return@mapNotNull null
+                LiveOcrLineBox(
+                    text = txt,
+                    left = box.left.toFloat(),
+                    top = box.top.toFloat(),
+                    right = box.right.toFloat(),
+                    bottom = box.bottom.toFloat(),
+                    corners = line.cornerPoints?.map { it.x.toFloat() to it.y.toFloat() }.orEmpty()
+                )
+            }
+        }.orEmpty()
+        return classifyLiveHighlights(barcodeBoxes, ocrBlocks)
+    }
+
+    fun classifyLiveHighlights(
+        barcodes: List<LiveBarcodeBox>,
+        ocrBlocks: List<List<LiveOcrLineBox>>
+    ): List<LiveCameraHighlight> {
+        val results = mutableListOf<LiveCameraHighlight>()
+
+        val barcodeHighlights = barcodes.map { b ->
+            val clean = Code39Encoder.sanitizeCode39(b.rawValue).ifBlank { b.rawValue }.take(20)
+            val prefix = if (b.format == Barcode.FORMAT_CODE_39) "CODE39" else "CODICE"
+            LiveCameraHighlight(
+                left = b.left,
+                top = b.top,
+                right = b.right,
+                bottom = b.bottom,
+                corners = b.corners,
+                label = "$prefix • $clean",
+                value = clean,
+                kind = LiveDetectionKind.BARCODE
+            )
+        }
+        results.addAll(barcodeHighlights)
+
+        val phoneRx = Regex("(?<!\\d)(?:\\+39|0039)?\\s*(?:3\\d{2}|0\\d{1,3})[\\s\\-\\.]?\\d{3,4}[\\s\\-\\.]?\\d{3,4}(?!\\d)")
+        val streetRx = Regex(
+            "(?i)(?:\\b(?:via|viale|v1a|piazza|piazzetta|piazzale|corso|strada|vicolo|vico|largo|lungomare|lungotevere|lungarno|circonvallazione|salita|discesa|traversa|localita|località|frazione|borgata|borgo|contrada|regione|rione|rotonda|galleria|corte|cascina|parco|residence|calle|fondamenta|zona\\s+ind(?:ustriale)?)|(?:^|\\s)(?:v\\.le|v\\.lo|vle|vlo|p\\.zza|p\\.za|p\\.le|pza|pzza|c\\.so|c/so|cso|l\\.go|lgo|str\\.|vic\\.|trav\\.|loc\\.|fraz\\.|c\\.da|cda|reg\\.|borg\\.|casc\\.|s\\.s\\.|s\\.p\\.|s\\.r\\.|ss\\s?\\d+|sp\\s?\\d+|sr\\s?\\d+)(?:\\s|\\b|$)|(?:^|[:\\-,]\\s*)v[./]\\s*[A-Za-zÀ-ÿ]).*"
+        )
+        val capRx = Regex(
+            "(?:IT-)?\\b\\d{5}(?:\\s*-\\s*|\\s+)(?!(?:KG|GR|GRAMMI|CM|MM|PZ|PEZZI|COLL[OI]|ORDINE|ORDER|RIF|LDV|AWB|EUR|EURO)\\b)[A-Za-zÀ-ÿ'\\s()]{2,}"
+        )
+        val senderHdrRx = Regex(
+            "^\\s*(?:(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|ORDINE\\s+DA|RETURN\\s+TO|RESO\\s+A|RESTITUIRE\\s+A|IN\\s+CASO\\s+DI\\s+MANCATA\\s+CONSEGNA|SE\\s+NON\\s+RECAPITATO|SENDER|SHIPPER)(?:\\s*[:\\-]|\\s+|$)|(?:FROM|DA|RESO)(?:\\s*[:\\-]|\\s*$))",
+            RegexOption.IGNORE_CASE
+        )
+        val recipientHdrRx = Regex(
+            "^\\s*(?:(?:INDIRIZZO\\s+DI\\s+CONSEGNA|PRESSO\\s+DESTINATARIO|DESTINATARIO|DESTINAZIONE|DEST\\.?|CONSEGNARE\\s+A|CONSEGNA\\s+A|SPEDIRE\\s+A|SHIP\\s+TO|DELIVER\\s+TO|RECIPIENT)(?:\\s*[:\\-]|\\s+|$)|(?:CONSEGNA|DEST|A|TO)(?:\\s*[:\\-]|\\s*$))",
+            RegexOption.IGNORE_CASE
+        )
+        val senderCorpRx = Regex(
+            "(?i)\\b(s\\.r\\.l\\.?|srl|s\\.p\\.a\\.?|spa|s\\.a\\.s\\.?|snc|logistic|logistica|magazzino|filiale|deposito|piattaforma|smistamento|warehouse|fulfillment|amazon|zalando|vinted|ebay|temu|shein|p\\.?\\s*iva|servizio\\s+clienti|assistenza|sede\\s+legale|res[oi]|return|hub)\\b"
+        )
+        val trackingTokenRx = Regex("""[A-Z0-9\-\.\$/\+%]{9,18}""")
+
+        for (blockLines in ocrBlocks) {
+            if (blockLines.isEmpty()) continue
+            val hasExplicitRecipient = blockLines.any { recipientHdrRx.containsMatchIn(it.text) }
+            val isSenderBlock = !hasExplicitRecipient && blockLines.any {
+                senderHdrRx.containsMatchIn(it.text) || senderCorpRx.containsMatchIn(it.text)
+            }
+
+            for (lineBox in blockLines) {
+                val raw = lineBox.text.trim()
+                if (raw.length < 4) continue
+                val upper = raw.uppercase(Locale.ITALIAN)
+
+                val trackingToken = trackingTokenRx.findAll(upper)
+                    .map { it.value }
+                    .firstOrNull { tok ->
+                        tok.count { it.isDigit() } >= 3 &&
+                            !phoneRx.containsMatchIn(tok) &&
+                            !isLogisticsPackageNoise(tok)
+                    }
+
+                if (trackingToken != null) {
+                    val overlapsBarcode = barcodeHighlights.any { b ->
+                        rectOverlapRatio(lineBox.left, lineBox.top, lineBox.right, lineBox.bottom, b.left, b.top, b.right, b.bottom) >= 0.30f ||
+                            b.value.equals(trackingToken, ignoreCase = true)
+                    }
+                    if (!overlapsBarcode) {
+                        results += LiveCameraHighlight(
+                            left = lineBox.left,
+                            top = lineBox.top,
+                            right = lineBox.right,
+                            bottom = lineBox.bottom,
+                            corners = lineBox.corners,
+                            label = "CODICE • $trackingToken",
+                            value = trackingToken,
+                            kind = LiveDetectionKind.CODE39_TEXT
+                        )
+                    }
+                    continue
+                }
+
+                if (!isSenderBlock) {
+                    val isAddr = (streetRx.containsMatchIn(raw) || capRx.containsMatchIn(raw)) &&
+                        !isLogisticsPackageNoise(raw) &&
+                        !senderCorpRx.containsMatchIn(raw)
+                    if (isAddr) {
+                        val preview = stripTrailingAddressClutter(raw, phoneRx)
+                            .replace(Regex("(?i)^\\s*(?:DESTINATARIO|DEST\\.?|CONSEGNA\\s+A|SHIP\\s+TO|TO|A)\\s*[:\\-]\\s*"), "")
+                            .trim()
+                            .take(28)
+                        if (preview.isNotBlank()) {
+                            results += LiveCameraHighlight(
+                                left = lineBox.left,
+                                top = lineBox.top,
+                                right = lineBox.right,
+                                bottom = lineBox.bottom,
+                                corners = lineBox.corners,
+                                label = "DEST • $preview",
+                                value = preview,
+                                kind = LiveDetectionKind.RECIPIENT_ADDR
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        return results
+            .sortedBy {
+                when (it.kind) {
+                    LiveDetectionKind.BARCODE -> 0
+                    LiveDetectionKind.CODE39_TEXT -> 1
+                    LiveDetectionKind.RECIPIENT_ADDR -> 2
+                }
+            }
+            .take(8)
+    }
+
+    private fun rectOverlapRatio(
+        l1: Float, t1: Float, r1: Float, b1: Float,
+        l2: Float, t2: Float, r2: Float, b2: Float
+    ): Float {
+        val xOverlap = (minOf(r1, r2) - maxOf(l1, l2)).coerceAtLeast(0f)
+        val yOverlap = (minOf(b1, b2) - maxOf(t1, t2)).coerceAtLeast(0f)
+        val interArea = xOverlap * yOverlap
+        if (interArea <= 0f) return 0f
+        val area1 = ((r1 - l1) * (b1 - t1)).coerceAtLeast(1f)
+        val area2 = ((r2 - l2) * (b2 - t2)).coerceAtLeast(1f)
+        return interArea / minOf(area1, area2)
     }
 
     private enum class LabelSectionRole { UNKNOWN, SENDER, RECIPIENT }
@@ -1642,6 +1905,22 @@ class WayStoneAiService {
     }
 
     companion object {
+        fun createShippingBarcodeScanner(): BarcodeScanner {
+            val options = BarcodeScannerOptions.Builder()
+                .setBarcodeFormats(
+                    Barcode.FORMAT_CODE_39,
+                    Barcode.FORMAT_CODE_128,
+                    Barcode.FORMAT_ITF,
+                    Barcode.FORMAT_EAN_13,
+                    Barcode.FORMAT_EAN_8,
+                    Barcode.FORMAT_CODABAR,
+                    Barcode.FORMAT_QR_CODE,
+                    Barcode.FORMAT_DATA_MATRIX
+                )
+                .build()
+            return BarcodeScanning.getClient(options)
+        }
+
         fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
             val r = 6371.0
             val dLat = Math.toRadians(lat2 - lat1)

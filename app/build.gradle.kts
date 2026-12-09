@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.waystone39.k7m2x9"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.3"
+    versionCode = 5
+    versionName = "1.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -105,6 +105,7 @@ dependencies {
   implementation(libs.androidx.camera.camera2)
   implementation(libs.androidx.camera.core)
   implementation(libs.androidx.camera.lifecycle)
+  implementation(libs.androidx.camera.mlkit.vision)
   implementation(libs.androidx.camera.view)
   implementation(libs.androidx.compose.material.icons.core)
   // Replaced ~18MB material-icons-extended library with lightweight bundled AppIcons vectors
@@ -140,6 +141,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
+  implementation(libs.mlkit.barcode.scanning)
   implementation(libs.mlkit.text.recognition)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)

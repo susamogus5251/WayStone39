@@ -276,6 +276,23 @@ object AppIcons {
         }
     }
 
+    val FlashOff: ImageVector by lazy {
+        icon("FlashOff") {
+            moveTo(3.27f, 3f); lineTo(2f, 4.27f); lineTo(7f, 9.27f); verticalLineTo(13f)
+            horizontalLineTo(10f); verticalLineTo(22f); lineTo(13.58f, 15.86f); lineTo(17.73f, 20f)
+            lineTo(19f, 18.73f); lineTo(3.27f, 3f); close()
+            moveTo(17f, 10f); horizontalLineTo(13f); lineTo(17f, 2f); horizontalLineTo(7f)
+            verticalLineTo(4.18f); lineTo(15.46f, 12.64f); lineTo(17f, 10f); close()
+        }
+    }
+
+    val FlashOn: ImageVector by lazy {
+        icon("FlashOn") {
+            moveTo(7f, 2f); verticalLineTo(13f); horizontalLineTo(10f); verticalLineTo(22f)
+            lineTo(17f, 10f); horizontalLineTo(13f); lineTo(17f, 2f); close()
+        }
+    }
+
     val FolderOpen: ImageVector by lazy {
         icon("FolderOpen") {
             moveTo(20f, 6f); horizontalLineTo(12f); lineTo(10f, 4f); horizontalLineTo(4f)

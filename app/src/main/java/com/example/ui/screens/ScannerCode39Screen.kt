@@ -16,11 +16,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.mlkit.vision.MlKitAnalyzer
+import androidx.camera.view.CameraController
+import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -42,7 +44,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -91,7 +95,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -100,7 +107,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -112,6 +122,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.LiveCameraHighlight
+import com.example.ai.LiveDetectionKind
+import com.example.ai.WayStoneAiService
 import com.example.data.local.DeliveryStopEntity
 import com.example.ui.BatchCropSpec
 import com.example.ui.WayStoneViewModel
@@ -128,9 +141,12 @@ import com.example.util.Code39Encoder
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
 import com.example.util.playSfx
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -1117,102 +1133,427 @@ private fun BatchCameraScannerDialog(
     val lifecycleOwner = LocalLifecycleOwner.current
     val capturedBitmaps = remember { mutableStateListOf<Bitmap>() }
     var addToRoute by remember { mutableStateOf(true) }
-    val imageCapture = remember {
-        ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+    var torchEnabled by remember { mutableStateOf(false) }
+    var liveHighlights by remember { mutableStateOf<List<LiveCameraHighlight>>(emptyList()) }
+
+    val aiService = remember { WayStoneAiService() }
+    val liveBarcodeScanner = remember { WayStoneAiService.createShippingBarcodeScanner() }
+    val liveTextRecognizer = remember {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+
+    val cameraController = remember(context) {
+        LifecycleCameraController(context).apply {
+            cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+            setEnabledUseCases(CameraController.IMAGE_CAPTURE or CameraController.IMAGE_ANALYSIS)
+            imageCaptureMode = ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+            imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
+        }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(22.dp),
-            modifier = Modifier.fillMaxWidth(0.95f).padding(vertical = 16.dp)
+    LaunchedEffect(cameraController, lifecycleOwner) {
+        cameraController.setImageAnalysisAnalyzer(
+            analysisExecutor,
+            MlKitAnalyzer(
+                listOf(liveBarcodeScanner, liveTextRecognizer),
+                ImageAnalysis.COORDINATE_SYSTEM_VIEW_REFERENCED,
+                mainExecutor
+            ) { result: MlKitAnalyzer.Result? ->
+                if (result == null) return@MlKitAnalyzer
+                val barcodes = runCatching { result.getValue(liveBarcodeScanner) }.getOrNull().orEmpty()
+                val textResult = runCatching { result.getValue(liveTextRecognizer) }.getOrNull()
+                liveHighlights = aiService.extractLiveOverlayHighlights(barcodes, textResult)
+            }
+        )
+        runCatching {
+            cameraController.bindToLifecycle(lifecycleOwner)
+        }
+    }
+
+    DisposableEffect(cameraController) {
+        onDispose {
+            runCatching { cameraController.enableTorch(false) }
+            runCatching { cameraController.clearImageAnalysisAnalyzer() }
+            runCatching { cameraController.unbind() }
+            runCatching { liveBarcodeScanner.close() }
+            runCatching { liveTextRecognizer.close() }
+            runCatching { analysisExecutor.shutdown() }
+        }
+    }
+
+    val textMeasurer = rememberTextMeasurer()
+    val primaryRecognizedCode = remember(liveHighlights) {
+        liveHighlights.firstOrNull {
+            it.kind == LiveDetectionKind.BARCODE || it.kind == LiveDetectionKind.CODE39_TEXT
+        }?.value
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 14.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Scansione Multipla (${capturedBitmaps.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "Chiudi") }
-                }
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("batch_camera_dialog")
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Scansione Multipla (${capturedBitmaps.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "I codici e gli indirizzi riconosciuti vengono evidenziati in tempo reale.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                        }
+                    }
 
-                Box(modifier = Modifier.fillMaxWidth().height(320.dp).clip(RoundedCornerShape(16.dp)).background(Color.Black)) {
-                    AndroidView(
-                        factory = { ctx ->
-                            val previewView = PreviewView(ctx)
-                            val future = ProcessCameraProvider.getInstance(ctx)
-                            future.addListener({
-                                try {
-                                    val provider = future.get()
-                                    val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
-                                    provider.unbindAll()
-                                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
-                                } catch (_: Exception) {
+                    Spacer(Modifier.height(8.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(350.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.Black)
+                            .testTag("camera_live_preview_container")
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                PreviewView(ctx).apply {
+                                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                                    controller = cameraController
                                 }
-                            }, ContextCompat.getMainExecutor(ctx))
-                            previewView
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                            },
+                            update = { view ->
+                                if (view.controller !== cameraController) {
+                                    view.controller = cameraController
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
 
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = addToRoute, onCheckedChange = { addToRoute = it })
-                    Text("Aggiungi automaticamente al giro attivo", style = MaterialTheme.typography.bodySmall)
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    FilledTonalButton(
-                        onClick = {
-                            imageCapture.takePicture(
-                                ContextCompat.getMainExecutor(context),
-                                object : ImageCapture.OnImageCapturedCallback() {
-                                    override fun onCaptureSuccess(image: ImageProxy) {
-                                        val buffer = image.planes.firstOrNull()?.buffer
-                                        val rotation = image.imageInfo.rotationDegrees
-                                        val bytes = if (buffer != null) {
-                                            ByteArray(buffer.remaining()).also { buffer.get(it) }
-                                        } else null
-                                        image.close()
-                                        if (bytes != null) {
-                                            sfx.playSfx(WayStoneSfx.SCAN_SHUTTER)
-                                            scope.launch {
-                                                val bmp = withContext(Dispatchers.Default) {
-                                                    decodeSampledBitmapFromBytes(bytes, rotation, maxDim = 1440)
+                        // Real-time local recognition framing overlay in high-contrast lighter colors
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("camera_live_highlights_canvas")
+                        ) {
+                            val guideAlpha = if (liveHighlights.isEmpty()) 0.38f else 0.16f
+                            val guideColor = Color(0xFFE2E8F0).copy(alpha = guideAlpha)
+                            val insetX = size.width * 0.08f
+                            val insetY = size.height * 0.14f
+                            val bracketLen = 28f
+                            val guideStroke = Stroke(width = 3f, cap = StrokeCap.Round)
+                            // Subtle corner brackets framing the scan area
+                            drawPath(
+                                Path().apply {
+                                    moveTo(insetX, insetY + bracketLen)
+                                    lineTo(insetX, insetY)
+                                    lineTo(insetX + bracketLen, insetY)
+                                    moveTo(size.width - insetX - bracketLen, insetY)
+                                    lineTo(size.width - insetX, insetY)
+                                    lineTo(size.width - insetX, insetY + bracketLen)
+                                    moveTo(insetX, size.height - insetY - bracketLen)
+                                    lineTo(insetX, size.height - insetY)
+                                    lineTo(insetX + bracketLen, size.height - insetY)
+                                    moveTo(size.width - insetX - bracketLen, size.height - insetY)
+                                    lineTo(size.width - insetX, size.height - insetY)
+                                    lineTo(size.width - insetX, size.height - insetY - bracketLen)
+                                },
+                                color = guideColor,
+                                style = guideStroke
+                            )
+
+                            liveHighlights.forEach { hl ->
+                                val frameColor = when (hl.kind) {
+                                    LiveDetectionKind.BARCODE -> Color(0xFFB8FFE3) // Pale luminous mint
+                                    LiveDetectionKind.CODE39_TEXT -> Color(0xFFFFF3B0) // Pale cream-gold
+                                    LiveDetectionKind.RECIPIENT_ADDR -> Color(0xFFC8ECFF) // Pale ice-sky
+                                }
+                                val fillColor = frameColor.copy(
+                                    alpha = if (hl.kind == LiveDetectionKind.BARCODE) 0.22f else 0.16f
+                                )
+                                val haloColor = Color.Black.copy(alpha = 0.45f)
+
+                                val pad = 8f
+                                val l = (hl.left - pad).coerceIn(2f, size.width - 8f)
+                                val t = (hl.top - pad).coerceIn(2f, size.height - 8f)
+                                val r = (hl.right + pad).coerceIn(l + 8f, size.width - 2f)
+                                val b = (hl.bottom + pad).coerceIn(t + 8f, size.height - 2f)
+
+                                if (hl.corners.size == 4) {
+                                    val poly = Path().apply {
+                                        moveTo(hl.corners[0].first, hl.corners[0].second)
+                                        for (idx in 1 until 4) {
+                                            lineTo(hl.corners[idx].first, hl.corners[idx].second)
+                                        }
+                                        close()
+                                    }
+                                    drawPath(poly, color = fillColor)
+                                    drawPath(
+                                        poly,
+                                        color = haloColor,
+                                        style = Stroke(width = 8f, join = StrokeJoin.Round)
+                                    )
+                                    drawPath(
+                                        poly,
+                                        color = frameColor,
+                                        style = Stroke(width = 4.5f, join = StrokeJoin.Round)
+                                    )
+                                } else {
+                                    val boxSize = Size(r - l, b - t)
+                                    val cr = CornerRadius(14f, 14f)
+                                    drawRoundRect(
+                                        color = fillColor,
+                                        topLeft = Offset(l, t),
+                                        size = boxSize,
+                                        cornerRadius = cr
+                                    )
+                                    drawRoundRect(
+                                        color = haloColor,
+                                        topLeft = Offset(l, t),
+                                        size = boxSize,
+                                        cornerRadius = cr,
+                                        style = Stroke(width = 8f)
+                                    )
+                                    drawRoundRect(
+                                        color = frameColor,
+                                        topLeft = Offset(l, t),
+                                        size = boxSize,
+                                        cornerRadius = cr,
+                                        style = Stroke(width = 4.5f)
+                                    )
+                                }
+
+                                val measured = textMeasurer.measure(
+                                    text = hl.label,
+                                    style = TextStyle(
+                                        color = frameColor,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = JetBrainsMonoFontFamily
+                                    )
+                                )
+                                val pillPadX = 12f
+                                val pillPadY = 6f
+                                val pillW = measured.size.width + pillPadX * 2f
+                                val pillH = measured.size.height + pillPadY * 2f
+                                val pillX = l.coerceIn(6f, (size.width - pillW - 6f).coerceAtLeast(6f))
+                                val aboveY = t - pillH - 6f
+                                val pillY = if (aboveY >= 6f) {
+                                    aboveY
+                                } else {
+                                    (b + 6f).coerceAtMost((size.height - pillH - 6f).coerceAtLeast(6f))
+                                }
+
+                                drawRoundRect(
+                                    color = Color(0xCC0D1719),
+                                    topLeft = Offset(pillX, pillY),
+                                    size = Size(pillW, pillH),
+                                    cornerRadius = CornerRadius(pillH / 2f, pillH / 2f)
+                                )
+                                drawRoundRect(
+                                    color = frameColor.copy(alpha = 0.85f),
+                                    topLeft = Offset(pillX, pillY),
+                                    size = Size(pillW, pillH),
+                                    cornerRadius = CornerRadius(pillH / 2f, pillH / 2f),
+                                    style = Stroke(width = 2f)
+                                )
+                                drawText(
+                                    textLayoutResult = measured,
+                                    topLeft = Offset(pillX + pillPadX, pillY + pillPadY)
+                                )
+                            }
+                        }
+
+                        // Top overlay controls: local engine badge + flash toggle
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.TopCenter)
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Surface(
+                                color = Color(0xB80E1618),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (liveHighlights.isNotEmpty()) Color(0xFFB8FFE3) else Color.White.copy(alpha = 0.25f)
+                                )
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (liveHighlights.isNotEmpty()) Color(0xFFB8FFE3) else Color(0xFF94A3B8)
+                                            )
+                                    )
+                                    Text(
+                                        text = if (liveHighlights.isNotEmpty()) {
+                                            "Rilevati: ${liveHighlights.size}"
+                                        } else {
+                                            "Modello locale offline"
+                                        },
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                color = Color(0xB80E1618),
+                                shape = CircleShape,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (torchEnabled) Color(0xFFFFF3B0) else Color.White.copy(alpha = 0.25f)
+                                )
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        val next = !torchEnabled
+                                        torchEnabled = next
+                                        runCatching { cameraController.enableTorch(next) }
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("camera_torch_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = if (torchEnabled) AppIcons.FlashOn else AppIcons.FlashOff,
+                                        contentDescription = if (torchEnabled) "Spegni torcia" else "Accendi torcia",
+                                        tint = if (torchEnabled) Color(0xFFFFF3B0) else Color.White
+                                    )
+                                }
+                            }
+                        }
+
+                        // Bottom live recognition status pill
+                        if (primaryRecognizedCode != null) {
+                            Surface(
+                                color = Color(0xD90B1A16),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, Color(0xFFB8FFE3)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("camera_live_code_pill")
+                            ) {
+                                Text(
+                                    text = "Pronto: $primaryRecognizedCode",
+                                    color = Color(0xFFE6FFF4),
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = addToRoute, onCheckedChange = { addToRoute = it })
+                        Text("Aggiungi automaticamente al giro attivo", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilledTonalButton(
+                            onClick = {
+                                cameraController.takePicture(
+                                    mainExecutor,
+                                    object : ImageCapture.OnImageCapturedCallback() {
+                                        override fun onCaptureSuccess(image: ImageProxy) {
+                                            val buffer = image.planes.firstOrNull()?.buffer
+                                            val rotation = image.imageInfo.rotationDegrees
+                                            val bytes = if (buffer != null) {
+                                                ByteArray(buffer.remaining()).also { buffer.get(it) }
+                                            } else null
+                                            image.close()
+                                            if (bytes != null) {
+                                                sfx.playSfx(WayStoneSfx.SCAN_SHUTTER)
+                                                scope.launch {
+                                                    val bmp = withContext(Dispatchers.Default) {
+                                                        decodeSampledBitmapFromBytes(bytes, rotation, maxDim = 1440)
+                                                    }
+                                                    if (bmp != null) capturedBitmaps.add(bmp)
                                                 }
-                                                if (bmp != null) capturedBitmaps.add(bmp)
                                             }
                                         }
-                                    }
 
-                                    override fun onError(exception: ImageCaptureException) {
-                                        Toast.makeText(context, "Scatto non riuscito", Toast.LENGTH_SHORT).show()
+                                        override fun onError(exception: ImageCaptureException) {
+                                            Toast.makeText(context, "Scatto non riuscito", Toast.LENGTH_SHORT).show()
+                                        }
                                     }
-                                }
-                            )
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Scatta (+1)", softWrap = false)
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("camera_shutter_button")
+                        ) {
+                            Text("Scatta (+1)", softWrap = false)
+                        }
+                        Button(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                onFinishBatch(capturedBitmaps.toList(), addToRoute)
+                            },
+                            enabled = capturedBitmaps.isNotEmpty(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("camera_analyze_batch_button")
+                        ) {
+                            Text("Analizza (${capturedBitmaps.size})", softWrap = false)
+                        }
                     }
-                    Button(
-                        onClick = {
-                            sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
-                            onFinishBatch(capturedBitmaps.toList(), addToRoute)
-                        },
-                        enabled = capturedBitmaps.isNotEmpty(),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Analizza (${capturedBitmaps.size})", softWrap = false)
-                    }
-                }
-                if (capturedBitmaps.size == 1) {
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = { onCropSingle(capturedBitmaps.first()) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(AppIcons.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Ritaglia foto scattata", softWrap = false)
+                    if (capturedBitmaps.size == 1) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = { onCropSingle(capturedBitmaps.first()) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Icon(AppIcons.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Ritaglia foto scattata", softWrap = false)
+                        }
                     }
                 }
             }

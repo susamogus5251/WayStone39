@@ -1,8 +1,13 @@
 package com.example
 
+import com.example.ai.LiveBarcodeBox
+import com.example.ai.LiveDetectionKind
+import com.example.ai.LiveOcrLineBox
 import com.example.ai.WayStoneAiService
+import com.google.mlkit.vision.barcode.common.Barcode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -253,5 +258,68 @@ class LabelParserOfflineTest {
 
         val res = aiService.parseTextOffline(raw)
         assertEquals("Via Po 24, 10121 Torino TO", res.address)
+    }
+
+    @Test
+    fun `live camera framing highlights barcodes deduplicates overlapping OCR code and frames only recipient address`() {
+        val barcodes = listOf(
+            LiveBarcodeBox(
+                rawValue = "8800112233445",
+                format = Barcode.FORMAT_CODE_39,
+                left = 40f,
+                top = 40f,
+                right = 340f,
+                bottom = 120f,
+                corners = listOf(40f to 40f, 340f to 40f, 340f to 120f, 40f to 120f)
+            )
+        )
+        val ocrBlocks = listOf(
+            // Overlapping OCR text for the same barcode should be deduplicated
+            listOf(
+                LiveOcrLineBox("8800112233445", left = 45f, top = 42f, right = 335f, bottom = 115f)
+            ),
+            // Sender block must never be framed as recipient destination
+            listOf(
+                LiveOcrLineBox("MITTENTE:", left = 20f, top = 140f, right = 180f, bottom = 165f),
+                LiveOcrLineBox("Amazon EU S.r.l.", left = 20f, top = 168f, right = 240f, bottom = 192f),
+                LiveOcrLineBox("Strada 5, 20089 Rozzano MI", left = 20f, top = 195f, right = 310f, bottom = 220f)
+            ),
+            // Recipient block should be framed with RECIPIENT_ADDR
+            listOf(
+                LiveOcrLineBox("DESTINATARIO:", left = 20f, top = 260f, right = 180f, bottom = 285f),
+                LiveOcrLineBox("Giulia Bianchi", left = 20f, top = 290f, right = 220f, bottom = 315f),
+                LiveOcrLineBox("Via Garibaldi 42, 10122 Torino TO", left = 20f, top = 320f, right = 390f, bottom = 348f)
+            )
+        )
+
+        val highlights = aiService.classifyLiveHighlights(barcodes, ocrBlocks)
+        assertEquals(2, highlights.size)
+        assertEquals(LiveDetectionKind.BARCODE, highlights[0].kind)
+        assertEquals("8800112233445", highlights[0].value)
+        assertEquals("CODE39 • 8800112233445", highlights[0].label)
+
+        assertEquals(LiveDetectionKind.RECIPIENT_ADDR, highlights[1].kind)
+        assertTrue(highlights[1].value.contains("Via Garibaldi 42"))
+        assertFalse(highlights.any { it.value.contains("Rozzano") })
+    }
+
+    @Test
+    fun `live camera framing falls back to CODE39_TEXT when barcode box is absent`() {
+        val ocrBlocks = listOf(
+            listOf(
+                LiveOcrLineBox("TRK-AB1234567", left = 30f, top = 50f, right = 280f, bottom = 90f)
+            ),
+            listOf(
+                LiveOcrLineBox("Corso Francia 100", left = 30f, top = 150f, right = 260f, bottom = 180f),
+                LiveOcrLineBox("10143 Torino TO", left = 30f, top = 185f, right = 240f, bottom = 215f)
+            )
+        )
+
+        val highlights = aiService.classifyLiveHighlights(emptyList(), ocrBlocks)
+        assertEquals(3, highlights.size)
+        assertEquals(LiveDetectionKind.CODE39_TEXT, highlights[0].kind)
+        assertEquals("TRK-AB1234567", highlights[0].value)
+        assertEquals(LiveDetectionKind.RECIPIENT_ADDR, highlights[1].kind)
+        assertEquals(LiveDetectionKind.RECIPIENT_ADDR, highlights[2].kind)
     }
 }
