@@ -145,8 +145,8 @@ object GitHubUpdateManager {
                     currentVersion = currentVersion,
                     latestTag = currentVersion,
                     checkedAt = checkedAt,
-                    releaseUrl = RELEASES_PAGE_URL,
-                    statusNote = "Nessuna release, tag o versione trovata su GitHub oltre alla v$currentVersion."
+                    releaseUrl = REPO_URL,
+                    statusNote = "Nessuna versione più recente trovata nel repository GitHub oltre alla v$currentVersion."
                 )
             }
 
@@ -170,7 +170,7 @@ object GitHubUpdateManager {
                     currentVersion = currentVersion,
                     latestTag = latestResult.tagName.ifBlank { "v${latestResult.versionName}" },
                     checkedAt = checkedAt,
-                    releaseUrl = latestResult.htmlUrl.ifBlank { RELEASES_PAGE_URL },
+                    releaseUrl = latestResult.htmlUrl.ifBlank { REPO_URL },
                     statusNote = "Su GitHub (${latestResult.sourceLabel}): ${latestResult.tagName.ifBlank { "v${latestResult.versionName}" }}$buildHint"
                 )
             }
@@ -200,50 +200,104 @@ object GitHubUpdateManager {
         var defaultBranchHint: String? = null
         var firstNetworkError: Exception? = null
 
-        // 1. Inspect Releases (/releases list + /releases/latest)
-        onProgress(0.28f, "Controllo release su GitHub...")
-        try {
-            val listResp = executeGitHubGet(API_RELEASES_LIST, currentVersion)
-            when (listResp.first) {
+        // 1. Inspect the original GitHub repository branches FIRST (`main`, `master`, default branch, all repo branches)
+        // because updates are pushed and synced directly to the repository!
+        onProgress(0.28f, "Controllo repository GitHub ($REPO_OWNER/$REPO_NAME)...")
+        val extraBranches = mutableListOf<String>()
+        runCatching {
+            val repoResp = executeGitHubGet(API_REPO_INFO, currentVersion)
+            when (repoResp.first) {
                 200 -> {
-                    val body = listResp.second
+                    val body = repoResp.second
                     if (!body.isNullOrBlank()) {
-                        candidates += parseAllReleasesArray(JSONArray(body))
+                        val branch = JSONObject(body).optString("default_branch", "").trim()
+                        if (branch.isNotBlank()) defaultBranchHint = branch
                     }
+                    sawRepoNotFound404 = false
                 }
                 403, 429 -> apiRateLimited = true
                 404 -> sawRepoNotFound404 = true
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            firstNetworkError = e
+        }
+        if (!apiRateLimited) {
+            runCatching {
+                val branchesResp = executeGitHubGet("$API_REPO_INFO/branches?per_page=10", currentVersion)
+                if (branchesResp.first == 200 && !branchesResp.second.isNullOrBlank()) {
+                    val arr = JSONArray(branchesResp.second)
+                    for (i in 0 until arr.length()) {
+                        val bName = arr.optJSONObject(i)?.optString("name", "")?.trim().orEmpty()
+                        if (bName.isNotBlank()) extraBranches += bName
+                    }
+                } else if (branchesResp.first == 403 || branchesResp.first == 429) {
+                    apiRateLimited = true
+                }
+            }
         }
 
-        try {
-            val latestResp = executeGitHubGet(API_LATEST_RELEASE, currentVersion)
-            when (latestResp.first) {
-                200 -> {
-                    val body = latestResp.second
-                    if (!body.isNullOrBlank()) {
-                        val obj = JSONObject(body)
-                        if (!obj.optBoolean("draft", false)) {
-                            val parsed = parseReleaseObject(obj)
-                            if (parsed.versionName.isNotBlank()) candidates += parsed
-                        }
-                    }
-                }
-                403, 429 -> apiRateLimited = true
-                404 -> Unit // 404 is normal when repo only has pre-releases, tags, or branch commits
-            }
+        val branchCandidate = try {
+            fetchVersionFromGitHubBranch(
+                preferredBranch = defaultBranchHint,
+                extraBranches = extraBranches,
+                allowTreeApi = !apiRateLimited,
+                currentVersion = currentVersion
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (firstNetworkError == null) firstNetworkError = e
+            null
+        }
+        if (branchCandidate != null) {
+            candidates += branchCandidate
+            sawRepoNotFound404 = false
         }
 
-        // 2. Inspect Tags (/tags list)
-        onProgress(0.45f, "Controllo tag su GitHub...")
+        // 2. Inspect optional GitHub Releases (/releases list + /releases/latest)
+        onProgress(0.56f, "Controllo eventuali pacchetti su GitHub...")
+        if (!apiRateLimited) {
+            try {
+                val listResp = executeGitHubGet(API_RELEASES_LIST, currentVersion)
+                when (listResp.first) {
+                    200 -> {
+                        val body = listResp.second
+                        if (!body.isNullOrBlank()) {
+                            candidates += parseAllReleasesArray(JSONArray(body))
+                        }
+                    }
+                    403, 429 -> apiRateLimited = true
+                    404 -> Unit
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (firstNetworkError == null) firstNetworkError = e
+            }
+
+            try {
+                val latestResp = executeGitHubGet(API_LATEST_RELEASE, currentVersion)
+                when (latestResp.first) {
+                    200 -> {
+                        val body = latestResp.second
+                        if (!body.isNullOrBlank()) {
+                            val obj = JSONObject(body)
+                            if (!obj.optBoolean("draft", false)) {
+                                val parsed = parseReleaseObject(obj)
+                                if (parsed.versionName.isNotBlank()) candidates += parsed
+                            }
+                        }
+                    }
+                    403, 429 -> apiRateLimited = true
+                    404 -> Unit
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (firstNetworkError == null) firstNetworkError = e
+            }
+        }
+
+        // 3. Inspect optional Tags (/tags list)
+        onProgress(0.72f, "Controllo tag nel repository...")
         if (!apiRateLimited) {
             try {
                 val tagsResp = executeGitHubGet(API_TAGS_LIST, currentVersion)
@@ -263,9 +317,9 @@ object GitHubUpdateManager {
             }
         }
 
-        // 3. Web HTML fallback if GitHub REST API was rate-limited or returned nothing usable
+        // 4. Web HTML fallback if GitHub REST API was rate-limited or returned nothing usable
         if (apiRateLimited || candidates.isEmpty()) {
-            onProgress(0.58f, "Lettura pagina release/tag GitHub...")
+            onProgress(0.80f, "Lettura pagina repository GitHub...")
             try {
                 candidates += fetchAllViaGitHubWebFallback(currentVersion)
             } catch (e: CancellationException) {
@@ -273,39 +327,6 @@ object GitHubUpdateManager {
             } catch (e: Exception) {
                 if (firstNetworkError == null) firstNetworkError = e
             }
-        }
-
-        // 4. Inspect default/main/master branch source (`app/build.gradle.kts`, `version.json`, repo APKs)
-        // Always check this because users frequently push new commits without creating a GitHub Release or Tag!
-        onProgress(0.72f, "Controllo ramo principale su GitHub...")
-        if (!apiRateLimited) {
-            runCatching {
-                val repoResp = executeGitHubGet(API_REPO_INFO, currentVersion)
-                if (repoResp.first == 200 && !repoResp.second.isNullOrBlank()) {
-                    val branch = JSONObject(repoResp.second!!).optString("default_branch", "").trim()
-                    if (branch.isNotBlank()) defaultBranchHint = branch
-                    sawRepoNotFound404 = false
-                } else if (repoResp.first == 404) {
-                    sawRepoNotFound404 = true
-                }
-            }
-        }
-
-        val branchCandidate = try {
-            fetchVersionFromGitHubBranch(
-                preferredBranch = defaultBranchHint,
-                allowTreeApi = !apiRateLimited,
-                currentVersion = currentVersion
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (firstNetworkError == null) firstNetworkError = e
-            null
-        }
-        if (branchCandidate != null) {
-            candidates += branchCandidate
-            sawRepoNotFound404 = false
         }
 
         if (candidates.isEmpty()) {
@@ -324,10 +345,17 @@ object GitHubUpdateManager {
 
     private fun fetchVersionFromGitHubBranch(
         preferredBranch: String?,
+        extraBranches: List<String> = emptyList(),
         allowTreeApi: Boolean,
         currentVersion: String
     ): GitHubReleaseInfo? {
-        val branches = listOfNotNull(preferredBranch?.takeIf { it.isNotBlank() }, "main", "master").distinct()
+        val branches = buildList {
+            preferredBranch?.takeIf { it.isNotBlank() }?.let { add(it) }
+            add("main")
+            add("master")
+            addAll(extraBranches.filter { it.isNotBlank() })
+        }.distinct()
+        val foundPerBranch = mutableListOf<GitHubReleaseInfo>()
         for (branch in branches) {
             val gradleKtsUrl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/app/build.gradle.kts"
             val gradleUrl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/app/build.gradle"
@@ -370,11 +398,12 @@ object GitHubUpdateManager {
 
             if (declaredReachable.first) {
                 val resolvedSize = if (base.apkSizeBytes > 0L) base.apkSizeBytes else declaredReachable.second
-                return base.copy(
+                foundPerBranch += base.copy(
                     apkSizeBytes = resolvedSize,
                     fallbackApkUrls = fallbackSingleUrls.filter { it != base.apkDownloadUrl },
                     digestSourceUrl = base.digestSourceUrl.ifBlank { base.apkDownloadUrl }
                 )
+                continue
             }
 
             val repoApk = if (allowTreeApi) {
@@ -393,7 +422,7 @@ object GitHubUpdateManager {
                 } else {
                     reachableSingle.third
                 }
-                return base.copy(
+                foundPerBranch += base.copy(
                     apkDownloadUrl = reachableSingle.first,
                     apkAssetName = reachableSingle.second,
                     apkSizeBytes = resolvedSize,
@@ -401,6 +430,7 @@ object GitHubUpdateManager {
                     fallbackApkUrls = fallbackSingleUrls.filter { it != reachableSingle.first },
                     digestSourceUrl = base.digestSourceUrl
                 )
+                continue
             }
 
             // If single large APK returned 404 (e.g. skipped on push), check if split parts exist on branch
@@ -410,21 +440,22 @@ object GitHubUpdateManager {
             } else false
 
             if (partsReachable) {
-                return base.copy(
+                foundPerBranch += base.copy(
                     apkDownloadUrl = "",
                     apkAssetName = base.apkAssetName.ifBlank { "WayStone39-v${base.versionName}.apk" },
                     assetCount = maxOf(base.assetCount, base.apkParts.size),
                     fallbackApkUrls = fallbackSingleUrls,
                     digestSourceUrl = base.digestSourceUrl
                 )
+                continue
             }
 
-            return base.copy(
+            foundPerBranch += base.copy(
                 apkAssetName = base.apkAssetName.ifBlank { "WayStone39-v${base.versionName}.apk" },
                 fallbackApkUrls = fallbackSingleUrls.filter { it != base.apkDownloadUrl }
             )
         }
-        return null
+        return selectBestCandidate(foundPerBranch)
     }
 
     private fun findApkInRepoTree(
@@ -473,19 +504,22 @@ object GitHubUpdateManager {
         return buildList {
             addAll(existing.filter { it.isNotBlank() })
             if (cleanVer.isNotBlank()) {
-                add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/v$cleanVer/WayStone39-v$cleanVer-release.apk")
-                add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/v$cleanVer/WayStone39-v$cleanVer.apk")
-                add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/v$cleanVer/WayStone39-latest.apk")
                 add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/releases/WayStone39-v$cleanVer.apk")
                 add("https://github.com/$REPO_OWNER/$REPO_NAME/raw/$branch/releases/WayStone39-v$cleanVer.apk")
                 add("https://media.githubusercontent.com/media/$REPO_OWNER/$REPO_NAME/$branch/releases/WayStone39-v$cleanVer.apk")
                 add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/releases/WayStone39-$cleanVer.apk")
                 add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/WayStone39-v$cleanVer.apk")
+                add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/.build-outputs/app-debug.apk")
+                add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/app/build/outputs/apk/debug/app-debug.apk")
+                add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/releases/WayStone39-latest.apk")
+                add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/v$cleanVer/WayStone39-v$cleanVer-release.apk")
+                add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/v$cleanVer/WayStone39-v$cleanVer.apk")
+                add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/v$cleanVer/WayStone39-latest.apk")
                 add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/WayStone39-v$cleanVer.apk")
             }
-            add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/WayStone39-latest.apk")
             add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/releases/WayStone39-latest.apk")
             add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/.build-outputs/app-debug.apk")
+            add("https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/WayStone39-latest.apk")
         }.distinct()
     }
 

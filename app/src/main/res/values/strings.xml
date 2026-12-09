@@ -28,7 +28,7 @@
     <string name="nav_mode_in_app">Solo lista</string>
     <string name="nav_mode_google_maps">Google Maps</string>
     <string name="update_notif_channel_name">Aggiornamenti WayStone39</string>
-    <string name="update_notif_channel_desc">Avvisi sulle nuove release pubblicate su GitHub</string>
+    <string name="update_notif_channel_desc">Avvisi sulle nuove versioni pubblicate nel repository GitHub</string>
     <string name="notif_action_scan">Scansiona</string>
     <string name="notif_action_disable">Disattiva</string>
     <string name="learned_archive_title">Archivio coordinate</string>

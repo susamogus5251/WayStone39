@@ -1767,14 +1767,14 @@ fun AppUpdateDialog(
                                     ) {
                                         Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Apri release su GitHub")
+                                        Text("Apri repository su GitHub")
                                     }
                                 } else {
                                     Text(
                                         text = if (release.sourceLabel.startsWith("Ramo", ignoreCase = true)) {
-                                            "Trovata una versione più recente sul ramo GitHub (${release.sourceLabel}), ma non è ancora stato allegato un file .apk scaricabile."
+                                            "Trovata una versione più recente nel repository GitHub (${release.sourceLabel}), ma non è ancora disponibile un file .apk scaricabile."
                                         } else {
-                                            "Nessun file .apk allegato direttamente a questa pubblicazione su GitHub: aprila su GitHub per scaricarlo."
+                                            "Nessun file .apk allegato direttamente su GitHub: apri il repository per scaricarlo."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1788,7 +1788,7 @@ fun AppUpdateDialog(
                                     ) {
                                         Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Apri su GitHub")
+                                        Text("Apri repository su GitHub")
                                     }
                                 }
                             }
@@ -1810,7 +1810,7 @@ fun AppUpdateDialog(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 val note = updateCheckState.statusNote.ifBlank {
-                                    "Ultima release su GitHub: ${updateCheckState.latestTag}"
+                                    "Ultimo aggiornamento nel repository GitHub: ${updateCheckState.latestTag}"
                                 }
                                 Text(
                                     text = note,

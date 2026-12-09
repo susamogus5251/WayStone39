@@ -243,7 +243,7 @@ abstract class PackageDownloadableApkTask : DefaultTask() {
         "apkParts": [
           $partsJsonArray
         ],
-        "releaseUrl": "https://github.com/susamogus5251/WayStone39/releases/latest",
+        "releaseUrl": "https://github.com/susamogus5251/WayStone39",
         "apkSizeBytes": $sizeBytes,
         "apkSha256": "$sha256"
       }
