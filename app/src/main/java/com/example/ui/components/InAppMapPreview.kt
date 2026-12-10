@@ -37,15 +37,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import com.example.ai.AddressLookupCandidate
 import com.example.ai.AppNetwork
+import com.example.ai.RoadRoutingEngine
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.example.data.local.AddressNormalizer
@@ -53,6 +57,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -112,6 +119,7 @@ import kotlin.math.atan
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -295,7 +303,12 @@ fun InAppMapPreview(
     pickedLat: Double? = null,
     pickedLng: Double? = null,
     pickerFocusTrigger: Int = 0,
-    onMapTapCoordinates: ((Double, Double) -> Unit)? = null
+    onMapTapCoordinates: ((Double, Double) -> Unit)? = null,
+    zoneDrawMode: Boolean = false,
+    isBrushToolActive: Boolean = false,
+    brushRadiusMeters: Double = 100.0,
+    draftBrushStrokes: List<List<Pair<Double, Double>>> = emptyList(),
+    onDraftStrokeComplete: ((List<Pair<Double, Double>>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val sfx = LocalWayStoneSound.current
@@ -314,8 +327,11 @@ fun InAppMapPreview(
 
     var centerLat by remember { mutableDoubleStateOf(initialLat) }
     var centerLng by remember { mutableDoubleStateOf(initialLng) }
-    var zoomLevel by remember { mutableDoubleStateOf(13.0) }
+    var zoomLevel by remember { mutableDoubleStateOf(if (zoneDrawMode) 14.5 else 13.0) }
     var userHasPanned by remember { mutableStateOf(false) }
+
+    var activeBrushStroke by remember { mutableStateOf<List<Pair<Double, Double>>>(emptyList()) }
+    var activeBrushFingerPos by remember { mutableStateOf<Offset?>(null) }
 
     LaunchedEffect(pickerFocusTrigger) {
         if (pickerMode && pickerFocusTrigger > 0 && pickedLat != null && pickedLng != null) {
@@ -334,7 +350,7 @@ fun InAppMapPreview(
     ) {
         val lat = firstGeoStop?.stop?.latitude
         val lng = firstGeoStop?.stop?.longitude
-        if (!pickerMode && !userHasPanned && routeVersion == 0L && lat != null && lng != null) {
+        if (!pickerMode && !zoneDrawMode && !userHasPanned && routeVersion == 0L && lat != null && lng != null) {
             centerLat = lat
             centerLng = lng
         }
@@ -349,7 +365,9 @@ fun InAppMapPreview(
 
     val tileCache = remember { mutableStateMapOf<String, ImageBitmap>() }
     val routePath = remember { Path() }
+    val brushPath = remember { Path() }
     val icyDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f) }
+    val brushRingEffect = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f) }
     val routeOuterStroke = remember { Stroke(width = 16f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
     val routeInnerStroke = remember { Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
     val tileSizePx = remember(density) {
@@ -364,6 +382,8 @@ fun InAppMapPreview(
     val clipShape = RoundedCornerShape(cornerRadius)
 
     val currentPickerCallback by rememberUpdatedState(onMapTapCoordinates)
+    val currentBrushToolActive by rememberUpdatedState(zoneDrawMode && isBrushToolActive)
+    val currentOnDraftStrokeComplete by rememberUpdatedState(onDraftStrokeComplete)
 
     BoxWithConstraints(
         modifier = modifier
@@ -489,13 +509,33 @@ fun InAppMapPreview(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                // Pinch-to-zoom + 1/2-finger pan (consumes events after touch slop or 2+ fingers so LazyColumn does not hijack gestures)
+                // Pinch-to-zoom + pan + single-finger brush painting when zoneDrawMode && isBrushToolActive
                 .pointerInput(tilePxDouble) {
                     awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
+                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+
+                        fun screenOffsetToLatLng(pos: Offset): Pair<Double, Double> {
+                            val curWX = lonToWorldX(centerLng, zoomLevel, tilePxDouble)
+                            val curWY = latToWorldY(centerLat, zoomLevel, tilePxDouble)
+                            val targetWX = curWX + (pos.x - size.width / 2f)
+                            val targetWY = curWY + (pos.y - size.height / 2f)
+                            val lat = worldYToLat(targetWY, zoomLevel, tilePxDouble).coerceIn(-85.0, 85.0)
+                            val lng = worldXToLon(targetWX, zoomLevel, tilePxDouble).coerceIn(-180.0, 180.0)
+                            return lat to lng
+                        }
+
                         var zoomAccumulator = 1f
                         var panAccumulator = Offset.Zero
                         var pastTouchSlop = false
+                        var drawingActive = currentBrushToolActive
+                        var lastRecordedScreenPos: Offset? = if (drawingActive) firstDown.position else null
+                        val localStrokePoints = mutableListOf<Pair<Double, Double>>()
+                        if (drawingActive) {
+                            firstDown.consume()
+                            localStrokePoints.add(screenOffsetToLatLng(firstDown.position))
+                            activeBrushStroke = localStrokePoints.toList()
+                            activeBrushFingerPos = firstDown.position
+                        }
                         val touchSlop = viewConfiguration.touchSlop
 
                         do {
@@ -504,58 +544,91 @@ fun InAppMapPreview(
                             val canceled = event.changes.any { it.isConsumed }
                             if (canceled) break
 
-                            val zoomChange = event.calculateZoom()
-                            val panChange = event.calculatePan()
-
-                            if (!pastTouchSlop) {
-                                zoomAccumulator *= zoomChange
-                                panAccumulator += panChange
-                                val centroidSize = event.calculateCentroidSize(useCurrent = false)
-                                val zoomMotion = abs(1f - zoomAccumulator) * centroidSize
-                                val panMotion = panAccumulator.getDistance()
-                                if (activePointers >= 2 || zoomMotion > touchSlop || panMotion > touchSlop) {
-                                    pastTouchSlop = true
+                            // Two or more fingers always switch to pinch-to-zoom & pan cleanly
+                            if (activePointers >= 2 && drawingActive) {
+                                if (localStrokePoints.size >= 3) {
+                                    currentOnDraftStrokeComplete?.invoke(localStrokePoints.toList())
                                 }
+                                localStrokePoints.clear()
+                                activeBrushStroke = emptyList()
+                                activeBrushFingerPos = null
+                                drawingActive = false
+                                pastTouchSlop = true
                             }
 
-                            if (pastTouchSlop) {
-                                val centroid = event.calculateCentroid(useCurrent = false)
-                                val hasTransform = zoomChange != 1f || panChange != Offset.Zero
-                                if (hasTransform) {
-                                    userHasPanned = true
-                                    val oldZoom = zoomLevel
-                                    if (zoomChange != 1f && centroid != Offset.Unspecified) {
-                                        val newZoom = (oldZoom + ln(zoomChange.toDouble()) / ln(2.0))
-                                            .coerceIn(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL)
-                                        val curWX = lonToWorldX(centerLng, oldZoom, tilePxDouble)
-                                        val curWY = latToWorldY(centerLat, oldZoom, tilePxDouble)
-                                        val focusWX = curWX + (centroid.x - size.width / 2f)
-                                        val focusWY = curWY + (centroid.y - size.height / 2f)
-                                        val focusLng = worldXToLon(focusWX, oldZoom, tilePxDouble)
-                                        val focusLat = worldYToLat(focusWY, oldZoom, tilePxDouble)
-
-                                        val newFocusWX = lonToWorldX(focusLng, newZoom, tilePxDouble)
-                                        val newFocusWY = latToWorldY(focusLat, newZoom, tilePxDouble)
-                                        val newCenterWX = newFocusWX - (centroid.x - size.width / 2f) - panChange.x
-                                        val newCenterWY = newFocusWY - (centroid.y - size.height / 2f) - panChange.y
-
-                                        zoomLevel = newZoom
-                                        centerLng = worldXToLon(newCenterWX, newZoom, tilePxDouble)
-                                        centerLat = worldYToLat(newCenterWY, newZoom, tilePxDouble).coerceIn(-85.0, 85.0)
-                                    } else {
-                                        val curWX = lonToWorldX(centerLng, oldZoom, tilePxDouble) - panChange.x
-                                        val curWY = latToWorldY(centerLat, oldZoom, tilePxDouble) - panChange.y
-                                        centerLng = worldXToLon(curWX, oldZoom, tilePxDouble)
-                                        centerLat = worldYToLat(curWY, oldZoom, tilePxDouble).coerceIn(-85.0, 85.0)
+                            if (drawingActive) {
+                                val primary = event.changes.firstOrNull { it.pressed }
+                                if (primary != null) {
+                                    val pos = primary.position
+                                    activeBrushFingerPos = pos
+                                    val prev = lastRecordedScreenPos
+                                    if (prev == null || hypot((pos.x - prev.x).toDouble(), (pos.y - prev.y).toDouble()) >= 6.0) {
+                                        localStrokePoints.add(screenOffsetToLatLng(pos))
+                                        activeBrushStroke = localStrokePoints.toList()
+                                        lastRecordedScreenPos = pos
                                     }
-                                    event.changes.forEach {
-                                        if (it.positionChanged()) it.consume()
+                                    primary.consume()
+                                }
+                            } else {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+
+                                if (!pastTouchSlop) {
+                                    zoomAccumulator *= zoomChange
+                                    panAccumulator += panChange
+                                    val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                    val zoomMotion = abs(1f - zoomAccumulator) * centroidSize
+                                    val panMotion = panAccumulator.getDistance()
+                                    if (activePointers >= 2 || zoomMotion > touchSlop || panMotion > touchSlop) {
+                                        pastTouchSlop = true
                                     }
-                                } else if (activePointers >= 2) {
-                                    event.changes.forEach { it.consume() }
+                                }
+
+                                if (pastTouchSlop) {
+                                    val centroid = event.calculateCentroid(useCurrent = false)
+                                    val hasTransform = zoomChange != 1f || panChange != Offset.Zero
+                                    if (hasTransform) {
+                                        userHasPanned = true
+                                        val oldZoom = zoomLevel
+                                        if (zoomChange != 1f && centroid != Offset.Unspecified) {
+                                            val newZoom = (oldZoom + ln(zoomChange.toDouble()) / ln(2.0))
+                                                .coerceIn(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL)
+                                            val curWX = lonToWorldX(centerLng, oldZoom, tilePxDouble)
+                                            val curWY = latToWorldY(centerLat, oldZoom, tilePxDouble)
+                                            val focusWX = curWX + (centroid.x - size.width / 2f)
+                                            val focusWY = curWY + (centroid.y - size.height / 2f)
+                                            val focusLng = worldXToLon(focusWX, oldZoom, tilePxDouble)
+                                            val focusLat = worldYToLat(focusWY, oldZoom, tilePxDouble)
+
+                                            val newFocusWX = lonToWorldX(focusLng, newZoom, tilePxDouble)
+                                            val newFocusWY = latToWorldY(focusLat, newZoom, tilePxDouble)
+                                            val newCenterWX = newFocusWX - (centroid.x - size.width / 2f) - panChange.x
+                                            val newCenterWY = newFocusWY - (centroid.y - size.height / 2f) - panChange.y
+
+                                            zoomLevel = newZoom
+                                            centerLng = worldXToLon(newCenterWX, newZoom, tilePxDouble)
+                                            centerLat = worldYToLat(newCenterWY, newZoom, tilePxDouble).coerceIn(-85.0, 85.0)
+                                        } else {
+                                            val curWX = lonToWorldX(centerLng, oldZoom, tilePxDouble) - panChange.x
+                                            val curWY = latToWorldY(centerLat, oldZoom, tilePxDouble) - panChange.y
+                                            centerLng = worldXToLon(curWX, oldZoom, tilePxDouble)
+                                            centerLat = worldYToLat(curWY, oldZoom, tilePxDouble).coerceIn(-85.0, 85.0)
+                                        }
+                                        event.changes.forEach {
+                                            if (it.positionChanged()) it.consume()
+                                        }
+                                    } else if (activePointers >= 2) {
+                                        event.changes.forEach { it.consume() }
+                                    }
                                 }
                             }
                         } while (event.changes.any { it.pressed })
+
+                        if (drawingActive && localStrokePoints.isNotEmpty()) {
+                            currentOnDraftStrokeComplete?.invoke(localStrokePoints.toList())
+                        }
+                        activeBrushStroke = emptyList()
+                        activeBrushFingerPos = null
                     }
                 }
                 .pointerInput(pickerMode, tilePxDouble) {
@@ -587,6 +660,56 @@ fun InAppMapPreview(
                     x = (wx - centerWX + halfW).toFloat(),
                     y = (wy - centerWY + halfH).toFloat()
                 )
+            }
+
+            val metersPerPx = (40_075_016.686 * cos(Math.toRadians(renderLat)).coerceAtLeast(0.1)) /
+                (2.0.pow(zoomLevel) * tilePxDouble)
+
+            fun drawBrushZoneStrokes(
+                strokes: List<List<Pair<Double, Double>>>,
+                radiusMeters: Double,
+                washColor: Color,
+                coreColor: Color,
+                spineColor: Color
+            ) {
+                val radiusPx = (radiusMeters / metersPerPx).toFloat().coerceIn(10f, 640f)
+                val outerStroke = Stroke(
+                    width = radiusPx * 2f,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+                val innerStroke = Stroke(
+                    width = (radiusPx * 0.48f).coerceIn(6f, 24f),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+                val spineStroke = Stroke(
+                    width = 5f,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                    pathEffect = icyDashEffect
+                )
+
+                strokes.forEach { stroke ->
+                    if (stroke.isEmpty()) return@forEach
+                    if (stroke.size == 1) {
+                        val pt = toScreen(stroke.first().first, stroke.first().second)
+                        drawCircle(washColor, radius = radiusPx, center = pt)
+                        drawCircle(coreColor, radius = radiusPx, center = pt, style = Stroke(width = 3f, pathEffect = brushRingEffect))
+                        drawCircle(spineColor, radius = 6f, center = pt)
+                    } else {
+                        brushPath.reset()
+                        val firstPt = toScreen(stroke.first().first, stroke.first().second)
+                        brushPath.moveTo(firstPt.x, firstPt.y)
+                        for (idx in 1 until stroke.size) {
+                            val pt = toScreen(stroke[idx].first, stroke[idx].second)
+                            brushPath.lineTo(pt.x, pt.y)
+                        }
+                        drawPath(path = brushPath, color = washColor, style = outerStroke)
+                        drawPath(path = brushPath, color = coreColor, style = innerStroke)
+                        drawPath(path = brushPath, color = spineColor, style = spineStroke)
+                    }
+                }
             }
 
             // 1. Offline / backdrop topographic grid
@@ -626,26 +749,62 @@ fun InAppMapPreview(
                 }
             }
 
-            // 3. Draw blacklisted icy / blocked roads
+            // 3. Draw blacklisted icy / blocked roads & painted BRUSH territories
             icyRoads.forEach { road ->
-                val latA = road.latA
-                val lngA = road.lngA
-                val latB = road.latB
-                val lngB = road.lngB
-                if (road.isActive &&
-                    latA != null && lngA != null && latB != null && lngB != null &&
-                    AddressNormalizer.isValidCoordinatePair(latA, lngA) &&
-                    AddressNormalizer.isValidCoordinatePair(latB, lngB)
-                ) {
-                    val pA = toScreen(latA, lngA)
-                    val pB = toScreen(latB, lngB)
-                    drawLine(
-                        color = Color(0xFF0284C7),
-                        start = pA,
-                        end = pB,
-                        strokeWidth = 8f,
-                        cap = StrokeCap.Round,
-                        pathEffect = icyDashEffect
+                if (!road.isActive) return@forEach
+                val brushStrokes = if (road.zoneType == "BRUSH" || road.zonePointsJson.isNotBlank()) {
+                    RoadRoutingEngine.decodeBrushStrokes(road.zonePointsJson)
+                } else emptyList()
+
+                if (brushStrokes.isNotEmpty()) {
+                    drawBrushZoneStrokes(
+                        strokes = brushStrokes,
+                        radiusMeters = road.brushRadiusMeters,
+                        washColor = Color(0xFF0284C7).copy(alpha = 0.26f),
+                        coreColor = Color(0xFFDC2626).copy(alpha = 0.34f),
+                        spineColor = Color(0xFF0284C7)
+                    )
+                } else {
+                    val latA = road.latA
+                    val lngA = road.lngA
+                    val latB = road.latB
+                    val lngB = road.lngB
+                    if (latA != null && lngA != null && latB != null && lngB != null &&
+                        AddressNormalizer.isValidCoordinatePair(latA, lngA) &&
+                        AddressNormalizer.isValidCoordinatePair(latB, lngB)
+                    ) {
+                        val pA = toScreen(latA, lngA)
+                        val pB = toScreen(latB, lngB)
+                        drawLine(
+                            color = Color(0xFF0284C7),
+                            start = pA,
+                            end = pB,
+                            strokeWidth = 8f,
+                            cap = StrokeCap.Round,
+                            pathEffect = icyDashEffect
+                        )
+                    }
+                }
+            }
+
+            // 3b. Draw in-progress draft brush territories + active finger stroke
+            if (zoneDrawMode) {
+                if (draftBrushStrokes.isNotEmpty()) {
+                    drawBrushZoneStrokes(
+                        strokes = draftBrushStrokes,
+                        radiusMeters = brushRadiusMeters,
+                        washColor = Color(0xFFE11D48).copy(alpha = 0.28f),
+                        coreColor = Color(0xFF0284C7).copy(alpha = 0.42f),
+                        spineColor = Color(0xFFDC2626)
+                    )
+                }
+                if (activeBrushStroke.isNotEmpty()) {
+                    drawBrushZoneStrokes(
+                        strokes = listOf(activeBrushStroke),
+                        radiusMeters = brushRadiusMeters,
+                        washColor = Color(0xFFE11D48).copy(alpha = 0.32f),
+                        coreColor = Color(0xFFDC2626).copy(alpha = 0.50f),
+                        spineColor = Color.White
                     )
                 }
             }
@@ -753,6 +912,30 @@ fun InAppMapPreview(
                 drawCircle(Color.White, radius = 16f, center = pp)
                 drawCircle(Color(0xFFD97706), radius = 12f, center = pp)
             }
+
+            // 9. Live Brush Footprint Ring (follows finger while drawing or shows size preview at center)
+            if (zoneDrawMode) {
+                val brushPreviewRadiusPx = (brushRadiusMeters / metersPerPx).toFloat().coerceIn(10f, 640f)
+                val ringCenter = activeBrushFingerPos ?: Offset(halfW, halfH)
+                drawCircle(
+                    color = Color(0xFFE11D48).copy(alpha = if (activeBrushFingerPos != null) 0.22f else 0.12f),
+                    radius = brushPreviewRadiusPx,
+                    center = ringCenter
+                )
+                drawCircle(
+                    color = Color(0xFFDC2626),
+                    radius = brushPreviewRadiusPx,
+                    center = ringCenter,
+                    style = Stroke(width = 3f, pathEffect = brushRingEffect)
+                )
+                if (activeBrushFingerPos == null) {
+                    drawCircle(
+                        color = Color(0xFFDC2626).copy(alpha = 0.65f),
+                        radius = 4f,
+                        center = ringCenter
+                    )
+                }
+            }
         }
 
         // Top-left status pill
@@ -766,12 +949,17 @@ fun InAppMapPreview(
                 .padding(10.dp)
         ) {
             Text(
-                text = if (pickerMode) {
-                    "Tocca per pin • Pizzica zoom ($zoomDisplay)"
-                } else if (isOnline) {
-                    "Mappa • Zoom $zoomDisplay (pizzica)"
-                } else {
-                    "Mappa Offline • Zoom $zoomDisplay"
+                text = when {
+                    zoneDrawMode && isBrushToolActive ->
+                        "Pennello ${brushRadiusMeters.roundToInt()}m • Disegna con 1 dito"
+                    zoneDrawMode ->
+                        "Sposta / pizzica per navigare • Zoom $zoomDisplay"
+                    pickerMode ->
+                        "Tocca per pin • Pizzica zoom ($zoomDisplay)"
+                    isOnline ->
+                        "Mappa • Zoom $zoomDisplay (pizzica)"
+                    else ->
+                        "Mappa Offline • Zoom $zoomDisplay"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1049,6 +1237,319 @@ fun MapPinPickerDialog(
                             Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("OK, Conferma", fontSize = 14.sp, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BlockedZoneDrawDialog(
+    icyRoads: List<IcyRoadEntity>,
+    userLocation: UserCoordinates?,
+    isOnline: Boolean,
+    isDarkTheme: Boolean,
+    onCenterOnUserRequest: () -> Unit,
+    onSaveZone: (strokes: List<List<Pair<Double, Double>>>, brushRadiusMeters: Double, notes: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sfx = LocalWayStoneSound.current
+    val draftStrokes = remember { mutableStateListOf<List<Pair<Double, Double>>>() }
+    var isBrushToolActive by remember { mutableStateOf(true) }
+    var brushRadiusFloat by remember { mutableFloatStateOf(110f) }
+    var zoneNotes by remember { mutableStateOf("") }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 24.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 820.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Disegna zona da evitare",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Evidenzia strade o interi territori anche lontani da indirizzi.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("draw_zone_close_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        // Mode switcher + Undo / Clear bar
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isBrushToolActive) {
+                                Button(
+                                    onClick = {
+                                        sfx.playSfx(WayStoneSfx.SOFT_POP)
+                                        isBrushToolActive = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("draw_mode_brush_button")
+                                ) {
+                                    Icon(AppIcons.Brush, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Pennello", fontSize = 13.sp, softWrap = false, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        sfx.playSfx(WayStoneSfx.SOFT_POP)
+                                        isBrushToolActive = false
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("draw_mode_pan_button")
+                                ) {
+                                    Icon(AppIcons.PanTool, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Sposta", fontSize = 13.sp, softWrap = false)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        sfx.playSfx(WayStoneSfx.SOFT_POP)
+                                        isBrushToolActive = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("draw_mode_brush_button")
+                                ) {
+                                    Icon(AppIcons.Brush, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Pennello", fontSize = 13.sp, softWrap = false)
+                                }
+                                Button(
+                                    onClick = {
+                                        sfx.playSfx(WayStoneSfx.SOFT_POP)
+                                        isBrushToolActive = false
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("draw_mode_pan_button")
+                                ) {
+                                    Icon(AppIcons.PanTool, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Sposta", fontSize = 13.sp, softWrap = false, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            FilledTonalButton(
+                                onClick = {
+                                    if (draftStrokes.isNotEmpty()) {
+                                        sfx.playSfx(WayStoneSfx.SOFT_POP)
+                                        draftStrokes.removeAt(draftStrokes.lastIndex)
+                                    }
+                                },
+                                enabled = draftStrokes.isNotEmpty(),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("draw_zone_undo_button")
+                            ) {
+                                Icon(AppIcons.Undo, contentDescription = "Annulla ultimo tratto", modifier = Modifier.size(18.dp))
+                            }
+
+                            FilledTonalButton(
+                                onClick = {
+                                    if (draftStrokes.isNotEmpty()) {
+                                        sfx.playSfx(WayStoneSfx.SOFT_POP)
+                                        draftStrokes.clear()
+                                    }
+                                },
+                                enabled = draftStrokes.isNotEmpty(),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("draw_zone_clear_button")
+                            ) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Pulisci disegno", modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        // Interactive drawing map canvas
+                        InAppMapPreview(
+                            stops = emptyList(),
+                            icyRoads = icyRoads,
+                            startLat = null,
+                            startLng = null,
+                            endLat = null,
+                            endLng = null,
+                            userLocation = userLocation,
+                            isOnline = isOnline,
+                            isDarkTheme = isDarkTheme,
+                            onCenterOnUserRequest = onCenterOnUserRequest,
+                            zoneDrawMode = true,
+                            isBrushToolActive = isBrushToolActive,
+                            brushRadiusMeters = brushRadiusFloat.toDouble(),
+                            draftBrushStrokes = draftStrokes.toList(),
+                            onDraftStrokeComplete = { stroke ->
+                                if (stroke.isNotEmpty()) {
+                                    draftStrokes.add(stroke)
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(250.dp)
+                                .testTag("draw_zone_map_canvas")
+                        )
+
+                        // Adjustable Brush Size & Optional Name
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Dimensione pennello",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Raggio ${brushRadiusFloat.roundToInt()} m (${(brushRadiusFloat * 2).roundToInt()} m)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("draw_zone_brush_size_label")
+                            )
+                        }
+                        Slider(
+                            value = brushRadiusFloat,
+                            onValueChange = { brushRadiusFloat = it },
+                            valueRange = 30f..400f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("draw_zone_brush_slider")
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("30 m (vicolo)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("400 m (intera zona)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+
+                        androidx.compose.material3.OutlinedTextField(
+                            value = zoneNotes,
+                            onValueChange = { zoneNotes = it },
+                            label = { Text("Nome o motivo blocco (opzionale)") },
+                            placeholder = { Text("Es. Ghiaccio bosco, frana, ponte chiuso") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("draw_zone_notes_input")
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 18.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Text("Annulla", softWrap = false)
+                        }
+                        Button(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.DELIVERY_DING)
+                                onSaveZone(
+                                    draftStrokes.toList(),
+                                    brushRadiusFloat.toDouble(),
+                                    zoneNotes
+                                )
+                            },
+                            enabled = draftStrokes.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1.4f)
+                                .height(48.dp)
+                                .testTag("save_drawn_zone_button")
+                        ) {
+                            Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (draftStrokes.isEmpty()) "Disegna prima" else "Salva area (${draftStrokes.size})",
+                                fontSize = 14.sp,
+                                softWrap = false
+                            )
                         }
                     }
                 }

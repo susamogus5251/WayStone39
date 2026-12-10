@@ -53,13 +53,18 @@ jobs:
 
       - name: Build downloadable APK
         env:
-          KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SECRET_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           mkdir -p dist
-          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ] && [ -n "${{ secrets.STORE_PASSWORD }}" ] && [ -n "${{ secrets.KEY_PASSWORD }}" ]; then
-            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > my-upload-key.jks
+          unset KEYSTORE_PATH STORE_PASSWORD KEY_PASSWORD
+          if [ -n "${SECRET_KEYSTORE_BASE64}" ] && [ -n "${SECRET_STORE_PASSWORD}" ] && [ -n "${SECRET_KEY_PASSWORD}" ]; then
+            echo "${SECRET_KEYSTORE_BASE64}" | base64 -d > my-upload-key.jks
+            export KEYSTORE_PATH="${SECRET_KEYSTORE_PATH:-${GITHUB_WORKSPACE}/my-upload-key.jks}"
+            export STORE_PASSWORD="${SECRET_STORE_PASSWORD}"
+            export KEY_PASSWORD="${SECRET_KEY_PASSWORD}"
             ./gradlew :app:assembleRelease --no-daemon
             cp app/build/outputs/apk/release/app-release.apk "dist/WayStone39-v${{ steps.version.outputs.versionName }}-release.apk"
             cp app/build/outputs/apk/release/app-release.apk "dist/WayStone39-latest.apk"

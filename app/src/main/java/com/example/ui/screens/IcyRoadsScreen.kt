@@ -31,6 +31,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -51,6 +52,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.WayStoneViewModel
+import com.example.ui.components.AppIcons
+import com.example.ui.components.BlockedZoneDrawDialog
 import com.example.ui.components.CreditsWatermarkFooter
 import com.example.ui.components.WayStoneArtIcon
 import com.example.ui.components.WayStoneIcon
@@ -58,6 +61,7 @@ import com.example.ui.theme.LocalWayStoneColors
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
 import com.example.util.playSfx
+import kotlin.math.roundToInt
 
 @Composable
 fun IcyRoadsScreen(
@@ -65,6 +69,8 @@ fun IcyRoadsScreen(
     modifier: Modifier = Modifier
 ) {
     val icyRoads by viewModel.allIcyRoads.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
     val semantic = LocalWayStoneColors.current
     val sfx = LocalWayStoneSound.current
 
@@ -72,6 +78,7 @@ fun IcyRoadsScreen(
     var pointB by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var manualToggleForm by remember { mutableStateOf<Boolean?>(null) }
+    var showDrawDialog by remember { mutableStateOf(false) }
     val showAddForm = manualToggleForm ?: icyRoads.isEmpty()
 
     LazyColumn(
@@ -91,7 +98,7 @@ fun IcyRoadsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Tratti aggirati in automatico dal routing.",
+                        text = "Tratti e zone disegnate aggirati in automatico.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -115,6 +122,65 @@ fun IcyRoadsScreen(
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(if (showAddForm) "Chiudi" else "Nuovo", softWrap = false, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // Prominent Map-Drawing Territory Avoidance Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Brush,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Disegna territorio da evitare",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Evidenzia col pennello strade lontane da indirizzi.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                            showDrawDialog = true
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("open_draw_icy_zone_button")
+                    ) {
+                        Icon(AppIcons.MapIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Disegna", softWrap = false, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -149,7 +215,7 @@ fun IcyRoadsScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Aggiungi tratto bloccato / da evitare",
+                                    text = "Aggiungi tratto Da → A",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -212,6 +278,20 @@ fun IcyRoadsScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Aggiungi a Blacklist", softWrap = false, fontWeight = FontWeight.Bold)
                         }
+                        OutlinedButton(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                                showDrawDialog = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Icon(AppIcons.Brush, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Oppure disegna area su mappa", softWrap = false)
+                        }
                     }
                 }
             }
@@ -245,10 +325,10 @@ fun IcyRoadsScreen(
                     ) {
                         WayStoneArtIcon(icon = WayStoneIcon.GHIACCIO, contentDescription = null, modifier = Modifier.size(52.dp))
                         Spacer(Modifier.height(8.dp))
-                        Text("Nessun tratto bloccato", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Nessun blocco salvato", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Inserisci i tratti bloccati/da evitare da Punto A a Punto B.",
+                            text = "Disegna un'area sulla mappa oppure inserisci un tratto Da Punto A a Punto B.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -260,13 +340,14 @@ fun IcyRoadsScreen(
             item {
                 val activeCount = icyRoads.count { it.isActive }
                 Text(
-                    text = "Tratti salvati (${icyRoads.size} • $activeCount attivi)",
+                    text = "Blocchi salvati (${icyRoads.size} • $activeCount attivi)",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold
                 )
             }
             items(icyRoads, key = { it.id }, contentType = { "icy_road_card" }) { road ->
+                val isBrushZone = road.zoneType == "BRUSH" || road.zonePointsJson.isNotBlank()
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     shape = RoundedCornerShape(16.dp),
@@ -290,20 +371,35 @@ fun IcyRoadsScreen(
                                     else MaterialTheme.colorScheme.surfaceVariant
                                 )
                         ) {
-                            WayStoneArtIcon(
-                                icon = WayStoneIcon.GHIACCIO,
-                                contentDescription = null,
-                                modifier = Modifier.size(30.dp)
-                            )
+                            if (isBrushZone) {
+                                Icon(
+                                    imageVector = AppIcons.Brush,
+                                    contentDescription = null,
+                                    tint = if (road.isActive) semantic.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            } else {
+                                WayStoneArtIcon(
+                                    icon = WayStoneIcon.GHIACCIO,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${road.pointA} → ${road.pointB}",
+                                text = if (isBrushZone) road.pointA else "${road.pointA} → ${road.pointB}",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
-                            if (road.notes.isNotBlank()) {
+                            if (isBrushZone) {
+                                Text(
+                                    text = "Zona disegnata • raggio ${road.brushRadiusMeters.roundToInt()} m • ${road.pointB}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else if (road.notes.isNotBlank()) {
                                 Text(
                                     text = road.notes,
                                     style = MaterialTheme.typography.bodySmall,
@@ -327,7 +423,7 @@ fun IcyRoadsScreen(
                             onClick = { viewModel.deleteIcyRoad(road) },
                             modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Elimina tratto")
+                            Icon(Icons.Filled.Delete, contentDescription = "Elimina blocco")
                         }
                     }
                 }
@@ -335,5 +431,21 @@ fun IcyRoadsScreen(
         }
 
         item { CreditsWatermarkFooter() }
+    }
+
+    if (showDrawDialog) {
+        BlockedZoneDrawDialog(
+            icyRoads = icyRoads,
+            userLocation = userLocation,
+            isOnline = prefs.isOnlineMode,
+            isDarkTheme = prefs.isDarkMode,
+            onCenterOnUserRequest = { viewModel.refreshUserLocation() },
+            onSaveZone = { strokes, brushRadiusMeters, drawnNotes ->
+                viewModel.addDrawnIcyZone(strokes, brushRadiusMeters, drawnNotes)
+                showDrawDialog = false
+                manualToggleForm = false
+            },
+            onDismiss = { showDrawDialog = false }
+        )
     }
 }

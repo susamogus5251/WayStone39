@@ -123,6 +123,62 @@ object RoadRoutingEngine {
         }
     }
 
+    fun encodeBrushStrokes(strokes: List<List<Pair<Double, Double>>>): String {
+        val cleaned = strokes.mapNotNull { stroke ->
+            val pts = stroke.filter { (lat, lng) ->
+                lat.isFinite() && lng.isFinite() && abs(lat) <= 85.1 && abs(lng) <= 180.0
+            }
+            if (pts.isEmpty()) null else pts
+        }
+        if (cleaned.isEmpty()) return ""
+        val root = JSONArray()
+        for (stroke in cleaned) {
+            val arr = JSONArray()
+            for ((lat, lng) in stroke) {
+                arr.put(JSONArray().put(lat).put(lng))
+            }
+            root.put(arr)
+        }
+        return root.toString()
+    }
+
+    fun decodeBrushStrokes(json: String): List<List<Pair<Double, Double>>> {
+        if (json.isBlank()) return emptyList()
+        return try {
+            val root = JSONArray(json)
+            buildList {
+                for (sIdx in 0 until root.length()) {
+                    val strokeArr = root.optJSONArray(sIdx) ?: continue
+                    val stroke = buildList {
+                        for (pIdx in 0 until strokeArr.length()) {
+                            val pair = strokeArr.optJSONArray(pIdx) ?: continue
+                            if (pair.length() >= 2) {
+                                val lat = pair.optDouble(0)
+                                val lng = pair.optDouble(1)
+                                if (lat.isFinite() && lng.isFinite() && abs(lat) <= 85.1 && abs(lng) <= 180.0) {
+                                    add(lat to lng)
+                                }
+                            }
+                        }
+                    }
+                    if (stroke.isNotEmpty()) add(stroke)
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun brushRadiusKm(road: IcyRoadEntity): Double =
+        (road.brushRadiusMeters.takeIf { it.isFinite() } ?: 90.0).coerceIn(20.0, 600.0) / 1000.0
+
+    fun hasResolvableGeometry(road: IcyRoadEntity): Boolean {
+        if (road.zonePointsJson.isNotBlank() && decodeBrushStrokes(road.zonePointsJson).any { it.isNotEmpty() }) {
+            return true
+        }
+        return road.latA != null && road.lngA != null && road.latB != null && road.lngB != null
+    }
+
     /**
      * Decodes OSRM / Google Encoded Polyline (precision 1e5).
      * ~6-8x smaller cellular payload than GeoJSON coordinates.
@@ -264,6 +320,38 @@ object RoadRoutingEngine {
         proximityKm: Double = 0.16
     ): Boolean {
         if (!road.isActive) return false
+        val brushStrokes = if (road.zoneType == "BRUSH" || road.zonePointsJson.isNotBlank()) {
+            decodeBrushStrokes(road.zonePointsJson)
+        } else emptyList()
+
+        if (brushStrokes.isNotEmpty()) {
+            val hitRadiusKm = maxOf(proximityKm, brushRadiusKm(road))
+            for (stroke in brushStrokes) {
+                if (stroke.size == 1) {
+                    val pt = stroke.first()
+                    if (pointToSegmentDistanceKm(pt.first, pt.second, lat1, lng1, lat2, lng2) <= hitRadiusKm) {
+                        return true
+                    }
+                } else {
+                    for (k in 0 until stroke.size - 1) {
+                        val a = stroke[k]
+                        val b = stroke[k + 1]
+                        if (segmentsIntersect(lat1, lng1, lat2, lng2, a.first, a.second, b.first, b.second)) {
+                            return true
+                        }
+                        val minDist = minOf(
+                            pointToSegmentDistanceKm(a.first, a.second, lat1, lng1, lat2, lng2),
+                            pointToSegmentDistanceKm(b.first, b.second, lat1, lng1, lat2, lng2),
+                            pointToSegmentDistanceKm(lat1, lng1, a.first, a.second, b.first, b.second),
+                            pointToSegmentDistanceKm(lat2, lng2, a.first, a.second, b.first, b.second)
+                        )
+                        if (minDist <= hitRadiusKm) return true
+                    }
+                }
+            }
+            return false
+        }
+
         val aLat = road.latA ?: return false
         val aLng = road.lngA ?: return false
         val bLat = road.latB ?: return false
@@ -282,6 +370,34 @@ object RoadRoutingEngine {
         val addrLower = stop.address.lowercase(Locale.ITALIAN)
         for (road in icyRoads) {
             if (!road.isActive) continue
+            val brushStrokes = if (road.zoneType == "BRUSH" || road.zonePointsJson.isNotBlank()) {
+                decodeBrushStrokes(road.zonePointsJson)
+            } else emptyList()
+
+            if (brushStrokes.isNotEmpty()) {
+                val sLat = stop.latitude
+                val sLng = stop.longitude
+                if (sLat != null && sLng != null) {
+                    val thresholdKm = brushRadiusKm(road) + 0.04
+                    val insideBrush = brushStrokes.any { stroke ->
+                        if (stroke.size == 1) {
+                            haversineKm(sLat, sLng, stroke.first().first, stroke.first().second) <= thresholdKm
+                        } else {
+                            (0 until stroke.size - 1).any { idx ->
+                                val a = stroke[idx]
+                                val b = stroke[idx + 1]
+                                pointToSegmentDistanceKm(sLat, sLng, a.first, a.second, b.first, b.second) <= thresholdKm
+                            }
+                        }
+                    }
+                    if (insideBrush) {
+                        val label = road.notes.ifBlank { road.pointA }
+                        return "Attenzione zona bloccata/da evitare: $label"
+                    }
+                }
+                continue
+            }
+
             val a = road.pointA.lowercase(Locale.ITALIAN)
             val b = road.pointB.lowercase(Locale.ITALIAN)
             val nameMatch = (a.length >= 4 && a in addrLower) || (b.length >= 4 && b in addrLower)
@@ -307,7 +423,7 @@ object RoadRoutingEngine {
     ): Array<DoubleArray> {
         val n = points.size
         val matrix = Array(n) { DoubleArray(n) }
-        val activeIcy = icyRoads.filter { it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null }
+        val activeIcy = icyRoads.filter { it.isActive && hasResolvableGeometry(it) }
         for (i in 0 until n) {
             val (lat1, lng1) = points[i]
             for (j in 0 until n) {
@@ -336,7 +452,7 @@ object RoadRoutingEngine {
     ): Array<DoubleArray> {
         val n = points.size
         val matrix = Array(n) { DoubleArray(n) }
-        val activeIcy = icyRoads.filter { it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null }
+        val activeIcy = icyRoads.filter { it.isActive && hasResolvableGeometry(it) }
         for (i in 0 until n) {
             val (lat1, lng1) = points[i]
             for (j in 0 until n) {
@@ -655,9 +771,7 @@ object RoadRoutingEngine {
         context: Context? = null
     ): List<Pair<Double, Double>> {
         if (waypoints.size < 2) return waypoints
-        val activeIcy = icyRoads.filter {
-            it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null
-        }
+        val activeIcy = icyRoads.filter { it.isActive && hasResolvableGeometry(it) }
         // Check if exact sequence + active icy state was previously cached from OSRM
         getCachedOsrmRoute(context, waypoints, activeIcy)?.let { cached ->
             if (cached.polyline.size >= 2) return cached.polyline
@@ -684,14 +798,69 @@ object RoadRoutingEngine {
     }
 
     /**
-     * Evaluates detours past BOTH ends of the blocked segment (plus a perpendicular mid-offset if needed)
-     * and returns the shortest non-intersecting detour waypoint.
+     * Evaluates detours past BOTH ends of a blocked segment or around a painted BRUSH territory
+     * perimeter, returning the shortest non-conflicting detour waypoint.
      */
     private fun computeDetourAroundBlockedRoad(
         p1: Pair<Double, Double>,
         p2: Pair<Double, Double>,
         road: IcyRoadEntity
     ): Pair<Double, Double>? {
+        val brushStrokes = if (road.zoneType == "BRUSH" || road.zonePointsJson.isNotBlank()) {
+            decodeBrushStrokes(road.zonePointsJson)
+        } else emptyList()
+
+        if (brushStrokes.isNotEmpty()) {
+            val allPts = brushStrokes.flatten()
+            if (allPts.isEmpty()) return null
+            val minLat = allPts.minOf { it.first }
+            val maxLat = allPts.maxOf { it.first }
+            val minLng = allPts.minOf { it.second }
+            val maxLng = allPts.maxOf { it.second }
+            val cLat = (minLat + maxLat) / 2.0
+            val cLng = (minLng + maxLng) / 2.0
+            val cosLat = cos(Math.toRadians(cLat)).coerceAtLeast(0.2)
+            val radiusKm = brushRadiusKm(road)
+            val clearanceKm = radiusKm + 0.18
+            val dLat = clearanceKm / 111.32
+            val dLng = clearanceKm / (111.32 * cosLat)
+
+            val outerN = (maxLat + dLat) to cLng
+            val outerS = (minLat - dLat) to cLng
+            val outerE = cLat to (maxLng + dLng)
+            val outerW = cLat to (minLng - dLng)
+            val outerNE = (maxLat + dLat) to (maxLng + dLng)
+            val outerNW = (maxLat + dLat) to (minLng - dLng)
+            val outerSE = (minLat - dLat) to (maxLng + dLng)
+            val outerSW = (minLat - dLat) to (minLng - dLng)
+
+            val segDLat = p2.first - p1.first
+            val segDLng = p2.second - p1.second
+            val segMag = hypot(segDLat, segDLng).coerceAtLeast(1e-5)
+            val perpOffset = ((maxOf(maxLat - minLat, maxLng - minLng) / 2.0) + maxOf(dLat, dLng))
+            val midLat = (p1.first + p2.first) / 2.0
+            val midLng = (p1.second + p2.second) / 2.0
+            val perp1 = (midLat - (segDLng / segMag) * perpOffset) to (midLng + (segDLat / segMag) * perpOffset)
+            val perp2 = (midLat + (segDLng / segMag) * perpOffset) to (midLng - (segDLat / segMag) * perpOffset)
+
+            val candidates = listOf(outerN, outerS, outerE, outerW, outerNE, outerNW, outerSE, outerSW, perp1, perp2)
+            var bestCand: Pair<Double, Double>? = null
+            var bestScore = Double.POSITIVE_INFINITY
+            val checkRadiusKm = (radiusKm * 0.92).coerceAtLeast(0.03)
+            for (cand in candidates) {
+                val leg1Bad = segmentConflictsWithIcyRoad(p1.first, p1.second, cand.first, cand.second, road, proximityKm = checkRadiusKm)
+                val leg2Bad = segmentConflictsWithIcyRoad(cand.first, cand.second, p2.first, p2.second, road, proximityKm = checkRadiusKm)
+                val totalLen = manhattanRoadKm(p1.first, p1.second, cand.first, cand.second) +
+                    manhattanRoadKm(cand.first, cand.second, p2.first, p2.second)
+                val score = totalLen + (if (leg1Bad || leg2Bad) 50.0 else 0.0)
+                if (score < bestScore) {
+                    bestScore = score
+                    bestCand = cand
+                }
+            }
+            return bestCand
+        }
+
         val aLat = road.latA ?: return null
         val aLng = road.lngA ?: return null
         val bLat = road.latB ?: return null
@@ -789,9 +958,7 @@ object RoadRoutingEngine {
         context: Context? = null
     ): OsrmRouteResult? {
         if (waypoints.size < 2) return null
-        val activeIcy = icyRoads.filter {
-            it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null
-        }
+        val activeIcy = icyRoads.filter { it.isActive && hasResolvableGeometry(it) }
 
         // Cache hit: zero network bandwidth & instant response!
         getCachedOsrmRoute(context, waypoints, activeIcy)?.let { cached ->
@@ -971,10 +1138,14 @@ object RoadRoutingEngine {
             String.format(Locale.US, "%.4f,%.4f", lat, lng)
         }
         val icyStr = activeIcy
-            .filter { it.isActive && it.latA != null && it.lngA != null && it.latB != null && it.lngB != null }
+            .filter { it.isActive && hasResolvableGeometry(it) }
             .sortedBy { it.id }
             .joinToString("|") {
-                String.format(Locale.US, "%.3f,%.3f-%.3f,%.3f", it.latA, it.lngA, it.latB, it.lngB)
+                if (it.zoneType == "BRUSH" || it.zonePointsJson.isNotBlank()) {
+                    "B:${it.brushRadiusMeters.toInt()}:${it.zonePointsJson.hashCode()}"
+                } else {
+                    String.format(Locale.US, "S:%.3f,%.3f-%.3f,%.3f", it.latA, it.lngA, it.latB, it.lngB)
+                }
             }
         val raw = if (icyStr.isEmpty()) wpStr else "$wpStr#$icyStr"
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())

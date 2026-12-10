@@ -109,7 +109,10 @@ data class IcyRoadEntity(
     val latB: Double? = null,
     val lngB: Double? = null,
     val isActive: Boolean = true,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val zoneType: String = "SEGMENT", // "SEGMENT" or "BRUSH"
+    val brushRadiusMeters: Double = 90.0,
+    val zonePointsJson: String = ""
 )
 
 @Entity(

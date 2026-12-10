@@ -3777,6 +3777,53 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun addDrawnIcyZone(
+        strokes: List<List<Pair<Double, Double>>>,
+        brushRadiusMeters: Double,
+        notes: String
+    ) {
+        val cleaned = strokes.mapNotNull { stroke ->
+            val pts = stroke.filter { (lat, lng) ->
+                AddressNormalizer.isValidCoordinatePair(lat, lng)
+            }
+            if (pts.isEmpty()) null else pts
+        }
+        if (cleaned.isEmpty()) return
+
+        val allPts = cleaned.flatten()
+        val firstPt = allPts.first()
+        val lastPt = allPts.last()
+        val clampedRadius = brushRadiusMeters.coerceIn(30.0, 400.0)
+        val encodedJson = RoadRoutingEngine.encodeBrushStrokes(cleaned)
+        if (encodedJson.isBlank()) return
+
+        val label = notes.trim().ifBlank {
+            "Area mappa (${clampedRadius.toInt()} m)"
+        }
+        val subtitle = "Disegnata (${allPts.size} punti)"
+
+        viewModelScope.launch {
+            repository.insertIcyRoad(
+                IcyRoadEntity(
+                    pointA = label,
+                    pointB = subtitle,
+                    notes = notes.trim(),
+                    latA = firstPt.first,
+                    lngA = firstPt.second,
+                    latB = lastPt.first,
+                    lngB = lastPt.second,
+                    isActive = true,
+                    zoneType = "BRUSH",
+                    brushRadiusMeters = clampedRadius,
+                    zonePointsJson = encodedJson
+                )
+            )
+            _actionState.value = AsyncActionState.Success(
+                "Zona bloccata salvata (pennello ${clampedRadius.toInt()} m)."
+            )
+        }
+    }
+
     fun toggleIcyRoadActive(road: IcyRoadEntity) {
         viewModelScope.launch {
             repository.updateIcyRoad(road.copy(isActive = !road.isActive))

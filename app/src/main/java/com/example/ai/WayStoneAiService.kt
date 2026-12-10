@@ -1462,7 +1462,7 @@ class WayStoneAiService {
 
             val icyJobs = icyRoads.map { road ->
                 async {
-                    if (!road.isActive || (road.latA != null && road.lngA != null && road.latB != null && road.lngB != null)) {
+                    if (!road.isActive || RoadRoutingEngine.hasResolvableGeometry(road)) {
                         road
                     } else {
                         val a = if (road.latA == null || road.lngA == null) {

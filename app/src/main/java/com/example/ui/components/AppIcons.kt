@@ -123,6 +123,55 @@ object AppIcons {
         }
     }
 
+    val Brush: ImageVector by lazy {
+        icon("Brush") {
+            moveTo(7f, 14f)
+            curveTo(5.34f, 14f, 4f, 15.34f, 4f, 17f)
+            curveTo(4f, 18.31f, 2.84f, 19f, 2f, 19f)
+            curveTo(2.92f, 20.22f, 4.49f, 21f, 6f, 21f)
+            curveTo(8.21f, 21f, 10f, 19.21f, 10f, 17f)
+            curveTo(10f, 15.34f, 8.66f, 14f, 7f, 14f)
+            close()
+            moveTo(20.71f, 4.63f)
+            lineTo(19.37f, 3.29f)
+            curveTo(18.98f, 2.9f, 18.35f, 2.9f, 17.96f, 3.29f)
+            lineTo(9f, 12.25f)
+            lineTo(11.75f, 15f)
+            lineTo(20.71f, 6.04f)
+            curveTo(21.1f, 5.65f, 21.1f, 5.02f, 20.71f, 4.63f)
+            close()
+        }
+    }
+
+    val MapIcon: ImageVector by lazy {
+        icon("MapIcon") {
+            moveTo(20.5f, 3f); lineTo(20.34f, 3.03f); lineTo(15f, 5.1f); lineTo(9f, 3f)
+            lineTo(3.36f, 4.9f); curveTo(3.15f, 4.97f, 3f, 5.15f, 3f, 5.38f); verticalLineTo(20.5f)
+            curveTo(3f, 20.78f, 3.22f, 21f, 3.5f, 21f); lineTo(3.66f, 20.97f); lineTo(9f, 18.9f)
+            lineTo(15f, 21f); lineTo(20.64f, 19.1f); curveTo(20.85f, 19.03f, 21f, 18.85f, 21f, 18.62f)
+            verticalLineTo(3.5f); curveTo(21f, 3.22f, 20.78f, 3f, 20.5f, 3f); close()
+            moveTo(15f, 19f); lineTo(9f, 16.89f); verticalLineTo(5f); lineTo(15f, 7.11f); verticalLineTo(19f); close()
+        }
+    }
+
+    val PanTool: ImageVector by lazy {
+        icon("PanTool") {
+            moveTo(23f, 5.5f); verticalLineTo(20f)
+            curveTo(23f, 22.21f, 21.21f, 24f, 19f, 24f); horizontalLineTo(11.7f)
+            curveTo(10.62f, 24f, 9.6f, 23.57f, 8.84f, 22.8f); lineTo(1f, 14.83f)
+            curveTo(1f, 14.83f, 2.26f, 13.6f, 2.3f, 13.58f); curveTo(2.52f, 13.39f, 2.8f, 13.28f, 3.1f, 13.28f)
+            curveTo(3.32f, 13.28f, 3.53f, 13.34f, 3.72f, 13.44f); curveTo(3.75f, 13.45f, 8f, 15.88f, 8f, 15.88f)
+            verticalLineTo(4f); curveTo(8f, 3.17f, 8.67f, 2.5f, 9.5f, 2.5f)
+            curveTo(10.33f, 2.5f, 11f, 3.17f, 11f, 4f); verticalLineTo(11f); horizontalLineTo(12f)
+            verticalLineTo(1.5f); curveTo(12f, 0.67f, 12.67f, 0f, 13.5f, 0f)
+            curveTo(14.33f, 0f, 15f, 0.67f, 15f, 1.5f); verticalLineTo(11f); horizontalLineTo(16f)
+            verticalLineTo(2.5f); curveTo(16f, 1.67f, 16.67f, 1f, 17.5f, 1f)
+            curveTo(18.33f, 1f, 19f, 1.67f, 19f, 2.5f); verticalLineTo(11f); horizontalLineTo(20f)
+            verticalLineTo(5.5f); curveTo(20f, 4.67f, 20.67f, 4f, 21.5f, 4f)
+            curveTo(22.33f, 4f, 23f, 4.67f, 23f, 5.5f); close()
+        }
+    }
+
     val CloudOff: ImageVector by lazy {
         icon("CloudOff") {
             moveTo(19.35f, 10.04f); curveTo(18.67f, 6.59f, 15.64f, 4f, 12f, 4f)
