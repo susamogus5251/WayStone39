@@ -36,6 +36,7 @@ data class UserPreferences(
     val preferredNavEngine: String = "GOOGLE_MAPS", // "GOOGLE_MAPS" or "IN_APP" (solo lista)
     val floatingOverlayEnabled: Boolean = true,
     val useAiScan: Boolean = true,
+    val autoAiFallbackOnMissingAddress: Boolean = false,
     val autoUpdateEnabled: Boolean = true,
     val updateFrequencyHours: Int = 24,
     val updateCheckHour: Int = 8,
@@ -62,6 +63,7 @@ class PreferencesRepository(private val context: Context) {
         val PREFERRED_NAV_ENGINE = stringPreferencesKey("preferred_nav_engine")
         val FLOATING_OVERLAY_ENABLED = booleanPreferencesKey("floating_overlay_enabled")
         val USE_AI_SCAN = booleanPreferencesKey("use_ai_scan")
+        val AUTO_AI_FALLBACK_ON_MISSING_ADDRESS = booleanPreferencesKey("auto_ai_fallback_on_missing_address")
         val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
         val UPDATE_FREQUENCY_HOURS = intPreferencesKey("update_frequency_hours")
         val UPDATE_CHECK_HOUR = intPreferencesKey("update_check_hour")
@@ -91,6 +93,7 @@ class PreferencesRepository(private val context: Context) {
             preferredNavEngine = prefs[Keys.PREFERRED_NAV_ENGINE] ?: "GOOGLE_MAPS",
             floatingOverlayEnabled = prefs[Keys.FLOATING_OVERLAY_ENABLED] ?: true,
             useAiScan = prefs[Keys.USE_AI_SCAN] ?: true,
+            autoAiFallbackOnMissingAddress = prefs[Keys.AUTO_AI_FALLBACK_ON_MISSING_ADDRESS] ?: false,
             autoUpdateEnabled = prefs[Keys.AUTO_UPDATE_ENABLED] ?: true,
             updateFrequencyHours = prefs[Keys.UPDATE_FREQUENCY_HOURS] ?: 24,
             updateCheckHour = prefs[Keys.UPDATE_CHECK_HOUR] ?: 8,
@@ -141,6 +144,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setUseAiScan(enabled: Boolean) {
         context.dataStore.edit { it[Keys.USE_AI_SCAN] = enabled }
+    }
+
+    suspend fun setAutoAiFallbackOnMissingAddress(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_AI_FALLBACK_ON_MISSING_ADDRESS] = enabled }
     }
 
     suspend fun setDarkMode(enabled: Boolean) {

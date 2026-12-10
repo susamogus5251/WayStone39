@@ -54,7 +54,8 @@ data class DeliveryStopEntity(
     val mapsSourceTitle: String = "",
     val iceWarning: String = "",
     val notes: String = "",
-    val scanImagePath: String = ""
+    val scanImagePath: String = "",
+    val needsAiRecheck: Boolean = false
 )
 
 @Entity(

@@ -298,17 +298,19 @@ class WayStoneAiService {
         bitmap: Bitmap? = null,
         responseSchema: JSONObject? = null,
         maxOutputTokens: Int = 512,
-        primaryThinkingBudget: Int = 256
+        primaryThinkingBudget: Int = 256,
+        imageMaxDim: Int = 768,
+        jpegQuality: Int = 82
     ): String {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) throw MissingPersonalAiKeyException()
 
         val imageBase64: String? = if (bitmap != null) {
             withContext(Dispatchers.Default) {
-                val scaled = scaleBitmapIfNeeded(bitmap, maxDim = 768)
+                val scaled = scaleBitmapIfNeeded(bitmap, maxDim = imageMaxDim)
                 try {
                     val out = ByteArrayOutputStream()
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                    scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
                     Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                 } finally {
                     if (scaled !== bitmap && !scaled.isRecycled) {
@@ -448,6 +450,119 @@ class WayStoneAiService {
         }
         val obj = extractJsonObject(jsonText)
             ?: throw IllegalStateException("Formato risposta AI non valido.")
+        val rawCode = obj.optString("code39", "").uppercase(Locale.ROOT).trim()
+        val ambiguousArr = obj.optJSONArray("ambiguous") ?: JSONArray()
+        val ambiguousList = (0 until ambiguousArr.length()).mapNotNull { i ->
+            val item = ambiguousArr.optJSONObject(i) ?: return@mapNotNull null
+            val idx = item.optInt("index", -1)
+            val alts = item.optString("alternatives", "")
+            if (idx in rawCode.indices && alts.isNotBlank()) {
+                AmbiguousChar(idx, rawCode[idx], alts)
+            } else null
+        }
+
+        return postSanitizeScanResult(
+            LabelScanResult(
+                code39 = rawCode,
+                ambiguousChars = ambiguousList,
+                parcelType = obj.optString("parcelType", "PACCO").let {
+                    if (it == "RACCOMANDATA") "RACCOMANDATA" else "PACCO"
+                },
+                address = obj.optString("address", ""),
+                recipientName = obj.optString("recipientName", ""),
+                phoneNumber = obj.optString("phoneNumber", ""),
+                details = obj.optString("details", ""),
+                usedOnlineAi = true
+            )
+        )
+    }
+
+    /**
+     * Deep second-attempt AI analysis & correction pass:
+     * - When [bitmap] is present, sends higher-detail JPEG (1280px, quality 90) and deeper thinking (1024)
+     *   with diagnostic hints about what failed or remained unlocated in pass 1.
+     * - When [bitmap] is null (manual stop or stop without photo), normalizes and reconstructs
+     *   the Italian delivery address from text hints near [nearLat]/[nearLng].
+     */
+    suspend fun recheckLabelOrAddressWithAi(
+        bitmap: Bitmap?,
+        previousAddress: String = "",
+        previousRecipient: String = "",
+        previousPhone: String = "",
+        previousDetails: String = "",
+        previousCode39: String = "",
+        isUnlocatedOnMap: Boolean = true,
+        nearLat: Double? = null,
+        nearLng: Double? = null,
+        personalApiKey: String = ""
+    ): LabelScanResult {
+        if (personalApiKey.isBlank()) {
+            throw MissingPersonalAiKeyException()
+        }
+
+        val cleanPrevAddr = previousAddress.trim()
+            .takeUnless { AddressNormalizer.isPlaceholderAddress(it) }
+            .orEmpty()
+        val geoHint = if (nearLat != null && nearLng != null) {
+            "Zona operativa corrente: vicino lat=${String.format(Locale.US, "%.4f", nearLat)}, lng=${String.format(Locale.US, "%.4f", nearLng)}."
+        } else {
+            "Paese: Italia."
+        }
+        val prevContext = buildString {
+            if (cleanPrevAddr.isNotBlank()) append("Indirizzo precedente: \"$cleanPrevAddr\". ")
+            if (previousRecipient.isNotBlank()) append("Destinatario precedente: \"${previousRecipient.trim()}\". ")
+            if (previousPhone.isNotBlank()) append("Tel precedente: \"${previousPhone.trim()}\". ")
+            if (previousDetails.isNotBlank()) append("Note precedenti: \"${previousDetails.trim()}\". ")
+            if (previousCode39.isNotBlank() && previousCode39 != "0000000000000") {
+                append("Codice precedente: \"${previousCode39.trim()}\". ")
+            }
+        }.trim()
+
+        val failureDiagnosis = when {
+            bitmap != null && cleanPrevAddr.isBlank() ->
+                "DIAGNOSI: al primo tentativo (OCR o AI) NON è stato rilevato alcun indirizzo di consegna valido. Esamina l'intera foto ad alta risoluzione anche se ruotata, sbiadita o scritta in piccolo."
+            bitmap != null && isUnlocatedOnMap ->
+                "DIAGNOSI: l'indirizzo estratto al primo tentativo non è stato trovato su mappa. Ricontrolla lettera per lettera via/piazza/corso, numero civico, CAP (5 cifre) e comune nella foto per correggere refusi OCR o troncamenti."
+            bitmap != null ->
+                "DIAGNOSI: l'utente ha flaggato questa fermata per una verifica approfondita di indirizzo, destinatario, telefono e citofono dalla foto etichetta."
+            else ->
+                "DIAGNOSI: nessuna foto disponibile. Correggi errori di battitura/OCR, espandi abbreviazioni italiane (es. V.le->Viale, C.so->Corso, P.zza->Piazza), ricostruisci CAP/comune compatibile con la zona e separa eventuali note/citofono in details."
+        }
+
+        val prompt = buildString {
+            append("SECONDO TENTATIVO AI APPROFONDITO su etichetta corriere IT (JSON). ")
+            append(failureDiagnosis).append(' ')
+            append(geoHint).append(' ')
+            if (prevContext.isNotBlank()) {
+                append("Contesto precedente: ").append(prevContext).append(' ')
+            }
+            append(
+                "REGOLA CRITICA: estrai SOLO il vero DESTINATARIO finale (DEST/DESTINATARIO/CONSEGNA A/SHIP TO/DELIVER TO). " +
+                    "IGNORA COMPLETAMENTE mittente, reso, magazzino, filiale, hub, corriere, servizio clienti (MITTENTE/MITT/DA/FROM/SPEDITORE/RESO/RETURN/HUB/DEPOSITO). " +
+                    "address: indirizzo stradale italiano completo e geocodificabile su mappa (tipo via + nome via + civico + CAP + comune se visibili o deducibili senza inventare civici inesistenti); " +
+                    "code39: 13 car se visibili altrimenti conferma codice valido; " +
+                    "parcelType: RACCOMANDATA se Racc/A.R./Atti/AG else PACCO; " +
+                    "recipientName: SOLO nome destinatario; phoneNumber: SOLO tel destinatario; " +
+                    "details: SOLO note utili consegna (citofono, scala, piano, interno, cancello, contrassegno, orario)."
+            )
+        }
+
+        val jsonText = callPersonalGeminiJson(
+            apiKey = personalApiKey,
+            promptText = prompt,
+            bitmap = bitmap,
+            responseSchema = labelResponseSchemaJson,
+            maxOutputTokens = if (bitmap != null) 768 else 384,
+            primaryThinkingBudget = if (bitmap != null) 1024 else 512,
+            imageMaxDim = 1280,
+            jpegQuality = 90
+        )
+        if (jsonText.isBlank()) {
+            throw IllegalStateException("Risposta AI vuota al secondo tentativo.")
+        }
+        val obj = extractJsonObject(jsonText)
+            ?: throw IllegalStateException("Formato risposta AI non valido al secondo tentativo.")
+
         val rawCode = obj.optString("code39", "").uppercase(Locale.ROOT).trim()
         val ambiguousArr = obj.optJSONArray("ambiguous") ?: JSONArray()
         val ambiguousList = (0 until ambiguousArr.length()).mapNotNull { i ->

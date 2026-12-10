@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DeliveryHistoryEntity::class,
         LearnedAddressEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class WayStoneDatabase : RoomDatabase() {
@@ -85,6 +85,12 @@ abstract class WayStoneDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `delivery_stops` ADD COLUMN `needsAiRecheck` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): WayStoneDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -93,7 +99,7 @@ abstract class WayStoneDatabase : RoomDatabase() {
                     "waystone39.db"
                 )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

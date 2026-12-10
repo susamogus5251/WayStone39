@@ -391,6 +391,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     private var draftSyncJob: Job? = null
     private var batchScanJob: Job? = null
+    private var aiRecheckJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
     private val backgroundGeocodeSemaphore = Semaphore(2)
@@ -409,6 +410,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     private val _batchProgress = MutableStateFlow<BatchScanProgress?>(null)
     val batchProgress: StateFlow<BatchScanProgress?> = _batchProgress.asStateFlow()
+
+    private val _isRecheckingAi = MutableStateFlow(false)
+    val isRecheckingAi: StateFlow<Boolean> = _isRecheckingAi.asStateFlow()
+
+    private val _aiRecheckProgress = MutableStateFlow<BatchScanProgress?>(null)
+    val aiRecheckProgress: StateFlow<BatchScanProgress?> = _aiRecheckProgress.asStateFlow()
 
     private val _pendingContactSuggestion = MutableStateFlow<PendingContactSuggestion?>(null)
     val pendingContactSuggestion: StateFlow<PendingContactSuggestion?> = _pendingContactSuggestion.asStateFlow()
@@ -759,6 +766,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     fun setUseAiScan(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setUseAiScan(enabled)
+        }
+    }
+
+    fun setAutoAiFallbackOnMissingAddress(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setAutoAiFallbackOnMissingAddress(enabled)
         }
     }
 
@@ -1590,7 +1603,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             longitude = out.longitude,
                             isAddressFound = out.isAddressFound,
                             iceWarning = out.iceWarning,
-                            address = out.normalizedAddress ?: base.address
+                            address = out.normalizedAddress ?: base.address,
+                            needsAiRecheck = base.needsAiRecheck || !out.isAddressFound
                         )
                     } else base
                 }
@@ -1722,6 +1736,494 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             )
                         )
                     }
+                }
+            }
+        }
+    }
+
+    fun toggleStopAiRecheckFlag(stop: DeliveryStopEntity) {
+        viewModelScope.launch {
+            repository.toggleStopAiRecheckFlag(stop)
+        }
+    }
+
+    fun flagAllUnfoundStopsForAiRecheck() {
+        viewModelScope.launch {
+            val route = currentRoute.value ?: return@launch
+            val flagged = repository.flagUnfoundStopsForAiRecheck(route.id)
+            _actionState.value = if (flagged > 0) {
+                AsyncActionState.Success("$flagged fermate non trovate flaggate per ricontrollo AI.")
+            } else {
+                AsyncActionState.Success("Nessuna fermata senza indirizzo da flaggare.")
+            }
+        }
+    }
+
+    fun clearAllAiRecheckFlags() {
+        viewModelScope.launch {
+            val route = currentRoute.value ?: return@launch
+            repository.clearAllAiRecheckFlags(route.id)
+        }
+    }
+
+    private fun requireAiRecheckPrereqs(): String? {
+        val prefs = preferences.value
+        if (!isUserSignedIn.value) {
+            _showLoginRequiredDialog.value = true
+            _actionState.value = AsyncActionState.Error(
+                getApplication<Application>().getString(R.string.google_sign_in_message)
+            )
+            return null
+        }
+        if (!prefs.isOnlineMode) {
+            _actionState.value = AsyncActionState.Error(
+                "Attiva la modalità Online nel menu per usare il ricontrollo AI."
+            )
+            return null
+        }
+        val apiKey = effectivePersonalApiKey()
+        if (apiKey.isBlank()) {
+            _showPersonalKeyDialog.value = true
+            _actionState.value = AsyncActionState.Error(
+                "Configura la tua chiave Google AI Studio nel menu per avviare il ricontrollo AI."
+            )
+            return null
+        }
+        return apiKey
+    }
+
+    private suspend fun executeAiRecheckForStop(
+        stop: DeliveryStopEntity,
+        parcels: List<ScannedParcelEntity>,
+        apiKey: String
+    ): Boolean {
+        val appContext = getApplication<Application>()
+        val imagePath = stop.scanImagePath.ifBlank {
+            parcels.firstOrNull { it.scanImagePath.isNotBlank() }?.scanImagePath.orEmpty()
+        }
+        val bitmap: Bitmap? = if (imagePath.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                ScanImageStorage.decodeBoundedBitmap(imagePath, maxDim = 1440)
+            }
+        } else null
+
+        val primaryParcel = parcels.firstOrNull()
+        val prevAddress = stop.address.takeUnless { AddressNormalizer.isPlaceholderAddress(it) }.orEmpty()
+        val nearLat = stop.latitude ?: _userLocation.value?.latitude ?: currentRoute.value?.startLat
+        val nearLng = stop.longitude ?: _userLocation.value?.longitude ?: currentRoute.value?.startLng
+
+        val aiResult = try {
+            aiService.recheckLabelOrAddressWithAi(
+                bitmap = bitmap,
+                previousAddress = prevAddress,
+                previousRecipient = stop.recipientName.ifBlank { primaryParcel?.recipientName.orEmpty() },
+                previousPhone = stop.phoneNumber.ifBlank { primaryParcel?.phoneNumber.orEmpty() },
+                previousDetails = stop.notes.ifBlank { primaryParcel?.details.orEmpty() },
+                previousCode39 = primaryParcel?.code39.orEmpty(),
+                isUnlocatedOnMap = !stop.isAddressFound,
+                nearLat = nearLat,
+                nearLng = nearLng,
+                personalApiKey = apiKey
+            )
+        } finally {
+            if (bitmap != null && !bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+        }
+
+        val extractedAddr = aiResult.address.trim()
+        val candidateAddress = extractedAddr.takeIf {
+            it.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(it)
+        } ?: prevAddress
+        val hasCandidateAddress = candidateAddress.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(candidateAddress)
+
+        val learned = if (hasCandidateAddress) {
+            repository.findLearnedCoordinate(candidateAddress)
+        } else null
+
+        val coords: Pair<Double, Double>? = when {
+            learned != null -> learned.latitude to learned.longitude
+            hasCandidateAddress -> runCatching {
+                aiService.geocodeRoughCoordinates(
+                    context = appContext,
+                    address = candidateAddress,
+                    isOnline = true,
+                    nearLat = nearLat,
+                    nearLng = nearLng,
+                    personalApiKey = apiKey
+                )
+            }.getOrNull()
+            else -> null
+        }
+
+        val resolvedLat = coords?.first
+        val resolvedLng = coords?.second
+        val isNowFound = resolvedLat != null && resolvedLng != null && hasCandidateAddress
+        val addrChanged = hasCandidateAddress && !candidateAddress.equals(stop.address, ignoreCase = true)
+
+        val finalAddress = if (hasCandidateAddress) candidateAddress else stop.address
+        val finalRecipient = aiResult.recipientName.trim().ifBlank { stop.recipientName }
+        val finalPhone = aiResult.phoneNumber.trim().ifBlank { stop.phoneNumber }
+        val finalDetails = aiResult.details.trim().ifBlank { stop.notes }
+        val finalSourceTitle = when {
+            learned != null -> "LEARNED"
+            isNowFound -> "AI_RECHECK"
+            else -> stop.mapsSourceTitle
+        }
+
+        val updatedStop = stop.copy(
+            address = finalAddress,
+            recipientName = finalRecipient,
+            phoneNumber = finalPhone,
+            notes = finalDetails,
+            latitude = resolvedLat ?: stop.latitude,
+            longitude = resolvedLng ?: stop.longitude,
+            isAddressFound = isNowFound || (stop.isAddressFound && !addrChanged),
+            mapsSourceTitle = finalSourceTitle,
+            needsAiRecheck = !(isNowFound || addrChanged)
+        )
+        repository.updateStop(updatedStop)
+
+        parcels.forEach { parcel ->
+            val updatedCode = if ((parcel.code39.isBlank() || parcel.code39 == "0000000000000") &&
+                aiResult.code39.isNotBlank() && aiResult.code39 != "0000000000000"
+            ) {
+                aiResult.code39
+            } else parcel.code39
+            val updatedType = if (parcel.parcelType == "PACCO" && aiResult.parcelType == "RACCOMANDATA") {
+                "RACCOMANDATA"
+            } else parcel.parcelType
+            repository.updateParcel(
+                parcel.copy(
+                    code39 = updatedCode,
+                    parcelName = if (hasCandidateAddress) finalAddress else parcel.parcelName,
+                    parcelType = updatedType,
+                    inTrunk = if (updatedType == "RACCOMANDATA") false else parcel.inTrunk,
+                    recipientName = finalRecipient.ifBlank { parcel.recipientName },
+                    phoneNumber = finalPhone.ifBlank { parcel.phoneNumber },
+                    details = finalDetails.ifBlank { parcel.details }
+                )
+            )
+        }
+
+        if (isNowFound || addrChanged) {
+            _needsReoptimizeAfterFix.value = true
+        }
+        return isNowFound
+    }
+
+    fun recheckFlaggedStopsWithAi() {
+        val apiKey = requireAiRecheckPrereqs() ?: return
+        val route = currentRoute.value ?: return
+        val allStops = stopsWithParcels.value
+        val flaggedItems = allStops.filter { it.stop.needsAiRecheck }
+        if (flaggedItems.isEmpty()) {
+            _actionState.value = AsyncActionState.Error("Nessuna fermata flaggata per il ricontrollo AI.")
+            return
+        }
+
+        WayStoneCrashReporter.recordAction("Ricontrollo AI fermate flaggate (${flaggedItems.size})")
+        aiRecheckJob?.cancel()
+        aiRecheckJob = viewModelScope.launch {
+            _isRecheckingAi.value = true
+            val total = flaggedItems.size
+            _aiRecheckProgress.value = BatchScanProgress(processed = 0, total = total, failed = 0)
+            _actionState.value = AsyncActionState.Loading("Ricontrollo AI in corso (0/$total)...")
+
+            var resolved = 0
+            var unresolved = 0
+            try {
+                flaggedItems.forEachIndexed { idx, item ->
+                    if (!isActive) return@forEachIndexed
+                    val freshStop = repository.getStopById(item.stop.id) ?: item.stop
+                    val ok = try {
+                        executeAiRecheckForStop(freshStop, item.parcels, apiKey)
+                    } catch (e: MissingPersonalAiKeyException) {
+                        throw e
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = e.localizedMessage.orEmpty()
+                        if (msg.contains("Chiave Google AI Studio non valida", ignoreCase = true) ||
+                            msg.contains("Richiesta AI rifiutata (401)", ignoreCase = true) ||
+                            msg.contains("Richiesta AI rifiutata (403)", ignoreCase = true)
+                        ) {
+                            throw e
+                        }
+                        Log.w(TAG, "AI recheck failed for stop ${freshStop.id}", e)
+                        false
+                    }
+                    if (ok) resolved++ else unresolved++
+                    val done = idx + 1
+                    _aiRecheckProgress.value = BatchScanProgress(processed = done, total = total, failed = unresolved)
+                    _actionState.value = AsyncActionState.Loading("Ricontrollo AI: $done/$total...")
+                }
+
+                // Refresh route stops count summary cleanly
+                val currentStops = repository.getStopsForRouteOnce(route.id)
+                val remainingUnfound = currentStops.count { !it.isAddressFound }
+                _actionState.value = when {
+                    resolved > 0 && unresolved == 0 ->
+                        AsyncActionState.Success("Ricontrollo AI completato: $resolved fermate localizzate! Tocca 'Ottimizza'.")
+                    resolved > 0 ->
+                        AsyncActionState.Success("Ricontrollo AI: $resolved fermate risolte, $unresolved ancora da verificare ($remainingUnfound non trovate).")
+                    else ->
+                        AsyncActionState.Error("Ricontrollo AI completato: nessun nuovo indirizzo trovato su mappa ($unresolved fermate).")
+                }
+            } catch (e: MissingPersonalAiKeyException) {
+                _showPersonalKeyDialog.value = true
+                _actionState.value = AsyncActionState.Error(e.message ?: "Chiave Google AI Studio mancante.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionState.value = AsyncActionState.Error(
+                    e.localizedMessage ?: "Errore durante il ricontrollo AI delle fermate."
+                )
+            } finally {
+                if (aiRecheckJob === coroutineContext[Job]) {
+                    _isRecheckingAi.value = false
+                    _aiRecheckProgress.value = null
+                }
+            }
+        }
+    }
+
+    fun recheckSingleStopWithAi(stop: DeliveryStopEntity, parcels: List<ScannedParcelEntity>) {
+        val apiKey = requireAiRecheckPrereqs() ?: return
+        WayStoneCrashReporter.recordAction("Ricontrollo AI singola fermata")
+        aiRecheckJob?.cancel()
+        aiRecheckJob = viewModelScope.launch {
+            _isRecheckingAi.value = true
+            _actionState.value = AsyncActionState.Loading("2° tentativo AI in corso per '${stop.address}'...")
+            try {
+                val freshStop = repository.getStopById(stop.id) ?: stop
+                val ok = executeAiRecheckForStop(freshStop, parcels, apiKey)
+                _actionState.value = if (ok) {
+                    AsyncActionState.Success("2° tentativo AI riuscito: indirizzo aggiornato e localizzato!")
+                } else {
+                    AsyncActionState.Success("2° tentativo AI completato: verifica o posiziona su mappa se manca il civico.")
+                }
+            } catch (e: MissingPersonalAiKeyException) {
+                _showPersonalKeyDialog.value = true
+                _actionState.value = AsyncActionState.Error(e.message ?: "Chiave Google AI Studio mancante.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionState.value = AsyncActionState.Error(
+                    e.localizedMessage ?: "Errore durante il 2° tentativo AI."
+                )
+            } finally {
+                if (aiRecheckJob === coroutineContext[Job]) {
+                    _isRecheckingAi.value = false
+                }
+            }
+        }
+    }
+
+    fun retryScannerDraftWithAi() {
+        val apiKey = requireAiRecheckPrereqs() ?: return
+        val draft = _scannerDraft.value
+        if (draft.scanImagePath.isBlank() && draft.addressName.isBlank()) {
+            _actionState.value = AsyncActionState.Error("Scatta una foto o inserisci almeno un indirizzo prima del 2° tentativo AI.")
+            return
+        }
+        WayStoneCrashReporter.recordAction("2° tentativo AI in Editor CODE39")
+        aiRecheckJob?.cancel()
+        aiRecheckJob = viewModelScope.launch {
+            _isRecheckingAi.value = true
+            _actionState.value = AsyncActionState.Loading("2° tentativo AI su etichetta...")
+            var bitmap: Bitmap? = null
+            try {
+                bitmap = if (draft.scanImagePath.isNotBlank()) {
+                    withContext(Dispatchers.IO) {
+                        ScanImageStorage.decodeBoundedBitmap(draft.scanImagePath, maxDim = 1440)
+                    }
+                } else null
+                val nearLat = draft.manualLat ?: _userLocation.value?.latitude ?: currentRoute.value?.startLat
+                val nearLng = draft.manualLng ?: _userLocation.value?.longitude ?: currentRoute.value?.startLng
+                val aiRes = aiService.recheckLabelOrAddressWithAi(
+                    bitmap = bitmap,
+                    previousAddress = draft.addressName,
+                    previousRecipient = draft.recipientName,
+                    previousPhone = draft.phoneNumber,
+                    previousDetails = draft.details,
+                    previousCode39 = draft.code39,
+                    isUnlocatedOnMap = draft.manualLat == null || draft.addressName.isBlank(),
+                    nearLat = nearLat,
+                    nearLng = nearLng,
+                    personalApiKey = apiKey
+                )
+
+                val newAddress = aiRes.address.trim().takeIf {
+                    it.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(it)
+                } ?: draft.addressName
+                val hasValidAddress = newAddress.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(newAddress)
+                val coords = if (hasValidAddress) {
+                    repository.findLearnedCoordinate(newAddress)?.let { it.latitude to it.longitude }
+                        ?: runCatching {
+                            aiService.geocodeRoughCoordinates(
+                                context = getApplication(),
+                                address = newAddress,
+                                isOnline = true,
+                                nearLat = nearLat,
+                                nearLng = nearLng,
+                                personalApiKey = apiKey
+                            )
+                        }.getOrNull()
+                } else null
+
+                val updatedCode = aiRes.code39.takeIf { it.isNotBlank() && it != "0000000000000" } ?: draft.code39
+                val updatedDraft = draft.copy(
+                    code39 = updatedCode,
+                    addressName = newAddress,
+                    parcelType = if (draft.parcelType == "PACCO" && aiRes.parcelType == "RACCOMANDATA") "RACCOMANDATA" else draft.parcelType,
+                    inTrunk = if (aiRes.parcelType == "RACCOMANDATA") false else draft.inTrunk,
+                    recipientName = aiRes.recipientName.trim().ifBlank { draft.recipientName },
+                    phoneNumber = aiRes.phoneNumber.trim().ifBlank { draft.phoneNumber },
+                    details = aiRes.details.trim().ifBlank { draft.details },
+                    ambiguousChars = if (aiRes.ambiguousChars.isNotEmpty()) aiRes.ambiguousChars else draft.ambiguousChars,
+                    manualLat = coords?.first ?: draft.manualLat,
+                    manualLng = coords?.second ?: draft.manualLng
+                )
+                _scannerDraft.value = updatedDraft
+                _activeScanResult.value = aiRes
+                syncSavedDraftToDatabase(updatedDraft)
+                _actionState.value = when {
+                    hasValidAddress && coords != null ->
+                        AsyncActionState.Success("2° tentativo AI riuscito: '$newAddress' trovato e localizzato!")
+                    hasValidAddress ->
+                        AsyncActionState.Success("2° tentativo AI ha estratto '$newAddress'. Verifica se necessario.")
+                    else ->
+                        AsyncActionState.Error("Il 2° tentativo AI non ha trovato un indirizzo valido nell'etichetta.")
+                }
+            } catch (e: MissingPersonalAiKeyException) {
+                _showPersonalKeyDialog.value = true
+                _actionState.value = AsyncActionState.Error(e.message ?: "Chiave Google AI Studio mancante.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionState.value = AsyncActionState.Error(
+                    e.localizedMessage ?: "Errore durante il 2° tentativo AI."
+                )
+            } finally {
+                if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
+                if (aiRecheckJob === coroutineContext[Job]) {
+                    _isRecheckingAi.value = false
+                }
+            }
+        }
+    }
+
+    fun retryParcelWithAi(parcel: ScannedParcelEntity) {
+        val apiKey = requireAiRecheckPrereqs() ?: return
+        WayStoneCrashReporter.recordAction("2° tentativo AI su codice salvato")
+        aiRecheckJob?.cancel()
+        aiRecheckJob = viewModelScope.launch {
+            _isRecheckingAi.value = true
+            _actionState.value = AsyncActionState.Loading("2° tentativo AI su etichetta salvata...")
+            var bitmap: Bitmap? = null
+            try {
+                val freshParcel = repository.getParcelById(parcel.id) ?: parcel
+                bitmap = if (freshParcel.scanImagePath.isNotBlank()) {
+                    withContext(Dispatchers.IO) {
+                        ScanImageStorage.decodeBoundedBitmap(freshParcel.scanImagePath, maxDim = 1440)
+                    }
+                } else null
+                val nearLat = _userLocation.value?.latitude ?: currentRoute.value?.startLat
+                val nearLng = _userLocation.value?.longitude ?: currentRoute.value?.startLng
+                val prevAddr = freshParcel.parcelName.takeUnless { AddressNormalizer.isPlaceholderAddress(it) }.orEmpty()
+                val aiRes = aiService.recheckLabelOrAddressWithAi(
+                    bitmap = bitmap,
+                    previousAddress = prevAddr,
+                    previousRecipient = freshParcel.recipientName,
+                    previousPhone = freshParcel.phoneNumber,
+                    previousDetails = freshParcel.details,
+                    previousCode39 = freshParcel.code39,
+                    isUnlocatedOnMap = prevAddr.isBlank(),
+                    nearLat = nearLat,
+                    nearLng = nearLng,
+                    personalApiKey = apiKey
+                )
+                val newAddress = aiRes.address.trim().takeIf {
+                    it.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(it)
+                } ?: prevAddr
+                val hasValidAddress = newAddress.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(newAddress)
+                val coords = if (hasValidAddress) {
+                    repository.findLearnedCoordinate(newAddress)?.let { it.latitude to it.longitude }
+                        ?: runCatching {
+                            aiService.geocodeRoughCoordinates(
+                                context = getApplication(),
+                                address = newAddress,
+                                isOnline = true,
+                                nearLat = nearLat,
+                                nearLng = nearLng,
+                                personalApiKey = apiKey
+                            )
+                        }.getOrNull()
+                } else null
+
+                val updatedCode = aiRes.code39.takeIf { it.isNotBlank() && it != "0000000000000" } ?: freshParcel.code39
+                val updatedRecipient = aiRes.recipientName.trim().ifBlank { freshParcel.recipientName }
+                val updatedPhone = aiRes.phoneNumber.trim().ifBlank { freshParcel.phoneNumber }
+                val updatedDetails = aiRes.details.trim().ifBlank { freshParcel.details }
+                val updatedType = if (freshParcel.parcelType == "PACCO" && aiRes.parcelType == "RACCOMANDATA") {
+                    "RACCOMANDATA"
+                } else freshParcel.parcelType
+
+                repository.updateParcel(
+                    freshParcel.copy(
+                        code39 = updatedCode,
+                        parcelName = if (hasValidAddress) newAddress else freshParcel.parcelName,
+                        parcelType = updatedType,
+                        inTrunk = if (updatedType == "RACCOMANDATA") false else freshParcel.inTrunk,
+                        recipientName = updatedRecipient,
+                        phoneNumber = updatedPhone,
+                        details = updatedDetails
+                    )
+                )
+
+                val stopId = freshParcel.stopId
+                if (stopId != null) {
+                    val linkedStop = repository.getStopById(stopId)
+                    if (linkedStop != null) {
+                        val hasCoords = coords != null && hasValidAddress
+                        repository.updateStop(
+                            linkedStop.copy(
+                                address = if (hasValidAddress) newAddress else linkedStop.address,
+                                recipientName = updatedRecipient.ifBlank { linkedStop.recipientName },
+                                phoneNumber = updatedPhone.ifBlank { linkedStop.phoneNumber },
+                                notes = updatedDetails.ifBlank { linkedStop.notes },
+                                latitude = coords?.first ?: linkedStop.latitude,
+                                longitude = coords?.second ?: linkedStop.longitude,
+                                isAddressFound = hasCoords || linkedStop.isAddressFound,
+                                needsAiRecheck = !hasCoords
+                            )
+                        )
+                        if (hasCoords) _needsReoptimizeAfterFix.value = true
+                    }
+                }
+
+                _actionState.value = when {
+                    hasValidAddress && coords != null ->
+                        AsyncActionState.Success("2° tentativo AI riuscito: '$newAddress' aggiornato e localizzato.")
+                    hasValidAddress ->
+                        AsyncActionState.Success("2° tentativo AI ha estratto '$newAddress'.")
+                    else ->
+                        AsyncActionState.Error("2° tentativo AI completato, ma nessun indirizzo valido rilevato.")
+                }
+            } catch (e: MissingPersonalAiKeyException) {
+                _showPersonalKeyDialog.value = true
+                _actionState.value = AsyncActionState.Error(e.message ?: "Chiave Google AI Studio mancante.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionState.value = AsyncActionState.Error(
+                    e.localizedMessage ?: "Errore durante il 2° tentativo AI."
+                )
+            } finally {
+                if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
+                if (aiRecheckJob === coroutineContext[Job]) {
+                    _isRecheckingAi.value = false
                 }
             }
         }

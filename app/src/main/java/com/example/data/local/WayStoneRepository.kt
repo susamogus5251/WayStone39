@@ -117,7 +117,8 @@ class WayStoneRepository(
         mapsSourceUri: String = "",
         mapsSourceTitle: String = "",
         scanImagePath: String = "",
-        createParcelWhenNoCode: Boolean = false
+        createParcelWhenNoCode: Boolean = false,
+        needsAiRecheck: Boolean = false
     ): Long = db.withTransaction {
         val cleanAddress = address.trim()
         val isRealAddress = cleanAddress.isNotEmpty() && !AddressNormalizer.isPlaceholderAddress(cleanAddress)
@@ -135,7 +136,8 @@ class WayStoneRepository(
                 latitude = matchingStop.latitude ?: latitude,
                 longitude = matchingStop.longitude ?: longitude,
                 isAddressFound = matchingStop.isAddressFound || (latitude != null && longitude != null),
-                scanImagePath = matchingStop.scanImagePath.ifBlank { cleanImagePath }
+                scanImagePath = matchingStop.scanImagePath.ifBlank { cleanImagePath },
+                needsAiRecheck = matchingStop.needsAiRecheck || needsAiRecheck
             )
             stopDao.updateStop(updated)
             matchingStop.id
@@ -152,7 +154,8 @@ class WayStoneRepository(
                     isAddressFound = latitude != null && longitude != null && isRealAddress,
                     mapsSourceUri = mapsSourceUri,
                     mapsSourceTitle = mapsSourceTitle,
-                    scanImagePath = cleanImagePath
+                    scanImagePath = cleanImagePath,
+                    needsAiRecheck = needsAiRecheck
                 )
             )
         }
@@ -208,6 +211,15 @@ class WayStoneRepository(
     suspend fun updateStop(stop: DeliveryStopEntity) = stopDao.updateStop(stop)
 
     suspend fun updateStops(stops: List<DeliveryStopEntity>) = stopDao.updateStops(stops)
+
+    suspend fun toggleStopAiRecheckFlag(stop: DeliveryStopEntity) =
+        stopDao.updateStop(stop.copy(needsAiRecheck = !stop.needsAiRecheck))
+
+    suspend fun flagUnfoundStopsForAiRecheck(routeId: Long): Int =
+        stopDao.flagUnfoundStopsForAiRecheck(routeId)
+
+    suspend fun clearAllAiRecheckFlags(routeId: Long) =
+        stopDao.clearAiRecheckFlagsForRoute(routeId)
 
     suspend fun deleteStop(stop: DeliveryStopEntity) {
         val (candidatePaths, remainingPaths) = db.withTransaction {

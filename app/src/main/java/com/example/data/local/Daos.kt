@@ -69,6 +69,12 @@ interface DeliveryStopDao {
 
     @Query("SELECT scanImagePath FROM delivery_stops WHERE scanImagePath != ''")
     suspend fun getAllImagePathsOnce(): List<String>
+
+    @Query("UPDATE delivery_stops SET needsAiRecheck = 1 WHERE routeId = :routeId AND isAddressFound = 0")
+    suspend fun flagUnfoundStopsForAiRecheck(routeId: Long): Int
+
+    @Query("UPDATE delivery_stops SET needsAiRecheck = 0 WHERE routeId = :routeId")
+    suspend fun clearAiRecheckFlagsForRoute(routeId: Long)
 }
 
 @Dao
