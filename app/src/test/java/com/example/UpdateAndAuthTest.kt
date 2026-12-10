@@ -55,9 +55,9 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun appVersion_isBumpedTo1_4_3() {
-        assertEquals("1.4.3", BuildConfig.VERSION_NAME)
-        assertEquals(8, BuildConfig.VERSION_CODE)
+    fun appVersion_isBumpedTo1_4_4() {
+        assertEquals("1.4.4", BuildConfig.VERSION_NAME)
+        assertEquals(9, BuildConfig.VERSION_CODE)
     }
 
     @Test
