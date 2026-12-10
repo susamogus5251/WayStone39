@@ -622,7 +622,7 @@ fun WayStoneDrawerContent(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 
                     DrawerSwitchRow(
-                        label = "Widget flottante su Maps",
+                        label = "Mini-finestra PiP su Maps",
                         checked = prefs.floatingOverlayEnabled,
                         onToggle = {
                             sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
@@ -1809,6 +1809,12 @@ fun AppUpdateDialog(
                                         Spacer(Modifier.width(6.dp))
                                         Text("Scarica su GitHub (${release.tagName})")
                                     }
+
+                                    Text(
+                                        text = "Se Android segnala un conflitto con il pacchetto esistente (firma diversa da una precedente build), esporta l'archivio coordinate, disinstalla la vecchia versione una sola volta e installa questo APK.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }

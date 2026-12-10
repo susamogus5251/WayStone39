@@ -173,18 +173,7 @@ fun RouteScreen(
     var showMapsSourcesExpanded by remember { mutableStateOf(false) }
     var showReenablePickerDialog by remember { mutableStateOf(false) }
 
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var hasOverlayPermission by remember { mutableStateOf(DeviceHelpers.hasOverlayPermission(context)) }
-    DisposableEffect(lifecycleOwner, context) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasOverlayPermission = DeviceHelpers.hasOverlayPermission(context)
-                viewModel.ensureOverlayRunningIfEligible()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val pipSupported = remember(context) { DeviceHelpers.supportsPictureInPicture(context) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -572,7 +561,7 @@ fun RouteScreen(
                         isNavigating = isNavigating,
                         preferredNavEngine = prefs.preferredNavEngine,
                         floatingOverlayEnabled = prefs.floatingOverlayEnabled,
-                        hasOverlayPermission = hasOverlayPermission,
+                        pipSupported = pipSupported,
                         isVoiceListening = isVoiceListening,
                         lastHeardSpeech = lastHeardSpeech,
                         voiceError = voiceError,
@@ -582,8 +571,7 @@ fun RouteScreen(
                         deliveredCount = deliveredStops.size,
                         onSelectNavEngine = { engine -> viewModel.setPreferredNavEngine(engine) },
                         onToggleFloatingOverlay = { enabled -> viewModel.setFloatingOverlayEnabled(enabled) },
-                        onRequestOverlayPermission = { DeviceHelpers.openOverlayPermissionSettings(context) },
-                        onShowOverlayNow = { viewModel.ensureOverlayRunningIfEligible() },
+                        onShowOverlayNow = { viewModel.requestFloatingPipWidget(openMapsIfActive = true) },
                         onStartNavigation = { viewModel.startInAppNavigation(announce = true) },
                         onOpenMultiStopGoogleMaps = {
                             val waypoints = pendingStops.mapNotNull { item ->
@@ -1461,7 +1449,7 @@ private fun NavigationAndVoiceControlBar(
     isNavigating: Boolean,
     preferredNavEngine: String,
     floatingOverlayEnabled: Boolean,
-    hasOverlayPermission: Boolean,
+    pipSupported: Boolean,
     isVoiceListening: Boolean,
     lastHeardSpeech: String,
     voiceError: String?,
@@ -1471,7 +1459,6 @@ private fun NavigationAndVoiceControlBar(
     deliveredCount: Int = 0,
     onSelectNavEngine: (String) -> Unit,
     onToggleFloatingOverlay: (Boolean) -> Unit,
-    onRequestOverlayPermission: () -> Unit,
     onShowOverlayNow: () -> Unit,
     onStartNavigation: () -> Unit,
     onOpenMultiStopGoogleMaps: () -> Unit,
@@ -1484,7 +1471,7 @@ private fun NavigationAndVoiceControlBar(
     onReenableStopsClick: () -> Unit = {}
 ) {
     val sfx = LocalWayStoneSound.current
-    var showMapsOptions by remember(hasOverlayPermission) { mutableStateOf(!hasOverlayPermission) }
+    var showMapsOptions by remember { mutableStateOf(false) }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1532,16 +1519,15 @@ private fun NavigationAndVoiceControlBar(
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (!hasOverlayPermission) MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                         val widgetStatus = when {
-                            !hasOverlayPermission -> "Overlay: Permesso mancante"
-                            floatingOverlayEnabled -> "Widget ON"
-                            else -> "Widget OFF"
+                            !pipSupported -> "Mini-finestra PiP non disponibile"
+                            floatingOverlayEnabled -> "Mini-finestra PiP ON (nessun permesso)"
+                            else -> "Mini-finestra PiP OFF"
                         }
 
                         Row(
@@ -1560,7 +1546,7 @@ private fun NavigationAndVoiceControlBar(
                             Icon(
                                 imageVector = AppIcons.Layers,
                                 contentDescription = null,
-                                tint = if (!hasOverlayPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
@@ -1573,7 +1559,7 @@ private fun NavigationAndVoiceControlBar(
                                 Text(
                                     text = widgetStatus,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (!hasOverlayPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1597,44 +1583,19 @@ private fun NavigationAndVoiceControlBar(
                             ) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 
-                                // 1. Floating Overlay status / toggle
-                                if (!hasOverlayPermission) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = "Consenti 'Mostra sopra altre app' per le frecce sopra Maps.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        FilledTonalButton(
-                                            onClick = {
-                                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                                onRequestOverlayPermission()
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("grant_overlay_permission_button")
-                                        ) {
-                                            Text("Consenti", softWrap = false, fontSize = 12.sp)
-                                        }
-                                    }
-                                } else {
+                                if (pipSupported) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "Widget flottante su Google Maps",
+                                                text = "Mini-finestra PiP su Google Maps",
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                             Text(
-                                                text = "Frecce ◀ ▶, voce e conferma restando su Maps",
+                                                text = "Controlli ◀ ✓ ▶ sopra Maps senza permessi speciali",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1659,9 +1620,15 @@ private fun NavigationAndVoiceControlBar(
                                                 .heightIn(min = 48.dp)
                                                 .testTag("show_overlay_now_button")
                                         ) {
-                                            Text("Mostra widget flottante ora", fontSize = 12.sp, softWrap = false)
+                                            Text("Mostra mini-finestra PiP ora", fontSize = 12.sp, softWrap = false)
                                         }
                                     }
+                                } else {
+                                    Text(
+                                        text = "Usa i comandi ◀ ✓ ▶ nella notifica persistente mentre navighi su Google Maps.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
 
                                 if (hasPendingStops) {

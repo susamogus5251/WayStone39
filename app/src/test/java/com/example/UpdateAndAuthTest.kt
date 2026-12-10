@@ -55,9 +55,9 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun appVersion_isBumpedTo1_4_5_1() {
-        assertEquals("1.4.5.1", BuildConfig.VERSION_NAME)
-        assertEquals(11, BuildConfig.VERSION_CODE)
+    fun appVersion_isBumpedTo1_4_5_2() {
+        assertEquals("1.4.5.2", BuildConfig.VERSION_NAME)
+        assertEquals(12, BuildConfig.VERSION_CODE)
     }
 
     @Test
@@ -185,6 +185,8 @@ class UpdateAndAuthTest {
         )
         val declared = pkgInfo.requestedPermissions?.toList().orEmpty()
         assertFalse(declared.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES))
+        assertFalse(declared.contains(Manifest.permission.SYSTEM_ALERT_WINDOW))
+        assertFalse(declared.contains(Manifest.permission.FOREGROUND_SERVICE))
 
         val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
         val staleApk = File(updatesDir, "WayStone39-1.0.apk").apply { writeText("stale") }

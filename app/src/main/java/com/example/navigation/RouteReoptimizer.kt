@@ -24,7 +24,7 @@ sealed interface RouteReoptimizeOutcome {
 
 /**
  * Shared route optimization & mid-route re-optimization helper invoked both from
- * [com.example.ui.WayStoneViewModel] (Giro tab) and [com.example.overlay.FloatingNavOverlayService]
+ * [com.example.ui.WayStoneViewModel] (Giro tab) and Picture-in-Picture / notification controls
  * (floating overlay widget over Google Maps).
  */
 object RouteReoptimizer {

@@ -44,9 +44,9 @@ import com.example.data.local.WayStoneDatabase
 import com.example.data.local.WayStoneRepository
 import com.example.navigation.RouteReoptimizeOutcome
 import com.example.navigation.RouteReoptimizer
+import com.example.navigation.TandemNavCommand
 import com.example.navigation.WayStoneOverlayCoordinator
 import com.example.notifications.WayStoneNotificationHelper
-import com.example.overlay.FloatingNavOverlayService
 import com.example.update.GitHubUpdateManager
 import com.example.update.UpdateCheckState
 import com.example.update.UpdateSchedulerHelper
@@ -481,6 +481,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     private val _destinationReachedEvent = MutableSharedFlow<StopWithParcels>(extraBufferCapacity = 4)
     val destinationReachedEvent: SharedFlow<StopWithParcels> = _destinationReachedEvent.asSharedFlow()
 
+    private val _enterPipModeEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val enterPipModeEvent: SharedFlow<Unit> = _enterPipModeEvent.asSharedFlow()
+
     private val _arrivedAtStopId = MutableStateFlow<Long?>(null)
     val arrivedAtStopId: StateFlow<Long?> = _arrivedAtStopId.asStateFlow()
 
@@ -555,6 +558,15 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             WayStoneOverlayCoordinator.voiceToggleRequests.collect {
                 setVoiceCommandsListening(!voiceHelper.isSessionActive.value)
+            }
+        }
+        viewModelScope.launch {
+            WayStoneOverlayCoordinator.tandemNavCommands.collect { command ->
+                when (command) {
+                    TandemNavCommand.PREV -> goToPreviousStop()
+                    TandemNavCommand.DONE -> confirmActiveStopDelivery()
+                    TandemNavCommand.NEXT -> advanceToNextStop()
+                }
             }
         }
     }
@@ -789,7 +801,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             prefsRepo.setPreferredNavEngine(engine)
             if (engine != "GOOGLE_MAPS") {
                 WayStoneOverlayCoordinator.stopTandemNav()
-                FloatingNavOverlayService.stop(getApplication())
             } else if (_isNavigatingRoute.value && preferences.value.floatingOverlayEnabled) {
                 ensureOverlayRunningIfEligible()
             }
@@ -801,7 +812,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             prefsRepo.setFloatingOverlayEnabled(enabled)
             if (!enabled) {
                 WayStoneOverlayCoordinator.stopTandemNav()
-                FloatingNavOverlayService.stop(getApplication())
             } else if (_isNavigatingRoute.value && preferences.value.preferredNavEngine == "GOOGLE_MAPS") {
                 ensureOverlayRunningIfEligible()
             }
@@ -814,12 +824,49 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         if (prefs.preferredNavEngine == "GOOGLE_MAPS" &&
             prefs.floatingOverlayEnabled &&
             _isNavigatingRoute.value &&
-            DeviceHelpers.hasOverlayPermission(app)
+            DeviceHelpers.supportsPictureInPicture(app)
         ) {
             val activeId = _showDeliveryPopupForStop.value?.stop?.id
                 ?: stopsWithParcels.value.firstOrNull { !it.stop.isDelivered }?.stop?.id
             WayStoneOverlayCoordinator.startTandemNav(activeId)
-            FloatingNavOverlayService.start(app)
+        }
+    }
+
+    fun requestFloatingPipWidget(openMapsIfActive: Boolean = true) {
+        val prefs = preferences.value
+        val app = getApplication<Application>()
+        if (prefs.preferredNavEngine != "GOOGLE_MAPS" || !prefs.floatingOverlayEnabled) return
+        val active = _showDeliveryPopupForStop.value
+            ?: stopsWithParcels.value.firstOrNull { !it.stop.isDelivered }
+        if (_isNavigatingRoute.value) {
+            WayStoneOverlayCoordinator.startTandemNav(active?.stop?.id)
+        }
+        val canPip = DeviceHelpers.supportsPictureInPicture(app)
+        val alreadyInPip = WayStoneOverlayCoordinator.isOverlayServiceRunning.value
+        if (canPip && !alreadyInPip) {
+            _enterPipModeEvent.tryEmit(Unit)
+        }
+        if (openMapsIfActive && active != null) {
+            if (canPip && !alreadyInPip) {
+                viewModelScope.launch {
+                    delay(180L)
+                    DeviceHelpers.openInGoogleMaps(
+                        context = app,
+                        latitude = active.stop.latitude,
+                        longitude = active.stop.longitude,
+                        address = active.stop.address,
+                        navigationMode = true
+                    )
+                }
+            } else {
+                DeviceHelpers.openInGoogleMaps(
+                    context = app,
+                    latitude = active.stop.latitude,
+                    longitude = active.stop.longitude,
+                    address = active.stop.address,
+                    navigationMode = true
+                )
+            }
         }
     }
 
@@ -2222,7 +2269,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         arrivedChimeStopIds.clear()
         voiceHelper.stopListening()
         WayStoneOverlayCoordinator.stopTandemNav()
-        FloatingNavOverlayService.stop(getApplication())
     }
 
     fun selectActiveStop(item: StopWithParcels) {
@@ -2328,16 +2374,29 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         val app = getApplication<Application>()
         if (prefs.preferredNavEngine == "GOOGLE_MAPS") {
             WayStoneOverlayCoordinator.startTandemNav(target.stop.id)
-            if (prefs.floatingOverlayEnabled && DeviceHelpers.hasOverlayPermission(app)) {
-                FloatingNavOverlayService.start(app)
+            val usePip = prefs.floatingOverlayEnabled && DeviceHelpers.supportsPictureInPicture(app)
+            val alreadyInPip = WayStoneOverlayCoordinator.isOverlayServiceRunning.value
+            if (usePip && !alreadyInPip) {
+                _enterPipModeEvent.tryEmit(Unit)
+                viewModelScope.launch {
+                    delay(180L)
+                    DeviceHelpers.openInGoogleMaps(
+                        context = app,
+                        latitude = target.stop.latitude,
+                        longitude = target.stop.longitude,
+                        address = target.stop.address,
+                        navigationMode = true
+                    )
+                }
+            } else {
+                DeviceHelpers.openInGoogleMaps(
+                    context = app,
+                    latitude = target.stop.latitude,
+                    longitude = target.stop.longitude,
+                    address = target.stop.address,
+                    navigationMode = true
+                )
             }
-            DeviceHelpers.openInGoogleMaps(
-                context = app,
-                latitude = target.stop.latitude,
-                longitude = target.stop.longitude,
-                address = target.stop.address,
-                navigationMode = true
-            )
         }
         if (announceInApp) {
             announceStop(target)

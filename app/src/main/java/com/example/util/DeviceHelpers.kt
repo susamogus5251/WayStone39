@@ -3,7 +3,9 @@ package com.example.util
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.core.net.toUri
 import com.google.android.gms.location.CurrentLocationRequest
@@ -91,41 +93,12 @@ object DeviceHelpers {
         }
     }
 
-    fun hasOverlayPermission(context: Context): Boolean {
-        return android.provider.Settings.canDrawOverlays(context)
+    fun supportsPictureInPicture(context: Context): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     }
 
-    fun buildOverlayPermissionIntent(context: Context): Intent {
-        return Intent(
-            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            "package:${context.packageName}".toUri()
-        ).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-    }
-
-    fun openOverlayPermissionSettings(context: Context): Boolean {
-        return try {
-            context.startActivity(buildOverlayPermissionIntent(context))
-            true
-        } catch (_: Exception) {
-            try {
-                context.startActivity(
-                    Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                )
-                true
-            } catch (_: Exception) {
-                Toast.makeText(
-                    context,
-                    "Apri Impostazioni > App > WayStone39 > Mostra sopra altre app.",
-                    Toast.LENGTH_LONG
-                ).show()
-                false
-            }
-        }
-    }
+    fun hasOverlayPermission(context: Context): Boolean = supportsPictureInPicture(context)
 
     fun buildGoogleMapsNavigationUri(
         latitude: Double?,

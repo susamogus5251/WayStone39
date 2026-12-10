@@ -1,15 +1,26 @@
 package com.example
 
 import android.Manifest
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.RequiresApi
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -28,16 +39,14 @@ import com.example.ai.configureAppCheck
 import com.example.auth.GoogleAuthGateScreen
 import com.example.auth.LoginRequiredForAiDialog
 import com.example.auth.PersonalApiKeySetupScreen
-import android.content.pm.PackageManager
-import androidx.core.content.ContextCompat
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.safeFirebaseAuth
 import com.example.auth.signOutGoogleAccount
 import com.example.crash.WayStoneCrashReporter
 import com.example.data.local.LocalAiSession
 import com.example.data.local.PreferencesRepository
+import com.example.navigation.WayStoneOverlayCoordinator
 import com.example.notifications.WayStoneNotificationHelper
-import com.example.overlay.FloatingNavOverlayService
 import com.example.ui.ApiKeySetupStage
 import com.example.ui.AsyncActionState
 import com.example.ui.NavSection
@@ -49,6 +58,7 @@ import com.example.ui.components.CreditsDisclaimerDialog
 import com.example.ui.components.FloatingContextualTutorialCard
 import com.example.ui.components.LearnedArchiveDialog
 import com.example.ui.components.PersonalAiKeyDialog
+import com.example.ui.components.PipNavigationOverlayCard
 import com.example.ui.components.WayStoneDrawerContent
 import com.example.ui.components.WayStoneTopBar
 import com.example.ui.components.shouldShowTutorial
@@ -60,6 +70,7 @@ import com.example.ui.screens.RouteScreen
 import com.example.ui.screens.ScannerCode39Screen
 import com.example.ui.theme.WayStoneTheme
 import com.example.update.UpdateCheckState
+import com.example.util.DeviceHelpers
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
 import com.example.util.WayStoneSoundController
@@ -109,9 +120,22 @@ import androidx.compose.runtime.key
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+import androidx.core.content.ContextCompat
+
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val ACTION_PIP_PREV = "com.example.pip.ACTION_PIP_PREV"
+        const val ACTION_PIP_DONE = "com.example.pip.ACTION_PIP_DONE"
+        const val ACTION_PIP_NEXT = "com.example.pip.ACTION_PIP_NEXT"
+        private const val REQ_PIP_PREV = 4101
+        private const val REQ_PIP_DONE = 4102
+        private const val REQ_PIP_NEXT = 4103
+    }
+
     private var latestIntentState by mutableStateOf<Intent?>(null)
     private var intentDispatchNonce by mutableIntStateOf(0)
+    private var isInPipModeState by mutableStateOf(false)
+    private var shouldAutoEnterPip by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -197,17 +221,6 @@ class MainActivity : ComponentActivity() {
                     val vm: WayStoneViewModel = viewModel(key = vmKey)
                     val prefs by vm.preferences.collectAsStateWithLifecycle()
 
-                    val micPermissionLauncher = rememberLauncherForActivityResult(
-                        ActivityResultContracts.RequestPermission()
-                    ) { granted ->
-                        if (granted) {
-                            vm.setVoiceCommandsListening(true)
-                            Toast.makeText(activityContext, "Comandi vocali attivati", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(activityContext, "Permesso microfono negato", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-
                     LaunchedEffect(intentDispatchNonce) {
                         val targetSection = latestIntentState?.getStringExtra(WayStoneNotificationHelper.EXTRA_OPEN_SECTION)
                         when (targetSection) {
@@ -224,18 +237,6 @@ class MainActivity : ComponentActivity() {
                             latestIntentState?.removeExtra(WayStoneNotificationHelper.EXTRA_OPEN_UPDATE_DIALOG)
                             vm.openUpdateDialog()
                             vm.checkForUpdatesManually()
-                        }
-                        if (latestIntentState?.getBooleanExtra(FloatingNavOverlayService.EXTRA_REQUEST_MIC_PERMISSION, false) == true) {
-                            latestIntentState?.removeExtra(FloatingNavOverlayService.EXTRA_REQUEST_MIC_PERMISSION)
-                            val granted = ContextCompat.checkSelfPermission(
-                                activityContext,
-                                Manifest.permission.RECORD_AUDIO
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (granted) {
-                                vm.setVoiceCommandsListening(true)
-                            } else {
-                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
                         }
                     }
 
@@ -284,6 +285,9 @@ class MainActivity : ComponentActivity() {
                             ApiKeySetupStage.Ready -> {
                                 WayStoneApp(
                                     viewModel = vm,
+                                    isInPipMode = isInPipModeState,
+                                    onSyncPipParams = { autoEnter -> syncPipParams(autoEnter) },
+                                    onEnterPipMode = { enterPipModeSafely() },
                                     onResetSkipLogin = { skippedLogin = false }
                                 )
                             }
@@ -310,11 +314,97 @@ class MainActivity : ComponentActivity() {
         latestIntentState = intent
         intentDispatchNonce++
     }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipModeState = isInPictureInPictureMode
+        WayStoneOverlayCoordinator.setOverlayServiceRunning(isInPictureInPictureMode)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S &&
+            shouldAutoEnterPip &&
+            !isInPipModeState
+        ) {
+            enterPipModeSafely()
+        }
+    }
+
+    private fun syncPipParams(autoEnter: Boolean) {
+        shouldAutoEnterPip = autoEnter
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            DeviceHelpers.supportsPictureInPicture(this)
+        ) {
+            try {
+                setPictureInPictureParams(buildPipParams(autoEnter))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun enterPipModeSafely() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            DeviceHelpers.supportsPictureInPicture(this) &&
+            !isInPipModeState
+        ) {
+            try {
+                enterPictureInPictureMode(buildPipParams(shouldAutoEnterPip))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams {
+        val prevAction = RemoteAction(
+            Icon.createWithResource(this, R.drawable.ic_ws_arrow_prev),
+            "◀",
+            getString(R.string.overlay_prev_cd),
+            buildPipActionPendingIntent(ACTION_PIP_PREV, REQ_PIP_PREV)
+        )
+        val doneAction = RemoteAction(
+            Icon.createWithResource(this, R.drawable.ic_ws_overlay_check),
+            "✓",
+            getString(R.string.overlay_done_cd),
+            buildPipActionPendingIntent(ACTION_PIP_DONE, REQ_PIP_DONE)
+        )
+        val nextAction = RemoteAction(
+            Icon.createWithResource(this, R.drawable.ic_ws_arrow_next),
+            "▶",
+            getString(R.string.overlay_next_cd),
+            buildPipActionPendingIntent(ACTION_PIP_NEXT, REQ_PIP_NEXT)
+        )
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(listOf(prevAction, doneAction, nextAction))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun buildPipActionPendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(action).setPackage(packageName)
+        return PendingIntent.getBroadcast(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
 }
 
 @Composable
 fun WayStoneApp(
     viewModel: WayStoneViewModel,
+    isInPipMode: Boolean = false,
+    onSyncPipParams: (Boolean) -> Unit = {},
+    onEnterPipMode: () -> Unit = {},
     onResetSkipLogin: () -> Unit = {}
 ) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -396,8 +486,82 @@ fun WayStoneApp(
             soundController.play(WayStoneSfx.DESTINATION_REACHED)
         }
     }
+    LaunchedEffect(viewModel) {
+        viewModel.enterPipModeEvent.collect {
+            onEnterPipMode()
+        }
+    }
     DisposableEffect(soundController) {
         onDispose { soundController.release() }
+    }
+
+    val isNavigating by viewModel.isNavigatingRoute.collectAsStateWithLifecycle()
+    val activePopupStop by viewModel.showDeliveryPopupForStop.collectAsStateWithLifecycle()
+    val pendingStops = stopsWithParcels.filter { !it.stop.isDelivered }
+    val resolvedPipStop = activePopupStop?.let { current ->
+        pendingStops.firstOrNull { it.stop.id == current.stop.id }
+    } ?: pendingStops.firstOrNull()
+    val resolvedPipIndex = resolvedPipStop?.let { target ->
+        pendingStops.indexOfFirst { it.stop.id == target.stop.id }.takeIf { it >= 0 }?.plus(1)
+    } ?: 0
+
+    val canAutoEnterPip = !showCreditsDisclaimer &&
+        !showPersonalKeyDialog &&
+        !showLoginRequiredDialog &&
+        !showUpdateDialog &&
+        !showLearnedArchiveDialog &&
+        isNavigating &&
+        prefs.preferredNavEngine == "GOOGLE_MAPS" &&
+        prefs.floatingOverlayEnabled &&
+        pendingStops.isNotEmpty()
+
+    LaunchedEffect(canAutoEnterPip) {
+        onSyncPipParams(canAutoEnterPip)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onSyncPipParams(false) }
+    }
+
+    DisposableEffect(context, viewModel) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        MainActivity.ACTION_PIP_PREV -> viewModel.goToPreviousStop()
+                        MainActivity.ACTION_PIP_DONE -> viewModel.confirmActiveStopDelivery()
+                        MainActivity.ACTION_PIP_NEXT -> viewModel.advanceToNextStop()
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(MainActivity.ACTION_PIP_PREV)
+                addAction(MainActivity.ACTION_PIP_DONE)
+                addAction(MainActivity.ACTION_PIP_NEXT)
+            }
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            onDispose {
+                try {
+                    context.unregisterReceiver(receiver)
+                } catch (_: Exception) {
+                }
+            }
+        } else {
+            onDispose {}
+        }
+    }
+
+    if (isInPipMode) {
+        PipNavigationOverlayCard(
+            activeStop = resolvedPipStop,
+            activeIndexOneBased = resolvedPipIndex,
+            totalPendingCount = pendingStops.size
+        )
+        return
     }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)

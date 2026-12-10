@@ -5,6 +5,7 @@ import com.example.ai.MissingPersonalAiKeyException
 import com.example.ai.WayStoneAiService
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.UserPreferences
+import com.example.navigation.TandemNavCommand
 import com.example.navigation.WayStoneOverlayCoordinator
 import com.example.util.DeviceHelpers
 import com.example.util.VoiceCommand
@@ -233,5 +234,59 @@ class FloatingNavTandemTest {
         } finally {
             helper.release()
         }
+    }
+
+    @Test
+    fun pipAndNotification_tandemNavCommandsEmitPrevDoneNextAndManifestSupportsPip() = runBlocking {
+        val received = mutableListOf<TandemNavCommand>()
+        val allThree = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val collector = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+            WayStoneOverlayCoordinator.tandemNavCommands.collect { cmd ->
+                received += cmd
+                if (received.size >= 3 && !allThree.isCompleted) {
+                    allThree.complete(Unit)
+                }
+            }
+        }
+        try {
+            WayStoneOverlayCoordinator.dispatchTandemNavCommand(TandemNavCommand.PREV)
+            WayStoneOverlayCoordinator.dispatchTandemNavCommand(TandemNavCommand.DONE)
+            WayStoneOverlayCoordinator.dispatchTandemNavCommand(TandemNavCommand.NEXT)
+            kotlinx.coroutines.withTimeout(2_000L) {
+                allThree.await()
+            }
+        } finally {
+            collector.cancel()
+        }
+        assertEquals(
+            listOf(TandemNavCommand.PREV, TandemNavCommand.DONE, TandemNavCommand.NEXT),
+            received
+        )
+
+        val context = RuntimeEnvironment.getApplication()
+        val pm = context.packageManager
+        org.robolectric.Shadows.shadowOf(pm).setSystemFeature(
+            android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE,
+            true
+        )
+        assertTrue(DeviceHelpers.supportsPictureInPicture(context))
+        assertTrue(DeviceHelpers.hasOverlayPermission(context))
+
+        val activityInfo = pm.getActivityInfo(
+            android.content.ComponentName(context, MainActivity::class.java),
+            0
+        )
+        assertEquals(
+            android.content.pm.ActivityInfo.CONFIG_SCREEN_SIZE or
+                android.content.pm.ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE or
+                android.content.pm.ActivityInfo.CONFIG_SCREEN_LAYOUT or
+                android.content.pm.ActivityInfo.CONFIG_ORIENTATION,
+            activityInfo.configChanges and (
+                android.content.pm.ActivityInfo.CONFIG_SCREEN_SIZE or
+                    android.content.pm.ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE or
+                    android.content.pm.ActivityInfo.CONFIG_SCREEN_LAYOUT or
+                    android.content.pm.ActivityInfo.CONFIG_ORIENTATION
+                )
+        )
     }
 }

@@ -8,9 +8,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class TandemNavCommand {
+    PREV,
+    DONE,
+    NEXT
+}
+
 /**
  * Coordinates active stop selection & Google Maps tandem navigation state
- * between [com.example.ui.WayStoneViewModel] and [com.example.overlay.FloatingNavOverlayService].
+ * between [com.example.ui.WayStoneViewModel], Picture-in-Picture controls, and notifications.
  */
 object WayStoneOverlayCoordinator {
 
@@ -28,6 +34,9 @@ object WayStoneOverlayCoordinator {
 
     private val _voiceToggleRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val voiceToggleRequests: SharedFlow<Unit> = _voiceToggleRequests.asSharedFlow()
+
+    private val _tandemNavCommands = MutableSharedFlow<TandemNavCommand>(extraBufferCapacity = 8)
+    val tandemNavCommands: SharedFlow<TandemNavCommand> = _tandemNavCommands.asSharedFlow()
 
     fun startTandemNav(initialStopId: Long?) {
         _isTandemNavActive.value = true
@@ -53,6 +62,10 @@ object WayStoneOverlayCoordinator {
 
     fun requestVoiceToggle() {
         _voiceToggleRequests.tryEmit(Unit)
+    }
+
+    fun dispatchTandemNavCommand(command: TandemNavCommand) {
+        _tandemNavCommands.tryEmit(command)
     }
 
     fun sortStopsForNavigation(stops: List<DeliveryStopEntity>): List<DeliveryStopEntity> {
