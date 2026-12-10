@@ -169,7 +169,10 @@ class MainActivity : ComponentActivity() {
                 }
                 WayStoneTheme(darkTheme = false) {
                     GoogleAuthGateScreen(
-                        onAuthSuccess = { currentUser = auth?.currentUser },
+                        onAuthSuccess = {
+                            currentUser = safeFirebaseAuth(activityContext)?.currentUser
+                            scope.launch { appPrefsRepo.clearLocalAiSession() }
+                        },
                         onSkipLogin = { skippedLogin = true },
                         onActivateLocalAiKey = { apiKey, accountLabel ->
                             scope.launch {
@@ -663,7 +666,12 @@ fun WayStoneApp(
     if (showLoginRequiredDialog) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             LoginRequiredForAiDialog(
-                onAuthSuccess = { viewModel.dismissLoginRequiredDialog() },
+                onAuthSuccess = {
+                    if (safeFirebaseAuth(context)?.currentUser != null) {
+                        viewModel.clearLocalAiSession()
+                    }
+                    viewModel.dismissLoginRequiredDialog()
+                },
                 onDismiss = { viewModel.dismissLoginRequiredDialog() },
                 onActivateLocalAiKey = { apiKey, accountLabel ->
                     viewModel.activateLocalAiSession(apiKey, accountLabel)

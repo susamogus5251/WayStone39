@@ -211,9 +211,18 @@ fun onGoogleSignInClicked(
         try {
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
+                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                val token = googleCred.idToken
+                val authResult = auth.signInWithCredential(
+                    GoogleAuthProvider.getCredential(token, null)
+                ).await()
+                val signedInUser = authResult.user ?: auth.currentUser
+                if (signedInUser != null) {
+                    Log.i(AUTH_TAG, "Google Sign-In succeeded for uid=${signedInUser.uid}")
+                    onAuthSuccess()
+                } else {
+                    onAuthError("Accesso Google completato ma sessione Firebase non disponibile. Riprova.")
+                }
             } else {
                 onAuthError("Tipo di credenziale non supportato.")
             }
@@ -224,10 +233,19 @@ fun onGoogleSignInClicked(
             onAuthCancelled()
         } catch (e: NoCredentialException) {
             Log.w(AUTH_TAG, "No Google credentials available on device", e)
-            onAuthError("Nessun account Google disponibile sul dispositivo. Aggiungi un account dalle impostazioni e riprova.")
+            onAuthError(
+                "Nessun account Google disponibile sul dispositivo oppure configurazione SHA-1 dell'APK non autorizzata. Aggiungi un account Google nelle Impostazioni Android e riprova."
+            )
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Accesso Google non riuscito.")
+            val msg = e.localizedMessage.orEmpty()
+            val friendlyMsg = when {
+                msg.contains("28444") || msg.contains("Developer console", ignoreCase = true) ->
+                    "Accesso Google bloccato: la firma SHA-1 di questa build APK non corrisponde a quella registrata su Firebase/Google Cloud."
+                msg.isNotBlank() -> msg
+                else -> "Accesso Google non riuscito."
+            }
+            onAuthError(friendlyMsg)
         }
     }
 }
@@ -322,7 +340,6 @@ private fun LocalAiKeyActivationSection(
     onBackToGoogleSignIn: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    var accountLabel by remember { mutableStateOf("") }
     var apiKeyInput by remember { mutableStateOf("") }
     var revealKey by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
@@ -340,23 +357,13 @@ private fun LocalAiKeyActivationSection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Questa build APK non include la configurazione Firebase per il login Google automatico. Puoi comunque sbloccare subito tutte le funzioni AI inserendo la tua chiave personale Google AI Studio, oppure continuare senza login per usare mappa e navigazione.",
+                    text = "Il login Google (OAuth/Firebase) non è configurato in questa build APK, quindi non è possibile accedere con il proprio account Google qui. Puoi comunque sbloccare subito tutte le funzioni AI inserendo solo la tua Gemini API Key personale, oppure continuare senza login per usare mappa e navigazione.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.padding(12.dp)
                 )
             }
         }
-
-        OutlinedTextField(
-            value = accountLabel,
-            onValueChange = { accountLabel = it },
-            label = { Text("Email Google o nome profilo (opzionale)") },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("local_ai_account_label_input")
-        )
 
         OutlinedButton(
             onClick = { DeviceHelpers.openUrl(context, "https://aistudio.google.com/apikey") },
@@ -386,7 +393,7 @@ private fun LocalAiKeyActivationSection(
             isError = validationError != null,
             supportingText = {
                 Text(
-                    text = validationError ?: "La chiave resta salvata solo sul tuo dispositivo.",
+                    text = validationError ?: "La chiave resta salvata solo sul tuo dispositivo (nessuna password richiesta).",
                     style = MaterialTheme.typography.bodySmall
                 )
             },
@@ -435,7 +442,7 @@ private fun LocalAiKeyActivationSection(
                     }
                     else -> {
                         validationError = null
-                        onActivate(cleaned, accountLabel.trim())
+                        onActivate(cleaned, "")
                     }
                 }
             },
@@ -452,7 +459,7 @@ private fun LocalAiKeyActivationSection(
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = "Attiva AI e inizia",
+                text = "Attiva AI con chiave Gemini",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold
             )
