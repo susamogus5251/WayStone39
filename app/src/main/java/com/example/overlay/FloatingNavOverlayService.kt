@@ -344,7 +344,6 @@ class FloatingNavOverlayService : Service() {
 
         soundController?.play(if (forward) WayStoneSfx.NAV_SELECT else WayStoneSfx.PEBBLE_TAP)
         WayStoneOverlayCoordinator.startTandemNav(target.id)
-        WayStoneOverlayCoordinator.armMapsExitAutoConfirm()
         DeviceHelpers.openInGoogleMaps(
             context = this,
             latitude = target.latitude,
@@ -372,7 +371,6 @@ class FloatingNavOverlayService : Service() {
             val next = remainingAfter.firstOrNull()
             if (next != null) {
                 WayStoneOverlayCoordinator.startTandemNav(next.id)
-                WayStoneOverlayCoordinator.armMapsExitAutoConfirm()
                 DeviceHelpers.openInGoogleMaps(
                     context = this@FloatingNavOverlayService,
                     latitude = next.latitude,
@@ -406,7 +404,6 @@ class FloatingNavOverlayService : Service() {
             } ?: return@launch
             soundController?.play(WayStoneSfx.NAV_SELECT)
             WayStoneOverlayCoordinator.startTandemNav(restored.id)
-            WayStoneOverlayCoordinator.armMapsExitAutoConfirm()
             DeviceHelpers.openInGoogleMaps(
                 context = this@FloatingNavOverlayService,
                 latitude = restored.latitude,
@@ -499,7 +496,6 @@ class FloatingNavOverlayService : Service() {
                         if (nextTarget != null) {
                             soundController?.play(WayStoneSfx.NAV_SELECT)
                             WayStoneOverlayCoordinator.startTandemNav(nextTarget.id)
-                            WayStoneOverlayCoordinator.armMapsExitAutoConfirm()
                             DeviceHelpers.openInGoogleMaps(
                                 context = this@FloatingNavOverlayService,
                                 latitude = nextTarget.latitude,
@@ -887,11 +883,7 @@ class FloatingNavOverlayService : Service() {
             if (!DeviceHelpers.hasOverlayPermission(context)) return
             val intent = Intent(context, FloatingNavOverlayService::class.java)
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
+                ContextCompat.startForegroundService(context, intent)
             } catch (_: Exception) {
             }
         }

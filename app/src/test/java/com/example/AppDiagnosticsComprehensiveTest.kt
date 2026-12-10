@@ -15,20 +15,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.WayStoneAiService
 import com.example.crash.WayStoneCrashReporter
+import com.example.auth.LoginRequiredForAiDialog
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.IcyRoadEntity
+import com.example.data.local.LearnedAddressEntity
 import com.example.data.local.PhoneContactEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.ScanImageStorage
@@ -39,7 +43,9 @@ import com.example.ui.NavSection
 import com.example.ui.StopWithParcels
 import com.example.ui.WayStoneViewModel
 import com.example.ui.components.CrashRecoveryDialog
+import com.example.ui.components.CreditsDisclaimerDialog
 import com.example.ui.components.InAppMapPreview
+import com.example.ui.components.LearnedArchiveDialog
 import com.example.ui.screens.CodesScreen
 import com.example.ui.screens.HistoryAnalyticsScreen
 import com.example.ui.screens.IcyRoadsScreen
@@ -523,5 +529,85 @@ class AppDiagnosticsComprehensiveTest {
             }
             composeRule.waitForIdle()
         }
+    }
+
+    @Test
+    fun learnedArchiveDialog_bottomCloseAlwaysVisibleAndPopulatedShowsClear() {
+        var dismissed = false
+        var entries by mutableStateOf<List<LearnedAddressEntity>>(emptyList())
+
+        composeRule.setContent {
+            WayStoneTheme(darkTheme = false) {
+                LearnedArchiveDialog(
+                    entries = entries,
+                    lastMergeResult = null,
+                    onExportArchive = {},
+                    onShareArchive = {},
+                    onImportArchives = { _, _ -> },
+                    onDeleteEntry = {},
+                    onClearAll = {},
+                    onDismissMergeBanner = {},
+                    onDismiss = { dismissed = true }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("learned_archive_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Chiudi").assertIsDisplayed()
+
+        composeRule.runOnIdle {
+            entries = listOf(
+                LearnedAddressEntity(
+                    normalizedKey = "viaroma10torino",
+                    displayAddress = "Via Roma 10, Torino",
+                    latitude = 45.07,
+                    longitude = 7.68,
+                    recipientHint = "Mario Rossi",
+                    source = "MANUAL",
+                    correctionCount = 1,
+                    usageCount = 2
+                )
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("learned_archive_list")
+            .performScrollToNode(hasTestTag("learned_entry_card"))
+        composeRule.onNodeWithTag("learned_entry_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("clear_learned_archive_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Chiudi").performClick()
+        assertTrue(dismissed)
+    }
+
+    @Test
+    fun creditsDisclaimerDialog_andLoginRequiredDialog_bottomActionsDisplayedAndClickable() {
+        var creditsDismissed by mutableStateOf(false)
+        var loginDismissed by mutableStateOf(false)
+
+        composeRule.setContent {
+            WayStoneTheme(darkTheme = false) {
+                if (!creditsDismissed) {
+                    CreditsDisclaimerDialog(onDismiss = { creditsDismissed = true })
+                } else if (!loginDismissed) {
+                    LoginRequiredForAiDialog(
+                        onAuthSuccess = {},
+                        onDismiss = { loginDismissed = true }
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("credits_disclaimer_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("close_credits_disclaimer_button")
+            .assertIsDisplayed()
+            .performClick()
+        assertTrue(creditsDismissed)
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("login_required_ai_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("dismiss_login_required_dialog_button")
+            .assertIsDisplayed()
+            .performClick()
+        assertTrue(loginDismissed)
     }
 }

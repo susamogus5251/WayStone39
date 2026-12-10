@@ -5,7 +5,6 @@ import com.example.ai.MissingPersonalAiKeyException
 import com.example.ai.WayStoneAiService
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.UserPreferences
-import com.example.navigation.MapsExitConfirmMatcher
 import com.example.navigation.WayStoneOverlayCoordinator
 import com.example.util.DeviceHelpers
 import com.example.util.VoiceCommand
@@ -234,49 +233,5 @@ class FloatingNavTandemTest {
         } finally {
             helper.release()
         }
-    }
-
-    @Test
-    fun mapsExitConfirmMatcher_matchesExitNavigationDialogsAndPositiveButtonsOnly() {
-        assertTrue(
-            MapsExitConfirmMatcher.isExitNavigationPromptText(
-                listOf("Uscire dalla navigazione?", "Vuoi interrompere la navigazione attuale?")
-            )
-        )
-        assertTrue(
-            MapsExitConfirmMatcher.isExitNavigationPromptText(
-                listOf("Exit navigation?", "Are you sure you want to exit navigation?")
-            )
-        )
-        assertFalse(
-            MapsExitConfirmMatcher.isExitNavigationPromptText(
-                listOf("Segnala autovelox mobile", "Conferma posizione")
-            )
-        )
-
-        assertTrue(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Sì"))
-        assertTrue(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Esci"))
-        assertTrue(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Continua"))
-        assertTrue(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Yes"))
-        assertTrue(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Exit"))
-
-        assertFalse(MapsExitConfirmMatcher.isPositiveConfirmButtonText("No"))
-        assertFalse(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Annulla"))
-        assertFalse(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Cancel"))
-        assertFalse(MapsExitConfirmMatcher.isPositiveConfirmButtonText("Indietro"))
-    }
-
-    @Test
-    fun overlayCoordinator_autoConfirmWindowArmsExpiresAndConsumes() {
-        val t0 = 1_000_000L
-        assertFalse(WayStoneOverlayCoordinator.isAutoConfirmSwitchArmed(t0))
-
-        WayStoneOverlayCoordinator.armMapsExitAutoConfirm(windowMs = 5_000L, nowMs = t0)
-        assertTrue(WayStoneOverlayCoordinator.isAutoConfirmSwitchArmed(t0 + 2_000L))
-        assertFalse(WayStoneOverlayCoordinator.isAutoConfirmSwitchArmed(t0 + 6_000L))
-
-        WayStoneOverlayCoordinator.armMapsExitAutoConfirm(windowMs = 10_000L, nowMs = t0)
-        WayStoneOverlayCoordinator.consumeAutoConfirmSwitch()
-        assertFalse(WayStoneOverlayCoordinator.isAutoConfirmSwitchArmed(t0 + 100L))
     }
 }

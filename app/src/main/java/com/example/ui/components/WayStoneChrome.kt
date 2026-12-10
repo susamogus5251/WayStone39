@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -371,13 +372,17 @@ fun WayStoneDrawerContent(
 
     ModalDrawerSheet(
         drawerContainerColor = MaterialTheme.colorScheme.surface,
+        windowInsets = WindowInsets(0, 0, 0, 0),
         modifier = Modifier.width(322.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 36.dp)
         ) {
             // Drawer Header with WayStone Mascot + Title + Version pill + Accessible 48dp Close
             Row(
@@ -930,9 +935,9 @@ fun WayStoneDrawerContent(
                 }
             }
 
-            Spacer(Modifier.weight(1f))
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(16.dp))
             CreditsWatermarkFooter()
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -1172,138 +1177,156 @@ fun CreditsDisclaimerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            tonalElevation = 6.dp,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 520.dp)
-                .padding(vertical = 20.dp)
-                .testTag("credits_disclaimer_dialog")
+                .fillMaxSize()
+                .systemBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 28.dp)
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                tonalElevation = 6.dp,
                 modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .heightIn(max = 760.dp)
+                    .testTag("credits_disclaimer_dialog")
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = stringResource(R.string.credits_disclaimer_label),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                sfx.playSfx(WayStoneSfx.MENU_CLOSE)
-                                onDismiss()
-                            }
-                            .testTag("close_credits_disclaimer_icon")
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp)
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = stringResource(R.string.credits_disclaimer_label),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        sfx.playSfx(WayStoneSfx.MENU_CLOSE)
+                                        onDismiss()
+                                    }
+                                    .testTag("close_credits_disclaimer_icon")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.credits_disclaimer_close),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(34.dp)
-                                .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                        )
+                                    )
+                                )
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
+                                    RoundedCornerShape(20.dp)
+                                )
+                                .padding(vertical = 18.dp, horizontal = 16.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = stringResource(R.string.credits_disclaimer_close),
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
+                            Image(
+                                painter = painterResource(R.drawable.waystone_mascot_credits),
+                                contentDescription = stringResource(R.string.credits_disclaimer_mascot_cd),
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.height(190.dp)
                             )
                         }
-                    }
-                }
 
-                Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(16.dp))
 
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                                )
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = annotatedDisclaimer,
+                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(16.dp)
                             )
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+
+                        Text(
+                            text = stringResource(R.string.credits_author),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium
                         )
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
-                            RoundedCornerShape(20.dp)
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    Button(
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.MENU_CLOSE)
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 18.dp)
+                            .heightIn(min = 48.dp)
+                            .testTag("close_credits_disclaimer_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.credits_disclaimer_close),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            softWrap = false,
+                            maxLines = 1
                         )
-                        .padding(vertical = 18.dp, horizontal = 16.dp)
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.waystone_mascot_credits),
-                        contentDescription = stringResource(R.string.credits_disclaimer_mascot_cd),
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.height(190.dp)
-                    )
-                }
-
-                Spacer(Modifier.height(16.dp))
-
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = annotatedDisclaimer,
-                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                Text(
-                    text = stringResource(R.string.credits_author),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Medium
-                )
-
-                Spacer(Modifier.height(14.dp))
-
-                Button(
-                    onClick = {
-                        sfx.playSfx(WayStoneSfx.MENU_CLOSE)
-                        onDismiss()
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(vertical = 12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("close_credits_disclaimer_button")
-                ) {
-                    Text(
-                        text = stringResource(R.string.credits_disclaimer_close),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        softWrap = false,
-                        maxLines = 1
-                    )
+                    }
                 }
             }
         }
@@ -1318,7 +1341,7 @@ fun CreditsWatermarkFooter(modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 22.dp)
     ) {
         Text(
             text = stringResource(R.string.credits_author),
@@ -1379,8 +1402,9 @@ fun PersonalAiKeyDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
+                .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 28.dp)
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -1390,14 +1414,18 @@ fun PersonalAiKeyDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 520.dp)
+                    .heightIn(max = 760.dp)
                     .testTag("personal_ai_key_dialog")
             ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                        .padding(20.dp)
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp)
+                    ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Icon(
                             imageVector = AppIcons.Key,
@@ -1507,10 +1535,15 @@ fun PersonalAiKeyDialog(
                             .fillMaxWidth()
                             .testTag("personal_ai_key_input")
                     )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 18.dp)
                     ) {
                         if (currentApiKey.isNotBlank()) {
                             TextButton(
@@ -1593,8 +1626,9 @@ fun AppUpdateDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
+                .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 28.dp)
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -1604,14 +1638,18 @@ fun AppUpdateDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 540.dp)
+                    .heightIn(max = 760.dp)
                     .testTag("app_update_dialog")
             ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                        .padding(20.dp)
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp)
+                    ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Icon(
                             imageVector = AppIcons.TipsAndUpdates,
@@ -1908,10 +1946,15 @@ fun AppUpdateDialog(
                             modifier = Modifier.padding(10.dp)
                         )
                     }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 18.dp)
                     ) {
                         OutlinedButton(
                             onClick = {
@@ -1969,23 +2012,35 @@ fun CrashRecoveryDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
-            tonalElevation = 6.dp,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 540.dp)
-                .padding(vertical = 20.dp)
-                .testTag("crash_recovery_dialog")
+                .fillMaxSize()
+                .systemBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 28.dp)
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(20.dp)
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 540.dp)
+                    .heightIn(max = 760.dp)
+                    .testTag("crash_recovery_dialog")
             ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 22.dp)
+                ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
@@ -2165,6 +2220,7 @@ fun CrashRecoveryDialog(
                     }
                 }
             }
+        }
         }
     }
 }

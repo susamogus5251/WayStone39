@@ -93,7 +93,7 @@ enum class AppTutorial(
             TutorialSlide(
                 artIcon = WayStoneIcon.VOCE,
                 title = "Widget su Google Maps e Voce guida",
-                description = "Con \"Google Maps\" selezionato puoi aprire \"Opzioni Google Maps\" per premere \"Consenti\" (attiva il widget flottante sopra Maps con frecce ◀/▶, spunta, microfono, \"Ricalcola\" da qui e \"Riattiva\" ultima fermata), \"Attiva\" per la \"Conferma automatica uscita su Maps\", oppure \"Apri giro multi-tappa su Google Maps\". Con \"Voce guida\" comandi il giro a voce dicendo \"Consegna fatta\", \"Avanti\", \"Indietro\", \"Fermata precedente\" o \"Baule\".",
+                description = "Con \"Google Maps\" selezionato puoi aprire \"Opzioni Google Maps\" per premere \"Consenti\" (attiva il widget flottante sopra Maps con frecce ◀/▶, spunta, microfono, \"Ricalcola\" da qui e \"Riattiva\" ultima fermata) oppure \"Apri giro multi-tappa su Google Maps\". Con \"Voce guida\" comandi il giro a voce dicendo \"Consegna fatta\", \"Avanti\", \"Indietro\", \"Fermata precedente\" o \"Baule\".",
                 highlightChips = listOf("Opzioni Google Maps", "Widget Ricalcola / Riattiva", "Voce guida")
             )
         )

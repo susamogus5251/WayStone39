@@ -2271,7 +2271,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         val app = getApplication<Application>()
         if (prefs.preferredNavEngine == "GOOGLE_MAPS") {
             WayStoneOverlayCoordinator.startTandemNav(target.stop.id)
-            WayStoneOverlayCoordinator.armMapsExitAutoConfirm()
             if (prefs.floatingOverlayEnabled && DeviceHelpers.hasOverlayPermission(app)) {
                 FloatingNavOverlayService.start(app)
             }
@@ -3196,37 +3195,38 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         WayStoneCrashReporter.recordAction("Scansione batch fotocamera (${bitmaps.size} scatti)")
         batchScanJob?.cancel()
         batchScanJob = viewModelScope.launch {
-            val prefs = preferences.value
-            val useCloudAi = forceCloudAi ?: (isUserSignedIn.value && prefs.isOnlineMode && prefs.useAiScan)
-            if (useCloudAi && !isUserSignedIn.value) {
-                _batchQueueCount.value = 0
-                _batchProgress.value = null
-                _showLoginRequiredDialog.value = true
-                _actionState.value = AsyncActionState.Error(
-                    getApplication<Application>().getString(R.string.google_sign_in_message)
-                )
-                return@launch
-            }
-            if (useCloudAi && !prefs.isOnlineMode) {
-                _batchQueueCount.value = 0
-                _batchProgress.value = null
-                _actionState.value = AsyncActionState.Error(
-                    "Attiva la modalità Online nel menu per l'AI Gemini, oppure scegli OCR Locale."
-                )
-                return@launch
-            }
-            val apiKey = if (useCloudAi) effectivePersonalApiKey() else ""
-            if (useCloudAi && apiKey.isBlank()) {
-                _batchQueueCount.value = 0
-                _batchProgress.value = null
-                _showPersonalKeyDialog.value = true
-                _actionState.value = AsyncActionState.Error(
-                    "Configura la tua chiave Google AI Studio nel menu (o seleziona OCR Locale)."
-                )
-                return@launch
-            }
+            try {
+                val prefs = preferences.value
+                val useCloudAi = forceCloudAi ?: (isUserSignedIn.value && prefs.isOnlineMode && prefs.useAiScan)
+                if (useCloudAi && !isUserSignedIn.value) {
+                    _batchQueueCount.value = 0
+                    _batchProgress.value = null
+                    _showLoginRequiredDialog.value = true
+                    _actionState.value = AsyncActionState.Error(
+                        getApplication<Application>().getString(R.string.google_sign_in_message)
+                    )
+                    return@launch
+                }
+                if (useCloudAi && !prefs.isOnlineMode) {
+                    _batchQueueCount.value = 0
+                    _batchProgress.value = null
+                    _actionState.value = AsyncActionState.Error(
+                        "Attiva la modalità Online nel menu per l'AI Gemini, oppure scegli OCR Locale."
+                    )
+                    return@launch
+                }
+                val apiKey = if (useCloudAi) effectivePersonalApiKey() else ""
+                if (useCloudAi && apiKey.isBlank()) {
+                    _batchQueueCount.value = 0
+                    _batchProgress.value = null
+                    _showPersonalKeyDialog.value = true
+                    _actionState.value = AsyncActionState.Error(
+                        "Configura la tua chiave Google AI Studio nel menu (o seleziona OCR Locale)."
+                    )
+                    return@launch
+                }
 
-            val route = currentRoute.value ?: repository.ensureInitialRoute()
+                val route = currentRoute.value ?: repository.ensureInitialRoute()
             val total = bitmaps.size
             _batchQueueCount.value = total
             _batchProgress.value = BatchScanProgress(processed = 0, total = total, failed = 0)
@@ -3416,6 +3416,11 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 if (batchScanJob === coroutineContext[Job]) {
                     _batchQueueCount.value = 0
                     _batchProgress.value = null
+                }
+            }
+            } finally {
+                bitmaps.forEach { bmp ->
+                    if (!bmp.isRecycled) bmp.recycle()
                 }
             }
         }

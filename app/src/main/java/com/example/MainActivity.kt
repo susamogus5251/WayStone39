@@ -620,7 +620,7 @@ fun WayStoneApp(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .navigationBarsPadding()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                    .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 24.dp)
                             )
                         }
                     }

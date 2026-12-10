@@ -164,7 +164,7 @@ fun CodesScreen(
     val isSelecting = selectionMode || selectedIds.isNotEmpty()
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 64.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier.fillMaxSize()
     ) {
@@ -844,8 +844,9 @@ private fun EditParcelDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
+                .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 10.dp, vertical = 10.dp)
+                .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 26.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -969,7 +970,7 @@ private fun EditParcelDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 18.dp)
                     ) {
                         OutlinedButton(
                             onClick = { showMapPicker = true },

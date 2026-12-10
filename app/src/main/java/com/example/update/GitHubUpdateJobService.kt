@@ -10,6 +10,7 @@ import android.util.Log
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.UserPreferences
 import com.example.notifications.WayStoneNotificationHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,8 +26,11 @@ private const val JOB_TAG = "GitHubUpdateJobService"
 class GitHubUpdateJobService : JobService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeJob: Job? = null
+    @Volatile
+    private var stoppedBySystem: Boolean = false
 
     override fun onStartJob(params: JobParameters?): Boolean {
+        stoppedBySystem = false
         activeJob?.cancel()
         activeJob = serviceScope.launch {
             var shouldRescheduleOnError = false
@@ -34,7 +38,6 @@ class GitHubUpdateJobService : JobService() {
                 val prefsRepo = PreferencesRepository(applicationContext)
                 val prefs = prefsRepo.preferencesFlow.first()
                 if (!prefs.autoUpdateEnabled) {
-                    jobFinished(params, false)
                     return@launch
                 }
 
@@ -66,17 +69,22 @@ class GitHubUpdateJobService : JobService() {
 
                 val updatedPrefs = prefsRepo.preferencesFlow.first()
                 UpdateSchedulerHelper.scheduleUpdateCheck(applicationContext, updatedPrefs)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Log.w(JOB_TAG, "Background update check failed", e)
                 shouldRescheduleOnError = true
             } finally {
-                jobFinished(params, shouldRescheduleOnError)
+                if (!stoppedBySystem && params != null) {
+                    jobFinished(params, shouldRescheduleOnError)
+                }
             }
         }
         return true
     }
 
     override fun onStopJob(params: JobParameters?): Boolean {
+        stoppedBySystem = true
         activeJob?.cancel()
         return true
     }
@@ -155,6 +163,10 @@ object UpdateSchedulerHelper {
             .setPersisted(false)
             .build()
 
-        scheduler.schedule(jobInfo)
+        runCatching {
+            scheduler.schedule(jobInfo)
+        }.onFailure { e ->
+            Log.w(JOB_TAG, "Unable to schedule GitHub update check", e)
+        }
     }
 }

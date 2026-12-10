@@ -74,19 +74,6 @@
         </service>
 
         <service
-            android:name=".navigation.MapsExitConfirmAccessibilityService"
-            android:exported="true"
-            android:label="@string/accessibility_maps_confirm_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_maps_confirm_config" />
-        </service>
-
-        <service
             android:name=".update.GitHubUpdateJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="false" />

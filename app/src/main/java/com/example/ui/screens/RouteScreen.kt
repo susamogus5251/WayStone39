@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -174,14 +175,10 @@ fun RouteScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasOverlayPermission by remember { mutableStateOf(DeviceHelpers.hasOverlayPermission(context)) }
-    var hasAccessibilityAutoConfirm by remember {
-        mutableStateOf(DeviceHelpers.isMapsAutoConfirmAccessibilityEnabled(context))
-    }
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = DeviceHelpers.hasOverlayPermission(context)
-                hasAccessibilityAutoConfirm = DeviceHelpers.isMapsAutoConfirmAccessibilityEnabled(context)
                 viewModel.ensureOverlayRunningIfEligible()
             }
         }
@@ -270,7 +267,9 @@ fun RouteScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
-            contentPadding = PaddingValues(bottom = 24.dp),
+            contentPadding = PaddingValues(
+                bottom = if (isNavigating && activePopupStop != null) 156.dp else 64.dp
+            ),
             modifier = Modifier.fillMaxSize()
         ) {
             // 1. Hero Map Preview with overlapping rounded sheet cap (granular items below keep LazyColumn scroll-to-node exact)
@@ -574,7 +573,6 @@ fun RouteScreen(
                         preferredNavEngine = prefs.preferredNavEngine,
                         floatingOverlayEnabled = prefs.floatingOverlayEnabled,
                         hasOverlayPermission = hasOverlayPermission,
-                        hasAccessibilityAutoConfirm = hasAccessibilityAutoConfirm,
                         isVoiceListening = isVoiceListening,
                         lastHeardSpeech = lastHeardSpeech,
                         voiceError = voiceError,
@@ -585,7 +583,6 @@ fun RouteScreen(
                         onSelectNavEngine = { engine -> viewModel.setPreferredNavEngine(engine) },
                         onToggleFloatingOverlay = { enabled -> viewModel.setFloatingOverlayEnabled(enabled) },
                         onRequestOverlayPermission = { DeviceHelpers.openOverlayPermissionSettings(context) },
-                        onRequestAccessibilityAutoConfirm = { DeviceHelpers.openAccessibilitySettings(context) },
                         onShowOverlayNow = { viewModel.ensureOverlayRunningIfEligible() },
                         onStartNavigation = { viewModel.startInAppNavigation(announce = true) },
                         onOpenMultiStopGoogleMaps = {
@@ -900,7 +897,9 @@ fun RouteScreen(
                 onClose = { viewModel.stopInAppNavigation() },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(12.dp)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 24.dp)
             )
         }
     }
@@ -1463,7 +1462,6 @@ private fun NavigationAndVoiceControlBar(
     preferredNavEngine: String,
     floatingOverlayEnabled: Boolean,
     hasOverlayPermission: Boolean,
-    hasAccessibilityAutoConfirm: Boolean,
     isVoiceListening: Boolean,
     lastHeardSpeech: String,
     voiceError: String?,
@@ -1474,7 +1472,6 @@ private fun NavigationAndVoiceControlBar(
     onSelectNavEngine: (String) -> Unit,
     onToggleFloatingOverlay: (Boolean) -> Unit,
     onRequestOverlayPermission: () -> Unit,
-    onRequestAccessibilityAutoConfirm: () -> Unit,
     onShowOverlayNow: () -> Unit,
     onStartNavigation: () -> Unit,
     onOpenMultiStopGoogleMaps: () -> Unit,
@@ -1546,7 +1543,6 @@ private fun NavigationAndVoiceControlBar(
                             floatingOverlayEnabled -> "Widget ON"
                             else -> "Widget OFF"
                         }
-                        val autoConfirmStatus = if (hasAccessibilityAutoConfirm) "Auto-uscita ON" else "Auto-uscita OFF"
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1575,7 +1571,7 @@ private fun NavigationAndVoiceControlBar(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "$widgetStatus • $autoConfirmStatus",
+                                    text = widgetStatus,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (!hasOverlayPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -1665,60 +1661,6 @@ private fun NavigationAndVoiceControlBar(
                                         ) {
                                             Text("Mostra widget flottante ora", fontSize = 12.sp, softWrap = false)
                                         }
-                                    }
-                                }
-
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-
-                                // 2. Accessibility auto-confirm
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(
-                                        imageVector = if (hasAccessibilityAutoConfirm) Icons.Filled.CheckCircle else AppIcons.Directions,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Conferma automatica uscita su Maps",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = if (hasAccessibilityAutoConfirm) {
-                                                "Conferma da solo 'Uscire dalla navigazione?' al cambio meta."
-                                            } else {
-                                                "Attiva Accessibilità per confermare il popup di uscita al cambio meta."
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (!hasAccessibilityAutoConfirm) {
-                                        FilledTonalButton(
-                                            onClick = {
-                                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                                onRequestAccessibilityAutoConfirm()
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("enable_maps_auto_confirm_button")
-                                        ) {
-                                            Text("Attiva", softWrap = false, fontSize = 12.sp)
-                                        }
-                                    } else {
-                                        Text(
-                                            text = "Attivo",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.testTag("maps_auto_confirm_active_badge")
-                                        )
                                     }
                                 }
 
@@ -2648,8 +2590,9 @@ private fun AddManualStopDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
+                .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 10.dp, vertical = 10.dp)
+                .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 26.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -2788,7 +2731,7 @@ private fun AddManualStopDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 18.dp)
                     ) {
                         OutlinedButton(
                             onClick = {
@@ -2901,7 +2844,12 @@ private fun NewRouteDialog(
         onDismissRequest = onDismiss,
         title = { Text("Crea nuovo giro") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nome giro (es. Zona Valle)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = start, onValueChange = { start = it }, label = { Text("Punto di partenza") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = end, onValueChange = { end = it }, label = { Text("Punto di arrivo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -2932,86 +2880,143 @@ private fun ReenableStopPickerDialog(
     onDismiss: () -> Unit
 ) {
     val sfx = LocalWayStoneSound.current
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Riattiva una fermata") },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 28.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                tonalElevation = 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState())
+                    .widthIn(max = 520.dp)
+                    .heightIn(max = 720.dp)
+                    .testTag("reenable_stop_picker_dialog")
             ) {
-                Text(
-                    text = "Seleziona la fermata saltata o consegnata per sbaglio per riportarla nel giro:",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                deliveredStops.forEach { item ->
-                    val stop = item.stop
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onReenableStop(stop) }
-                            .testTag("picker_reenable_stop_${stop.id}")
+                            .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        Text(
+                            text = "Riattiva una fermata",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.MENU_CLOSE)
+                                onDismiss()
+                            },
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(
-                                imageVector = AppIcons.Undo,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stop.address.ifBlank { "Fermata senza indirizzo" },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val subtitle = buildString {
-                                    if (stop.recipientName.isNotBlank()) {
-                                        append(stop.recipientName)
-                                        append(" • ")
+                            Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                    ) {
+                        Text(
+                            text = "Seleziona la fermata saltata o consegnata per sbaglio per riportarla nel giro:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        deliveredStops.forEach { item ->
+                            val stop = item.stop
+                            Surface(
+                                onClick = { onReenableStop(stop) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .testTag("picker_reenable_stop_${stop.id}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = AppIcons.Undo,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stop.address.ifBlank { "Fermata senza indirizzo" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val subtitle = buildString {
+                                            if (stop.recipientName.isNotBlank()) {
+                                                append(stop.recipientName)
+                                                append(" • ")
+                                            }
+                                            append("${item.pacchiCount}P ${item.raccomandateCount}R")
+                                        }
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-                                    append("${item.pacchiCount}P ${item.raccomandateCount}R")
                                 }
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp)
+                    ) {
+                        TextButton(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.MENU_CLOSE)
+                                onDismiss()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Chiudi", softWrap = false)
                         }
                     }
                 }
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(
-                onClick = {
-                    sfx.playSfx(WayStoneSfx.MENU_CLOSE)
-                    onDismiss()
-                },
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("Chiudi", softWrap = false)
-            }
-        },
-        modifier = Modifier.testTag("reenable_stop_picker_dialog")
-    )
+        }
+    }
 }

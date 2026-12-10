@@ -41,13 +41,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -62,6 +68,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -237,7 +244,7 @@ fun ScannerCode39Screen(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 64.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier.fillMaxSize()
     ) {
@@ -1311,18 +1318,27 @@ private fun BatchCameraScannerDialog(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
+                .systemBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 14.dp)
+                .imePadding()
+                .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 28.dp)
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .heightIn(max = 760.dp)
                     .testTag("batch_camera_dialog")
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 6.dp)
+                    ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Scansione Multipla (${capturedBitmaps.size})",
@@ -1343,59 +1359,73 @@ private fun BatchCameraScannerDialog(
                         }
                     }
 
-                    Spacer(Modifier.height(8.dp))
-
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(350.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.Black)
-                            .testTag("camera_live_preview_container")
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp)
                     ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                PreviewView(ctx).apply {
-                                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                                    scaleType = PreviewView.ScaleType.FILL_CENTER
-                                    controller = cameraController
-                                }
-                            },
-                            update = { view ->
-                                if (view.controller !== cameraController) {
-                                    view.controller = cameraController
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 200.dp, max = 330.dp)
+                                .height(290.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.Black)
+                                .testTag("camera_live_preview_container")
+                        ) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    PreviewView(ctx).apply {
+                                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                                        controller = cameraController
+                                    }
+                                },
+                                update = { view ->
+                                    if (view.controller !== cameraController) {
+                                        view.controller = cameraController
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
 
-                        CameraLiveHighlightsOverlay(
-                            liveHighlights = liveHighlights,
-                            primaryRecognizedCode = primaryRecognizedCode,
-                            torchEnabled = torchEnabled,
-                            onToggleTorch = {
-                                val next = !torchEnabled
-                                val hasFlash = runCatching {
-                                    cameraController.cameraInfo?.hasFlashUnit() == true
-                                }.getOrDefault(true)
-                                if (hasFlash) {
-                                    torchEnabled = next
-                                    runCatching { cameraController.enableTorch(next) }
-                                } else {
-                                    torchEnabled = false
-                                    Toast.makeText(context, "Torcia non disponibile su questo dispositivo.", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                            CameraLiveHighlightsOverlay(
+                                liveHighlights = liveHighlights,
+                                primaryRecognizedCode = primaryRecognizedCode,
+                                torchEnabled = torchEnabled,
+                                onToggleTorch = {
+                                    val next = !torchEnabled
+                                    val hasFlash = runCatching {
+                                        cameraController.cameraInfo?.hasFlashUnit() == true
+                                    }.getOrDefault(true)
+                                    if (hasFlash) {
+                                        torchEnabled = next
+                                        runCatching { cameraController.enableTorch(next) }
+                                    } else {
+                                        torchEnabled = false
+                                        Toast.makeText(context, "Torcia non disponibile su questo dispositivo.", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = addToRoute, onCheckedChange = { addToRoute = it })
+                            Text("Aggiungi automaticamente al giro attivo", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
 
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = addToRoute, onCheckedChange = { addToRoute = it })
-                        Text("Aggiungi automaticamente al giro attivo", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 18.dp)
+                    ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         FilledTonalButton(
                             onClick = {
@@ -1470,6 +1500,7 @@ private fun BatchCameraScannerDialog(
                             Spacer(Modifier.width(6.dp))
                             Text("Ritaglia foto scattata", softWrap = false)
                         }
+                    }
                     }
                 }
             }
@@ -1930,47 +1961,77 @@ private fun MultiImageCropQueueDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(22.dp),
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .padding(vertical = 16.dp)
+                .fillMaxSize()
+                .systemBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 28.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (bitmaps.size > 1) {
-                                "Ritaglia foto ${currentIndex + 1} di ${bitmaps.size}"
-                            } else {
-                                "Ritaglia etichetta o CODE39"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Trascina il quadrato per spostarlo o tira un angolo per ridimensionarlo.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .heightIn(max = 760.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 6.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (bitmaps.size > 1) {
+                                    "Ritaglia foto ${currentIndex + 1} di ${bitmaps.size}"
+                                } else {
+                                    "Ritaglia etichetta o CODE39"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Trascina il quadrato per spostarlo o tira un angolo per ridimensionarlo.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                        }
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Chiudi")
-                    }
-                }
 
-                Spacer(Modifier.height(10.dp))
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(340.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF101415))
-                        .onSizeChanged { containerSize = it }
-                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 200.dp, max = 330.dp)
+                                .height(300.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF101415))
+                                .onSizeChanged { containerSize = it }
+                        ) {
                     Image(
                         bitmap = currentBitmap.asImageBitmap(),
                         contentDescription = "Immagine da ritagliare",
@@ -2126,12 +2187,17 @@ private fun MultiImageCropQueueDialog(
                             }
                         }
                     }
+                    }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 18.dp)
                 ) {
                     if (bitmaps.size > 1) {
                         OutlinedButton(
@@ -2141,7 +2207,9 @@ private fun MultiImageCropQueueDialog(
                             },
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                            modifier = Modifier.weight(1.1f)
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .heightIn(min = 48.dp)
                         ) {
                             Text("Analizza tutte (${bitmaps.size})", softWrap = false, maxLines = 1)
                         }
@@ -2156,7 +2224,9 @@ private fun MultiImageCropQueueDialog(
                             },
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                            modifier = Modifier.weight(0.9f)
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .heightIn(min = 48.dp)
                         ) {
                             Text(
                                 text = if (currentIndex + 1 < bitmaps.size) "Avanti" else "Analizza tutte",
@@ -2168,7 +2238,9 @@ private fun MultiImageCropQueueDialog(
                     } else {
                         TextButton(
                             onClick = onDismiss,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
                         ) {
                             Text("Annulla", softWrap = false)
                         }
@@ -2177,6 +2249,7 @@ private fun MultiImageCropQueueDialog(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1.4f)
+                                .heightIn(min = 48.dp)
                                 .testTag("confirm_crop_button")
                         ) {
                             Text("Analizza Ritaglio", softWrap = false, fontWeight = FontWeight.Bold)
@@ -2184,6 +2257,7 @@ private fun MultiImageCropQueueDialog(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -2266,52 +2340,82 @@ private fun MultiUriBatchCropDialog(
         return BatchCropSpec(xFrac, yFrac, wFrac, hFrac)
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(22.dp),
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .padding(vertical = 16.dp)
+                .fillMaxSize()
+                .systemBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 28.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (uris.size > 1) {
-                                "Foto ${safeIndex + 1} di ${uris.size} (max $MAX_MULTI_PHOTO_SELECTION)"
-                            } else {
-                                "Ritaglia etichetta o CODE39"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (uris.size > 1) {
-                                "Puoi avviare subito tutte le ${uris.size} foto o ritagliare solo quelle storte."
-                            } else {
-                                "Trascina il quadrato per spostarlo o tira un angolo per ridimensionarlo."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .heightIn(max = 760.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 6.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (uris.size > 1) {
+                                    "Foto ${safeIndex + 1} di ${uris.size} (max $MAX_MULTI_PHOTO_SELECTION)"
+                                } else {
+                                    "Ritaglia etichetta o CODE39"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (uris.size > 1) {
+                                    "Puoi avviare subito tutte le ${uris.size} foto o ritagliare solo quelle storte."
+                                } else {
+                                    "Trascina il quadrato per spostarlo o tira un angolo per ridimensionarlo."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                        }
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Chiudi")
-                    }
-                }
 
-                Spacer(Modifier.height(10.dp))
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(310.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF101415))
-                        .onSizeChanged { containerSize = it }
-                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 190.dp, max = 310.dp)
+                                .height(275.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF101415))
+                                .onSizeChanged { containerSize = it }
+                        ) {
                     val bmp = loadedBitmap
                     if (isLoading || bmp == null) {
                         CircularProgressIndicator()
@@ -2469,9 +2573,14 @@ private fun MultiUriBatchCropDialog(
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
 
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                ) {
                     Checkbox(checked = addToRoute, onCheckedChange = { addToRoute = it })
                     Text(
                         text = "Aggiungi al giro attivo",
@@ -2481,7 +2590,8 @@ private fun MultiUriBatchCropDialog(
                     if (canAddMore) {
                         TextButton(
                             onClick = onAddMorePhotos,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -2493,7 +2603,9 @@ private fun MultiUriBatchCropDialog(
                 if (uris.size > 1) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
                     ) {
                         TextButton(
                             onClick = {
@@ -2501,7 +2613,9 @@ private fun MultiUriBatchCropDialog(
                                 if (safeIndex > 0) currentIndex = safeIndex - 1
                             },
                             enabled = safeIndex > 0,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
                         ) {
                             Text("← Precedente", softWrap = false)
                         }
@@ -2511,21 +2625,29 @@ private fun MultiUriBatchCropDialog(
                                 if (safeIndex + 1 < uris.size) currentIndex = safeIndex + 1
                             },
                             enabled = safeIndex + 1 < uris.size,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
                         ) {
                             Text("Salva ritaglio →", softWrap = false)
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
                 }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 18.dp)
                 ) {
                     TextButton(
                         onClick = onDismiss,
-                        modifier = Modifier.weight(0.75f)
+                        modifier = Modifier
+                            .weight(0.75f)
+                            .heightIn(min = 48.dp)
                     ) {
                         Text("Annulla", softWrap = false)
                     }
@@ -2539,6 +2661,7 @@ private fun MultiUriBatchCropDialog(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1.45f)
+                            .heightIn(min = 48.dp)
                             .testTag("confirm_crop_button")
                     ) {
                         Text(
@@ -2550,6 +2673,7 @@ private fun MultiUriBatchCropDialog(
                     }
                 }
             }
+        }
         }
     }
 }

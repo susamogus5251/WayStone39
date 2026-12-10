@@ -266,8 +266,15 @@ class RouteReoptimizerAndRecoveryTest {
 
         composeRule.onNodeWithTag("reenable_stop_picker_dialog").assertIsDisplayed()
         composeRule.onNodeWithTag("picker_reenable_stop_$deliveredStop2Id").performClick()
+        composeRule.waitForIdle()
+        assertTrue(
+            composeRule.onAllNodes(hasTestTag("reenable_stop_picker_dialog"))
+                .fetchSemanticsNodes()
+                .isEmpty()
+        )
 
         composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.waitForIdle()
             runBlocking {
                 singletonRepo.getStopById(deliveredStop2Id)?.isDelivered == false &&
                     singletonRepo.getStopById(pendingStopId)?.isDelivered == false

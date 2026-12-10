@@ -48,8 +48,6 @@
     <string name="overlay_reenable_cd">Riattiva ultima fermata saltata o consegnata</string>
     <string name="scan_image_thumb_cd">Apri immagine originale della scansione</string>
     <string name="scan_image_dialog_title">Immagine scansione &amp; correzione</string>
-    <string name="accessibility_maps_confirm_label">WayStone39 - Cambio meta Maps</string>
-    <string name="accessibility_maps_confirm_description">Conferma automaticamente il popup "Uscire dalla navigazione?" di Google Maps solo quando cambi fermata da WayStone39.</string>
     <string name="crash_recovery_title">Chiusura inaspettata rilevata</string>
     <string name="crash_recovery_subtitle">Al precedente utilizzo l\'app si è interrotta in modo imprevisto. I tuoi giri e codici locali sono al sicuro.</string>
     <string name="crash_recovery_dismiss">Chiudi e continua</string>

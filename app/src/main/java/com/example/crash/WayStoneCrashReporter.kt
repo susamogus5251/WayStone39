@@ -276,8 +276,10 @@ object WayStoneCrashReporter {
     private fun rootCauseOf(throwable: Throwable): Throwable {
         var cur = throwable
         var depth = 0
-        while (cur.cause != null && cur.cause !== cur && depth < 12) {
-            cur = cur.cause!!
+        while (depth < 12) {
+            val next = cur.cause ?: break
+            if (next === cur) break
+            cur = next
             depth++
         }
         return cur

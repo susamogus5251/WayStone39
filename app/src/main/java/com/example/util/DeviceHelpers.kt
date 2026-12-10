@@ -127,58 +127,6 @@ object DeviceHelpers {
         }
     }
 
-    fun isMapsAutoConfirmAccessibilityEnabled(context: Context): Boolean {
-        val serviceFull = "${context.packageName}/com.example.navigation.MapsExitConfirmAccessibilityService"
-        val serviceShort = "${context.packageName}/.navigation.MapsExitConfirmAccessibilityService"
-        val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? android.view.accessibility.AccessibilityManager
-        val activeFromManager = try {
-            am?.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-                ?.any { info ->
-                    val id = info.id.orEmpty()
-                    id == serviceFull || id == serviceShort
-                } == true
-        } catch (_: Exception) {
-            false
-        }
-        if (activeFromManager) return true
-
-        val enabledSetting = try {
-            android.provider.Settings.Secure.getString(
-                context.contentResolver,
-                android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-            ).orEmpty()
-        } catch (_: Exception) {
-            ""
-        }
-        return enabledSetting.split(':').any { entry ->
-            val trimmed = entry.trim()
-            trimmed == serviceFull || trimmed == serviceShort
-        }
-    }
-
-    fun openAccessibilitySettings(context: Context): Boolean {
-        return try {
-            context.startActivity(
-                Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            )
-            Toast.makeText(
-                context,
-                "Attiva 'WayStone39 - Cambio meta Maps' in Accessibilità.",
-                Toast.LENGTH_LONG
-            ).show()
-            true
-        } catch (_: Exception) {
-            Toast.makeText(
-                context,
-                "Apri Impostazioni > Accessibilità > WayStone39 - Cambio meta Maps.",
-                Toast.LENGTH_LONG
-            ).show()
-            false
-        }
-    }
-
     fun buildGoogleMapsNavigationUri(
         latitude: Double?,
         longitude: Double?,
