@@ -1,5 +1,6 @@
 package com.example.auth
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
@@ -107,8 +108,18 @@ fun safeFirebaseAuth(context: Context): FirebaseAuth? = try {
     null
 }
 
+@SuppressLint("DiscouragedApi")
 internal fun resolveWebClientId(context: Context): String? = try {
-    context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
+    val resId = context.resources.getIdentifier(
+        "default_web_client_id",
+        "string",
+        context.packageName
+    )
+    if (resId != 0) {
+        context.getString(resId).takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
 } catch (_: Exception) {
     null
 }
