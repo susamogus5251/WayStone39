@@ -36,11 +36,13 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +80,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.AddressLookupCandidate
+import com.example.data.local.AddressNormalizer
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.ScannedParcelEntity
 import com.example.data.local.WayStoneRepository
@@ -121,6 +124,7 @@ fun CodesScreen(
     val allParcels by viewModel.allParcels.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
+    val isRecheckingAi by viewModel.isRecheckingAi.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(CodesFilter.ALL) }
@@ -444,6 +448,11 @@ fun CodesScreen(
                         },
                         onEdit = { editingParcel = parcel },
                         onInspectImage = { inspectingParcel = parcel },
+                        isRecheckingAi = isRecheckingAi,
+                        onRetryWithAi = {
+                            sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                            viewModel.retryParcelWithAi(parcel)
+                        },
                         onExportPng = {
                             scope.launch {
                                 val uri = withContext(Dispatchers.IO) {
@@ -486,6 +495,11 @@ fun CodesScreen(
                         },
                         onEdit = { editingParcel = parcel },
                         onInspectImage = { inspectingParcel = parcel },
+                        isRecheckingAi = isRecheckingAi,
+                        onRetryWithAi = {
+                            sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                            viewModel.retryParcelWithAi(parcel)
+                        },
                         onExportPng = {
                             scope.launch {
                                 val uri = withContext(Dispatchers.IO) {
@@ -553,9 +567,14 @@ fun CodesScreen(
             showCode39Field = true,
             showParcelTypeSelector = true,
             isOnline = prefs.isOnlineMode,
+            isRecheckingAi = isRecheckingAi,
             onSearchAddress = { q -> viewModel.searchAddressLive(q) },
             onOpenMapPin = { editedAddr ->
                 mapPinParcel = freshParcel to editedAddr.ifBlank { freshParcel.parcelName }
+            },
+            onRetryWithAi = {
+                sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                viewModel.retryParcelWithAi(freshParcel)
             },
             onSaveCorrections = { code, addr, rec, phone, details, parcelType, inTrunk, selLat, selLng ->
                 viewModel.correctScannedParcel(
@@ -617,15 +636,19 @@ private fun SavedParcelRowCard(
     parcel: ScannedParcelEntity,
     showCheckbox: Boolean,
     isSelected: Boolean,
+    isRecheckingAi: Boolean,
     onToggleSelect: () -> Unit,
     onToggleTrunk: () -> Unit,
     onChangeType: (String) -> Unit,
     onEdit: () -> Unit,
     onInspectImage: () -> Unit,
+    onRetryWithAi: () -> Unit,
     onExportPng: () -> Unit
 ) {
     val semantic = LocalWayStoneColors.current
     val isRacc = parcel.parcelType == "RACCOMANDATA"
+    val isMissingAddress = parcel.parcelName.equals("Indirizzo non rilevato", ignoreCase = true) ||
+        AddressNormalizer.isPlaceholderAddress(parcel.parcelName)
     Card(
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
@@ -757,6 +780,30 @@ private fun SavedParcelRowCard(
                         leadingIcon = { Icon(AppIcons.Luggage, contentDescription = null, modifier = Modifier.size(14.dp)) },
                         label = { Text("Baule", fontSize = 11.sp, softWrap = false) }
                     )
+                }
+
+                if (parcel.scanImagePath.isNotBlank() || isMissingAddress) {
+                    FilledTonalButton(
+                        onClick = onRetryWithAi,
+                        enabled = !isRecheckingAi,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        colors = if (isMissingAddress) {
+                            ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        } else {
+                            ButtonDefaults.filledTonalButtonColors()
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("retry_parcel_ai_button_${parcel.id}")
+                    ) {
+                        Icon(AppIcons.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("2° AI", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, softWrap = false, maxLines = 1)
+                    }
                 }
             }
         }

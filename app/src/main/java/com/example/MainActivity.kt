@@ -22,9 +22,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
@@ -60,9 +57,7 @@ import com.example.ui.screens.PhonebookScreen
 import com.example.ui.screens.RouteScreen
 import com.example.ui.screens.ScannerCode39Screen
 import com.example.ui.theme.WayStoneTheme
-import com.example.update.GitHubUpdateManager
 import com.example.update.UpdateCheckState
-import com.example.update.UpdateInstallState
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
 import com.example.util.WayStoneSoundController
@@ -215,7 +210,7 @@ class MainActivity : ComponentActivity() {
                         if (latestIntentState?.getBooleanExtra(WayStoneNotificationHelper.EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
                             latestIntentState?.removeExtra(WayStoneNotificationHelper.EXTRA_OPEN_UPDATE_DIALOG)
                             vm.openUpdateDialog()
-                            vm.checkAndAutoInstallUpdates(activityContext)
+                            vm.checkForUpdatesManually()
                         }
                         if (latestIntentState?.getBooleanExtra(FloatingNavOverlayService.EXTRA_REQUEST_MIC_PERMISSION, false) == true) {
                             latestIntentState?.removeExtra(FloatingNavOverlayService.EXTRA_REQUEST_MIC_PERMISSION)
@@ -319,7 +314,6 @@ fun WayStoneApp(
     val showPersonalKeyDialog by viewModel.showPersonalKeyDialog.collectAsStateWithLifecycle()
     val showLoginRequiredDialog by viewModel.showLoginRequiredDialog.collectAsStateWithLifecycle()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
-    val updateInstallState by viewModel.updateInstallState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
     val learnedAddresses by viewModel.learnedAddresses.collectAsStateWithLifecycle()
     val showLearnedArchiveDialog by viewModel.showLearnedArchiveDialog.collectAsStateWithLifecycle()
@@ -336,25 +330,6 @@ fun WayStoneApp(
     val context = LocalContext.current
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val soundController = remember(context) { WayStoneSoundController(context) }
-
-    val installPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        viewModel.onUnknownSourcesPermissionReturned(context)
-    }
-
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, updateInstallState) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME &&
-                updateInstallState is UpdateInstallState.NeedsUnknownSourcesPermission
-            ) {
-                viewModel.onUnknownSourcesPermissionReturned(context)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -525,9 +500,7 @@ fun WayStoneApp(
                             if (current is UpdateCheckState.UpdateAvailable) {
                                 scope.launch { drawerState.close() }
                                 viewModel.openUpdateDialog()
-                                if (current.release.hasDirectApk) {
-                                    viewModel.downloadAndInstallUpdate(context)
-                                }
+                                viewModel.openGitHubReleasePage(context)
                             } else {
                                 viewModel.checkForUpdatesManually()
                             }
@@ -585,18 +558,21 @@ fun WayStoneApp(
                                         cumulativeDx = 0f
                                         triggered = false
                                     },
-                                    onHorizontalDrag = { _, dragAmount ->
-                                        if (!triggered && drawerState.isClosed) {
-                                            cumulativeDx += dragAmount
-                                            val matches = if (openRightward) {
-                                                cumulativeDx > swipeThresholdPx
-                                            } else {
-                                                cumulativeDx < -swipeThresholdPx
-                                            }
-                                            if (matches) {
-                                                triggered = true
-                                                soundController.play(WayStoneSfx.MENU_OPEN)
-                                                scope.launch { drawerState.open() }
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        if (!change.isConsumed && !triggered && drawerState.isClosed) {
+                                            val deltaY = kotlin.math.abs(change.position.y - change.previousPosition.y)
+                                            if (kotlin.math.abs(dragAmount) > deltaY * 1.1f) {
+                                                cumulativeDx += dragAmount
+                                                val matches = if (openRightward) {
+                                                    cumulativeDx > swipeThresholdPx
+                                                } else {
+                                                    cumulativeDx < -swipeThresholdPx
+                                                }
+                                                if (matches) {
+                                                    triggered = true
+                                                    soundController.play(WayStoneSfx.MENU_OPEN)
+                                                    scope.launch { drawerState.open() }
+                                                }
                                             }
                                         }
                                     }
@@ -684,15 +660,7 @@ fun WayStoneApp(
             AppUpdateDialog(
                 prefs = prefs,
                 updateCheckState = updateCheckState,
-                updateInstallState = updateInstallState,
                 onCheckNow = { viewModel.checkForUpdatesManually() },
-                onDownloadAndInstall = { viewModel.downloadAndInstallUpdate(context) },
-                onGrantInstallPermissionAndInstall = {
-                    installPermissionLauncher.launch(
-                        GitHubUpdateManager.buildInstallPermissionIntent(context)
-                    )
-                },
-                onRetryInstallApk = { viewModel.retryInstallApk(context) },
                 onSaveSchedule = { enabled, frequencyHours, hour, minute ->
                     viewModel.setUpdateSchedule(enabled, frequencyHours, hour, minute)
                 },

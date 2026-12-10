@@ -19,6 +19,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -27,15 +28,21 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.example.MainActivity
 import com.example.R
+import com.example.ai.WayStoneAiService
+import com.example.data.local.CourierRouteEntity
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.ScannedParcelEntity
 import com.example.data.local.WayStoneDatabase
+import com.example.data.local.WayStoneRepository
+import com.example.navigation.RouteReoptimizeOutcome
+import com.example.navigation.RouteReoptimizer
 import com.example.navigation.WayStoneOverlayCoordinator
 import com.example.notifications.WayStoneNotificationHelper
 import com.example.util.DeviceHelpers
 import com.example.util.WayStoneSfx
 import com.example.util.WayStoneSoundController
+import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -44,10 +51,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -61,9 +70,14 @@ class FloatingNavOverlayService : Service() {
     private var observeJob: Job? = null
     private var soundController: WayStoneSoundController? = null
 
+    private var currentRouteEntity: CourierRouteEntity? = null
     private var currentPendingStops: List<DeliveryStopEntity> = emptyList()
+    private var currentDeliveredStops: List<DeliveryStopEntity> = emptyList()
+    private var currentParcelsByStopId: Map<Long?, List<ScannedParcelEntity>> = emptyMap()
     private var currentActiveStop: DeliveryStopEntity? = null
     private var currentIsDarkMode: Boolean = false
+    private var currentIsOnlineMode: Boolean = true
+    private var isReoptimizing: Boolean = false
     private var lastForegroundAddress: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -217,6 +231,8 @@ class FloatingNavOverlayService : Service() {
         val voiceButton = view.findViewById<ImageButton>(R.id.overlay_voice_button)
         val doneButton = view.findViewById<ImageButton>(R.id.overlay_done_button)
         val closeButton = view.findViewById<ImageButton>(R.id.overlay_close_button)
+        val reoptimizeButton = view.findViewById<View>(R.id.overlay_reoptimize_button)
+        val reenableButton = view.findViewById<View>(R.id.overlay_reenable_button)
         val dragHeader = view.findViewById<View>(R.id.overlay_drag_header)
         val destContainer = view.findViewById<View>(R.id.overlay_destination_container)
 
@@ -234,6 +250,14 @@ class FloatingNavOverlayService : Service() {
 
         doneButton.setOnClickListener {
             handleMarkDelivered()
+        }
+
+        reoptimizeButton.setOnClickListener {
+            handleReoptimizeFromHere()
+        }
+
+        reenableButton.setOnClickListener {
+            handleReenableLastStop()
         }
 
         closeButton.setOnClickListener {
@@ -358,13 +382,155 @@ class FloatingNavOverlayService : Service() {
                 )
             } else {
                 soundController?.play(WayStoneSfx.DESTINATION_REACHED)
+                WayStoneOverlayCoordinator.setActiveStopId(null)
                 Toast.makeText(
                     this@FloatingNavOverlayService,
-                    "Ultima fermata consegnata! Giro completato.",
+                    "Ultima fermata segnata! Usa Riattiva se hai sbagliato.",
                     Toast.LENGTH_SHORT
                 ).show()
-                WayStoneOverlayCoordinator.stopTandemNav()
-                stopSelf()
+            }
+        }
+    }
+
+    private fun handleReenableLastStop() {
+        val lastDelivered = currentDeliveredStops.firstOrNull()
+        if (lastDelivered == null) {
+            Toast.makeText(this, "Nessuna fermata da riattivare.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val db = WayStoneDatabase.getInstance(applicationContext)
+        val repository = WayStoneRepository(db, applicationContext)
+        serviceScope.launch {
+            val restored = withContext(Dispatchers.IO) {
+                repository.reenableStop(lastDelivered.id)
+            } ?: return@launch
+            soundController?.play(WayStoneSfx.NAV_SELECT)
+            WayStoneOverlayCoordinator.startTandemNav(restored.id)
+            WayStoneOverlayCoordinator.armMapsExitAutoConfirm()
+            DeviceHelpers.openInGoogleMaps(
+                context = this@FloatingNavOverlayService,
+                latitude = restored.latitude,
+                longitude = restored.longitude,
+                address = restored.address,
+                navigationMode = true
+            )
+            Toast.makeText(
+                this@FloatingNavOverlayService,
+                "Riattivata: ${restored.address.ifBlank { "Fermata" }}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun handleReoptimizeFromHere() {
+        if (isReoptimizing) return
+        val route = currentRouteEntity ?: return
+        if (currentPendingStops.isEmpty()) {
+            Toast.makeText(
+                this,
+                "Nessuna fermata residua da ricalcolare.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        isReoptimizing = true
+        refreshOverlayControls()
+        soundController?.play(WayStoneSfx.ROUTE_SPARK)
+
+        val db = WayStoneDatabase.getInstance(applicationContext)
+        val repository = WayStoneRepository(db, applicationContext)
+        val prefsRepo = PreferencesRepository(applicationContext)
+        val aiService = WayStoneAiService()
+        val fallbackActiveStop = currentActiveStop
+
+        serviceScope.launch {
+            try {
+                val hasFine = ContextCompat.checkSelfPermission(
+                    this@FloatingNavOverlayService,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+                val hasCoarse = ContextCompat.checkSelfPermission(
+                    this@FloatingNavOverlayService,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+
+                val coords = if (hasFine || hasCoarse) {
+                    withTimeoutOrNull(2_500L) {
+                        DeviceHelpers.getCurrentCoordinates(this@FloatingNavOverlayService)
+                    }
+                } else {
+                    null
+                }
+
+                val uid = try {
+                    FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                val personalKey = if (uid.isNotBlank()) {
+                    try {
+                        prefsRepo.observePersonalApiKey(uid).first()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                } else {
+                    ""
+                }
+
+                val outcome = withContext(Dispatchers.IO) {
+                    RouteReoptimizer.optimizeOrReoptimize(
+                        context = applicationContext,
+                        repository = repository,
+                        aiService = aiService,
+                        route = route,
+                        isOnline = currentIsOnlineMode,
+                        personalApiKey = personalKey,
+                        userLat = coords?.latitude,
+                        userLng = coords?.longitude,
+                        fromCurrentPosition = true,
+                        activeStopFallback = fallbackActiveStop
+                    )
+                }
+
+                when (outcome) {
+                    is RouteReoptimizeOutcome.Success -> {
+                        val nextTarget = outcome.nextTargetStop
+                        if (nextTarget != null) {
+                            soundController?.play(WayStoneSfx.NAV_SELECT)
+                            WayStoneOverlayCoordinator.startTandemNav(nextTarget.id)
+                            WayStoneOverlayCoordinator.armMapsExitAutoConfirm()
+                            DeviceHelpers.openInGoogleMaps(
+                                context = this@FloatingNavOverlayService,
+                                latitude = nextTarget.latitude,
+                                longitude = nextTarget.longitude,
+                                address = nextTarget.address,
+                                navigationMode = true
+                            )
+                        }
+                        Toast.makeText(
+                            this@FloatingNavOverlayService,
+                            "Giro ricalcolato dalla posizione attuale",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    is RouteReoptimizeOutcome.NoStops -> {
+                        Toast.makeText(
+                            this@FloatingNavOverlayService,
+                            outcome.reason,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            } catch (_: Exception) {
+                Toast.makeText(
+                    this@FloatingNavOverlayService,
+                    "Errore durante il ricalcolo del giro.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } finally {
+                isReoptimizing = false
+                refreshOverlayControls()
             }
         }
     }
@@ -404,7 +570,9 @@ class FloatingNavOverlayService : Service() {
     }
 
     private data class RouteOverlayData(
+        val route: CourierRouteEntity?,
         val pendingStops: List<DeliveryStopEntity>,
+        val deliveredStops: List<DeliveryStopEntity>,
         val parcelsByStopId: Map<Long?, List<ScannedParcelEntity>>
     )
 
@@ -412,6 +580,7 @@ class FloatingNavOverlayService : Service() {
         val data: RouteOverlayData,
         val activeStopId: Long?,
         val isDarkMode: Boolean,
+        val isOnlineMode: Boolean,
         val soundEnabled: Boolean,
         val isVoiceListening: Boolean
     )
@@ -423,14 +592,21 @@ class FloatingNavOverlayService : Service() {
 
         val routeDataFlow = db.courierRouteDao().observeCurrentRoute().flatMapLatest { route ->
             if (route == null) {
-                flowOf(RouteOverlayData(emptyList(), emptyMap()))
+                flowOf(RouteOverlayData(null, emptyList(), emptyList(), emptyMap()))
             } else {
                 combine(
                     db.deliveryStopDao().observeStopsForRoute(route.id),
                     db.scannedParcelDao().observeParcelsForRoute(route.id)
                 ) { stops, parcels ->
                     RouteOverlayData(
+                        route = route,
                         pendingStops = WayStoneOverlayCoordinator.pendingStops(stops),
+                        deliveredStops = stops
+                            .filter { it.isDelivered }
+                            .sortedWith(
+                                compareByDescending<DeliveryStopEntity> { it.deliveredAt ?: 0L }
+                                    .thenByDescending { it.id }
+                            ),
                         parcelsByStopId = parcels.groupBy { it.stopId }
                     )
                 }
@@ -448,13 +624,18 @@ class FloatingNavOverlayService : Service() {
                     data = routeData,
                     activeStopId = activeId,
                     isDarkMode = prefs.isDarkMode,
+                    isOnlineMode = prefs.isOnlineMode,
                     soundEnabled = prefs.soundEffectsEnabled,
                     isVoiceListening = isVoiceListening
                 )
             }.collectLatest { state ->
                 soundController?.enabled = state.soundEnabled
+                currentRouteEntity = state.data.route
                 currentPendingStops = state.data.pendingStops
+                currentDeliveredStops = state.data.deliveredStops
+                currentParcelsByStopId = state.data.parcelsByStopId
                 currentIsDarkMode = state.isDarkMode
+                currentIsOnlineMode = state.isOnlineMode
 
                 val activeStop = WayStoneOverlayCoordinator.resolveActiveStop(
                     pending = state.data.pendingStops,
@@ -467,6 +648,7 @@ class FloatingNavOverlayService : Service() {
 
                 renderOverlay(
                     pendingStops = state.data.pendingStops,
+                    deliveredStops = state.data.deliveredStops,
                     activeStop = activeStop,
                     parcels = activeStop?.let { state.data.parcelsByStopId[it.id].orEmpty() }.orEmpty(),
                     isDarkMode = state.isDarkMode,
@@ -485,8 +667,21 @@ class FloatingNavOverlayService : Service() {
         }
     }
 
+    private fun refreshOverlayControls() {
+        val active = currentActiveStop
+        renderOverlay(
+            pendingStops = currentPendingStops,
+            deliveredStops = currentDeliveredStops,
+            activeStop = active,
+            parcels = active?.let { currentParcelsByStopId[it.id].orEmpty() }.orEmpty(),
+            isDarkMode = currentIsDarkMode,
+            isVoiceListening = WayStoneOverlayCoordinator.isVoiceListening.value
+        )
+    }
+
     private fun renderOverlay(
         pendingStops: List<DeliveryStopEntity>,
+        deliveredStops: List<DeliveryStopEntity>,
         activeStop: DeliveryStopEntity?,
         parcels: List<ScannedParcelEntity>,
         isDarkMode: Boolean,
@@ -502,6 +697,13 @@ class FloatingNavOverlayService : Service() {
         val voiceBtn = view.findViewById<ImageButton>(R.id.overlay_voice_button)
         val doneBtn = view.findViewById<ImageButton>(R.id.overlay_done_button)
         val closeBtn = view.findViewById<ImageButton>(R.id.overlay_close_button)
+        val quickRow = view.findViewById<LinearLayout>(R.id.overlay_quick_actions_row)
+        val reoptimizeBtn = view.findViewById<LinearLayout>(R.id.overlay_reoptimize_button)
+        val reoptimizeIcon = view.findViewById<ImageView>(R.id.overlay_reoptimize_icon)
+        val reoptimizeText = view.findViewById<TextView>(R.id.overlay_reoptimize_text)
+        val reenableBtn = view.findViewById<LinearLayout>(R.id.overlay_reenable_button)
+        val reenableIcon = view.findViewById<ImageView>(R.id.overlay_reenable_icon)
+        val reenableText = view.findViewById<TextView>(R.id.overlay_reenable_text)
 
         root.setBackgroundResource(
             if (isDarkMode) R.drawable.bg_overlay_widget_dark else R.drawable.bg_overlay_widget_light
@@ -531,6 +733,12 @@ class FloatingNavOverlayService : Service() {
         closeBtn.setBackgroundResource(
             if (isDarkMode) R.drawable.bg_notif_secondary_dark else R.drawable.bg_notif_secondary_light
         )
+        reoptimizeBtn.setBackgroundResource(
+            if (isDarkMode) R.drawable.bg_overlay_arrow_dark else R.drawable.bg_overlay_arrow_light
+        )
+        reenableBtn.setBackgroundResource(
+            if (isDarkMode) R.drawable.bg_notif_secondary_dark else R.drawable.bg_notif_secondary_light
+        )
 
         val emeraldColor = if (isDarkMode) COLOR_DARK_EMERALD else COLOR_LIGHT_EMERALD
         val primaryTextColor = if (isDarkMode) COLOR_DARK_TEXT else COLOR_LIGHT_TEXT
@@ -549,6 +757,37 @@ class FloatingNavOverlayService : Service() {
         )
         doneBtn.setColorFilter(onEmeraldColor, PorterDuff.Mode.SRC_IN)
         closeBtn.setColorFilter(primaryTextColor, PorterDuff.Mode.SRC_IN)
+        reoptimizeIcon.setColorFilter(emeraldColor, PorterDuff.Mode.SRC_IN)
+        reoptimizeText.setTextColor(primaryTextColor)
+        reenableIcon.setColorFilter(primaryTextColor, PorterDuff.Mode.SRC_IN)
+        reenableText.setTextColor(primaryTextColor)
+
+        val showReoptimize = pendingStops.isNotEmpty()
+        val showReenable = deliveredStops.isNotEmpty()
+
+        reoptimizeBtn.visibility = if (showReoptimize) View.VISIBLE else View.GONE
+        reoptimizeBtn.isEnabled = !isReoptimizing
+        reoptimizeBtn.alpha = if (isReoptimizing) 0.55f else 1f
+        reoptimizeText.text = if (isReoptimizing) {
+            "Ricalcolo..."
+        } else {
+            getString(R.string.overlay_reoptimize_label)
+        }
+
+        reenableBtn.visibility = if (showReenable) View.VISIBLE else View.GONE
+        (reenableBtn.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            val targetMargin = if (showReoptimize) dpToPx(8) else 0
+            if (lp.marginStart != targetMargin) {
+                lp.marginStart = targetMargin
+                reenableBtn.layoutParams = lp
+            }
+        }
+        reenableText.text = if (showReenable && !showReoptimize) {
+            "Riattiva ultima fermata"
+        } else {
+            getString(R.string.overlay_reenable_label)
+        }
+        quickRow.visibility = if (showReoptimize || showReenable) View.VISIBLE else View.GONE
 
         if (activeStop == null) {
             badgeText.text = "WAYSTONE39 • GIRO COMPLETATO"
@@ -611,7 +850,7 @@ class FloatingNavOverlayService : Service() {
     private fun clampPositionToScreen(params: WindowManager.LayoutParams) {
         val dm = resources.displayMetrics
         val maxX = (dm.widthPixels - params.width).coerceAtLeast(0)
-        val maxY = (dm.heightPixels - dpToPx(120)).coerceAtLeast(0)
+        val maxY = (dm.heightPixels - dpToPx(176)).coerceAtLeast(0)
         params.x = params.x.coerceIn(0, maxX)
         params.y = params.y.coerceIn(dpToPx(24), maxY.coerceAtLeast(dpToPx(24)))
     }

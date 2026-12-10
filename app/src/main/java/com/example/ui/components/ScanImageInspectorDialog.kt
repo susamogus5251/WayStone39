@@ -30,7 +30,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -139,8 +141,10 @@ fun ScanImageInspectorDialog(
     showCode39Field: Boolean = false,
     showParcelTypeSelector: Boolean = true,
     isOnline: Boolean = true,
+    isRecheckingAi: Boolean = false,
     onSearchAddress: (suspend (String) -> List<AddressLookupCandidate>)? = null,
     onOpenMapPin: ((currentAddress: String) -> Unit)? = null,
+    onRetryWithAi: (() -> Unit)? = null,
     onSaveCorrections: (
         code39: String,
         address: String,
@@ -468,21 +472,55 @@ fun ScanImageInspectorDialog(
                             .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
-                        if (onOpenMapPin != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    onDismiss()
-                                    onOpenMapPin(addressInput.trim())
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("scan_inspector_map_pin_button")
+                        if (onRetryWithAi != null || onOpenMapPin != null) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(AppIcons.EditLocationAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Posiziona pin su mappa", softWrap = false)
+                                if (onRetryWithAi != null) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            onDismiss()
+                                            onRetryWithAi()
+                                        },
+                                        enabled = !isRecheckingAi,
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("scan_inspector_ai_retry_button")
+                                    ) {
+                                        if (isRecheckingAi) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(AppIcons.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("2° tentativo AI", softWrap = false, maxLines = 1)
+                                    }
+                                }
+                                if (onOpenMapPin != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenMapPin(addressInput.trim())
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("scan_inspector_map_pin_button")
+                                    ) {
+                                        Icon(AppIcons.EditLocationAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Pin su mappa", softWrap = false, maxLines = 1)
+                                    }
+                                }
                             }
                         }
 

@@ -7,8 +7,8 @@ import android.util.Log
 import androidx.core.content.edit
 import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
+import com.google.firebase.appcheck.AppCheckProviderFactory
 import com.google.firebase.appcheck.FirebaseAppCheck
-import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
 
 private const val TAG = "AppCheckInit"
@@ -45,10 +45,19 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 Log.d(TAG, "No debug token found in Intent extra.")
             }
 
-            FirebaseAppCheck.getInstance(firebaseApp).installAppCheckProviderFactory(
-                DebugAppCheckProviderFactory.getInstance()
-            )
-            Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+            val debugFactory = try {
+                val factoryClass = Class.forName(
+                    "com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory"
+                )
+                factoryClass.getMethod("getInstance").invoke(null) as? AppCheckProviderFactory
+            } catch (e: Exception) {
+                Log.w(TAG, "DebugAppCheckProviderFactory not available", e)
+                null
+            }
+            if (debugFactory != null) {
+                FirebaseAppCheck.getInstance(firebaseApp).installAppCheckProviderFactory(debugFactory)
+                Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+            }
         } else {
             val resId = context.resources.getIdentifier(
                 RECAPTCHA_SITE_KEY_RES,

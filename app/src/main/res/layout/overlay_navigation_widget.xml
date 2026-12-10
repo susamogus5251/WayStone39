@@ -147,4 +147,88 @@
             android:scaleType="centerInside"
             android:src="@drawable/ic_ws_arrow_next" />
     </LinearLayout>
+
+    <!-- Quick Recovery Row: [ Ricalcola ]  [ Riattiva ultima fermata ] -->
+    <LinearLayout
+        android:id="@+id/overlay_quick_actions_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:id="@+id/overlay_reoptimize_button"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@drawable/bg_notif_secondary_dark"
+            android:clickable="true"
+            android:contentDescription="@string/overlay_reoptimize_cd"
+            android:focusable="true"
+            android:gravity="center"
+            android:minHeight="40dp"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp">
+
+            <ImageView
+                android:id="@+id/overlay_reoptimize_icon"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_ws_overlay_reroute" />
+
+            <TextView
+                android:id="@+id/overlay_reoptimize_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/overlay_reoptimize_label"
+                android:textColor="#F2F6F4"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/overlay_reenable_button"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_notif_secondary_dark"
+            android:clickable="true"
+            android:contentDescription="@string/overlay_reenable_cd"
+            android:focusable="true"
+            android:gravity="center"
+            android:minHeight="40dp"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/overlay_reenable_icon"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_ws_overlay_undo" />
+
+            <TextView
+                android:id="@+id/overlay_reenable_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/overlay_reenable_label"
+                android:textColor="#F2F6F4"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
 </LinearLayout>

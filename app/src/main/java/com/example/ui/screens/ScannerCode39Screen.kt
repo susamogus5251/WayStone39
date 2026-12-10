@@ -187,6 +187,7 @@ fun ScannerCode39Screen(
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
     val isUserSignedIn by viewModel.isUserSignedIn.collectAsStateWithLifecycle()
+    val isRecheckingAi by viewModel.isRecheckingAi.collectAsStateWithLifecycle()
 
     var showCameraBatch by remember { mutableStateOf(false) }
     var galleryCropQueue by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
@@ -412,6 +413,62 @@ fun ScannerCode39Screen(
                             ) {
                                 Text("Accedi", softWrap = false)
                             }
+                        }
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (prefs.autoAiFallbackOnMissingAddress) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                            }
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.AutoAwesome,
+                                contentDescription = null,
+                                tint = if (prefs.autoAiFallbackOnMissingAddress) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "2° tentativo AI automatico",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Se OCR o AI non trovano l'indirizzo, ritenta subito con AI",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = prefs.autoAiFallbackOnMissingAddress,
+                                onCheckedChange = { enabled ->
+                                    sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                                    viewModel.setAutoAiFallbackOnMissingAddress(enabled)
+                                    if (enabled && !isUserSignedIn) {
+                                        viewModel.openLoginRequiredDialog()
+                                    }
+                                },
+                                modifier = Modifier.testTag("auto_ai_fallback_switch")
+                            )
                         }
                     }
 
@@ -666,6 +723,46 @@ fun ScannerCode39Screen(
                             testTagPrefix = "code_address",
                             fieldTestTag = "code_address_name_input"
                         )
+
+                        if (draft.scanImagePath.isNotBlank() || draft.addressName.isNotBlank()) {
+                            val needsRetryHighlight = draft.addressName.isBlank() || draft.manualLat == null
+                            FilledTonalButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                    viewModel.retryScannerDraftWithAi()
+                                },
+                                enabled = !isRecheckingAi,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = if (needsRetryHighlight) {
+                                    androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                } else {
+                                    androidx.compose.material3.ButtonDefaults.filledTonalButtonColors()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("scanner_retry_ai_button")
+                            ) {
+                                if (isRecheckingAi) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(AppIcons.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isRecheckingAi) "2° tentativo AI in corso..." else "2° tentativo AI su etichetta",
+                                    fontWeight = FontWeight.SemiBold,
+                                    softWrap = false,
+                                    maxLines = 1
+                                )
+                            }
+                        }
 
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1008,12 +1105,17 @@ fun ScannerCode39Screen(
             showCode39Field = true,
             showParcelTypeSelector = true,
             isOnline = prefs.isOnlineMode,
+            isRecheckingAi = isRecheckingAi,
             onSearchAddress = { q -> viewModel.searchAddressLive(q) },
             onOpenMapPin = { editedAddr ->
                 viewModel.updateScannerDraft {
                     it.copy(addressName = editedAddr.ifBlank { it.addressName })
                 }
                 showDraftMapPicker = true
+            },
+            onRetryWithAi = {
+                sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                viewModel.retryScannerDraftWithAi()
             },
             onSaveCorrections = { code, addr, rec, phone, details, parcelType, inTrunk, selLat, selLng ->
                 viewModel.updateScannerDraft {

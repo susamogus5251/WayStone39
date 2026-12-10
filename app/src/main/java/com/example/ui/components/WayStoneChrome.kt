@@ -21,13 +21,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -93,7 +96,6 @@ import com.example.data.local.UserPreferences
 import com.example.ui.NavSection
 import com.example.update.GitHubUpdateManager
 import com.example.update.UpdateCheckState
-import com.example.update.UpdateInstallState
 import com.example.util.DeviceHelpers
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
@@ -218,7 +220,7 @@ fun WayStoneTopBar(
                         else MaterialTheme.colorScheme.outline
                     ),
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable {
                             sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
@@ -851,10 +853,12 @@ fun WayStoneDrawerContent(
                                 },
                                 enabled = updateCheckState !is UpdateCheckState.Checking,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.testTag("drawer_check_updates_now_button")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("drawer_check_updates_now_button")
                             ) {
                                 Text(
-                                    text = if (updateCheckState is UpdateCheckState.UpdateAvailable) "Aggiorna" else "Verifica",
+                                    text = if (updateCheckState is UpdateCheckState.UpdateAvailable) "Apri GitHub" else "Verifica",
                                     softWrap = false,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -1106,6 +1110,7 @@ private fun DrawerSwitchRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onToggle)
             .padding(vertical = 2.dp)
@@ -1133,6 +1138,7 @@ fun CreditsDisclaimerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val sfx = LocalWayStoneSound.current
     val disclaimerBody = stringResource(R.string.credits_disclaimer_body)
     val emailAddress = stringResource(R.string.credits_email)
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -1200,7 +1206,10 @@ fun CreditsDisclaimerDialog(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onDismiss)
+                            .clickable {
+                                sfx.playSfx(WayStoneSfx.MENU_CLOSE)
+                                onDismiss()
+                            }
                             .testTag("close_credits_disclaimer_icon")
                     ) {
                         Box(
@@ -1277,11 +1286,15 @@ fun CreditsDisclaimerDialog(
                 Spacer(Modifier.height(14.dp))
 
                 Button(
-                    onClick = onDismiss,
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.MENU_CLOSE)
+                        onDismiss()
+                    },
                     shape = RoundedCornerShape(14.dp),
                     contentPadding = PaddingValues(vertical = 12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("close_credits_disclaimer_button")
                 ) {
                     Text(
@@ -1349,147 +1362,195 @@ fun PersonalAiKeyDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val sfx = LocalWayStoneSound.current
     var apiKeyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
     var revealKey by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            tonalElevation = 6.dp,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 520.dp)
-                .padding(vertical = 20.dp)
-                .testTag("personal_ai_key_dialog")
+                .fillMaxSize()
+                .systemBarsPadding()
+                .imePadding()
+                .padding(horizontal = 12.dp, vertical = 12.dp)
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                tonalElevation = 6.dp,
                 modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .testTag("personal_ai_key_dialog")
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Icon(
-                        imageVector = AppIcons.Key,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = "Chiave Google AI Studio personale",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Chiudi")
-                    }
-                }
-
-                if (userEmail.isNotBlank()) {
-                    Text(
-                        text = "Account connesso: $userEmail",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                Text(
-                    text = "I token AI per la scansione etichette usano esclusivamente la chiave Google AI Studio del tuo account Google (mai quella dell'autore). L'ottimizzazione del percorso stradale e la scansione Offline usano 0 token AI.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                OutlinedButton(
-                    onClick = { DeviceHelpers.openUrl(context, "https://aistudio.google.com/apikey") },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Crea / copia chiave su Google AI Studio", softWrap = false)
-                }
-
-                OutlinedTextField(
-                    value = apiKeyInput,
-                    onValueChange = {
-                        apiKeyInput = it
-                        validationError = null
-                    },
-                    label = { Text("La tua Gemini API Key (AIza...)") },
-                    singleLine = true,
-                    isError = validationError != null,
-                    supportingText = validationError?.let { err -> { Text(err) } },
-                    visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    val pasted = clipboard?.primaryClip
-                                        ?.takeIf { it.itemCount > 0 }
-                                        ?.getItemAt(0)
-                                        ?.coerceToText(context)
-                                        ?.toString()
-                                        ?.trim()
-                                        .orEmpty()
-                                    if (pasted.isBlank()) {
-                                        validationError = "Appunti vuoti: copia prima la tua API key."
-                                    } else {
-                                        apiKeyInput = pasted
-                                        validationError = null
-                                    }
-                                },
-                                modifier = Modifier.testTag("dialog_paste_api_key_button")
-                            ) {
-                                Text("Incolla", softWrap = false)
-                            }
-                            IconButton(onClick = { revealKey = !revealKey }) {
-                                Icon(
-                                    imageVector = if (revealKey) AppIcons.VisibilityOff else AppIcons.Visibility,
-                                    contentDescription = if (revealKey) "Nascondi chiave" else "Mostra chiave"
-                                )
-                            }
-                        }
-                    },
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("personal_ai_key_input")
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp)
                 ) {
-                    if (currentApiKey.isNotBlank()) {
-                        TextButton(onClick = { onSave("") }) {
-                            Text("Rimuovi", color = MaterialTheme.colorScheme.error)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Icon(
+                            imageVector = AppIcons.Key,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "Chiave Google AI Studio personale",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.MENU_CLOSE)
+                                onDismiss()
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Chiudi")
                         }
                     }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) {
-                        Text("Annulla")
+
+                    if (userEmail.isNotBlank()) {
+                        Text(
+                            text = "Account connesso: $userEmail",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
-                    Button(
+
+                    Text(
+                        text = "I token AI per la scansione etichette usano esclusivamente la chiave Google AI Studio del tuo account Google (mai quella dell'autore). L'ottimizzazione del percorso stradale e la scansione Offline usano 0 token AI.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    OutlinedButton(
                         onClick = {
-                            val cleaned = apiKeyInput.trim()
-                            if (cleaned.length < 15) {
-                                validationError = "Inserisci una Gemini API Key valida (oppure usa Rimuovi)."
-                            } else {
-                                onSave(cleaned)
-                            }
+                            sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                            DeviceHelpers.openUrl(context, "https://aistudio.google.com/apikey")
                         },
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("save_personal_ai_key_button")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                     ) {
-                        Text("Salva chiave")
+                        Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Crea / copia chiave su Google AI Studio", softWrap = false)
+                    }
+
+                    OutlinedTextField(
+                        value = apiKeyInput,
+                        onValueChange = {
+                            apiKeyInput = it
+                            validationError = null
+                        },
+                        label = { Text("La tua Gemini API Key (AIza...)") },
+                        singleLine = true,
+                        isError = validationError != null,
+                        supportingText = validationError?.let { err -> { Text(err) } },
+                        visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        sfx.playSfx(WayStoneSfx.SOFT_POP)
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        val pasted = clipboard?.primaryClip
+                                            ?.takeIf { it.itemCount > 0 }
+                                            ?.getItemAt(0)
+                                            ?.coerceToText(context)
+                                            ?.toString()
+                                            ?.trim()
+                                            .orEmpty()
+                                        if (pasted.isBlank()) {
+                                            validationError = "Appunti vuoti: copia prima la tua API key."
+                                        } else {
+                                            apiKeyInput = pasted
+                                            validationError = null
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("dialog_paste_api_key_button")
+                                ) {
+                                    Text("Incolla", softWrap = false)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                        revealKey = !revealKey
+                                    },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (revealKey) AppIcons.VisibilityOff else AppIcons.Visibility,
+                                        contentDescription = if (revealKey) "Nascondi chiave" else "Mostra chiave"
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("personal_ai_key_input")
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (currentApiKey.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.MENU_CLOSE)
+                                    onSave("")
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Rimuovi", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.MENU_CLOSE)
+                                onDismiss()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Annulla")
+                        }
+                        Button(
+                            onClick = {
+                                val cleaned = apiKeyInput.trim()
+                                if (cleaned.length < 15) {
+                                    sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                    validationError = "Inserisci una Gemini API Key valida (oppure usa Rimuovi)."
+                                } else {
+                                    sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                    onSave(cleaned)
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("save_personal_ai_key_button")
+                        ) {
+                            Text("Salva chiave")
+                        }
                     }
                 }
             }
@@ -1501,15 +1562,12 @@ fun PersonalAiKeyDialog(
 fun AppUpdateDialog(
     prefs: UserPreferences,
     updateCheckState: UpdateCheckState,
-    updateInstallState: UpdateInstallState = UpdateInstallState.Idle,
     onCheckNow: () -> Unit,
-    onDownloadAndInstall: () -> Unit = {},
-    onGrantInstallPermissionAndInstall: () -> Unit = {},
-    onRetryInstallApk: () -> Unit = {},
     onSaveSchedule: (enabled: Boolean, frequencyHours: Int, hour: Int, minute: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val sfx = LocalWayStoneSound.current
     var autoEnabled by remember(prefs.autoUpdateEnabled) { mutableStateOf(prefs.autoUpdateEnabled) }
     var freqHours by remember(prefs.updateFrequencyHours) { mutableIntStateOf(prefs.updateFrequencyHours) }
     var checkHour by remember(prefs.updateCheckHour) { mutableIntStateOf(prefs.updateCheckHour) }
@@ -1525,471 +1583,364 @@ fun AppUpdateDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            tonalElevation = 6.dp,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 540.dp)
-                .padding(vertical = 20.dp)
-                .testTag("app_update_dialog")
+                .fillMaxSize()
+                .systemBarsPadding()
+                .imePadding()
+                .padding(horizontal = 12.dp, vertical = 12.dp)
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                tonalElevation = 6.dp,
                 modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 540.dp)
+                    .testTag("app_update_dialog")
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Icon(
-                        imageVector = AppIcons.TipsAndUpdates,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Aggiornamenti GitHub",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Versione installata: v${BuildConfig.VERSION_NAME} • Ultimo controllo: $formattedLastCheck",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Chiudi")
-                    }
-                }
-
-                val isBusyCheckingOrDownloading =
-                    updateCheckState is UpdateCheckState.Checking ||
-                        updateInstallState is UpdateInstallState.Downloading
-
-                // Manual check + live progress bar
-                Button(
-                    onClick = onCheckNow,
-                    enabled = !isBusyCheckingOrDownloading,
-                    shape = RoundedCornerShape(12.dp),
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("check_updates_now_button")
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp)
                 ) {
-                    Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (updateCheckState is UpdateCheckState.Checking) {
-                            "Controllo GitHub in corso..."
-                        } else {
-                            "Controlla aggiornamenti ora"
-                        },
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                if (updateCheckState is UpdateCheckState.Checking) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        LinearProgressIndicator(
-                            progress = { updateCheckState.progress.coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .testTag("update_check_progress_bar")
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Icon(
+                            imageVector = AppIcons.TipsAndUpdates,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = updateCheckState.statusMessage,
+                                text = "Aggiornamenti GitHub",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Versione installata: v${BuildConfig.VERSION_NAME} • Ultimo controllo: $formattedLastCheck",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Text(
-                                text = "${(updateCheckState.progress.coerceIn(0f, 1f) * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
+                        }
+                        IconButton(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.MENU_CLOSE)
+                                onDismiss()
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Chiudi")
+                        }
+                    }
+
+                    val isBusyChecking = updateCheckState is UpdateCheckState.Checking
+
+                    Button(
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                            onCheckNow()
+                        },
+                        enabled = !isBusyChecking,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("check_updates_now_button")
+                    ) {
+                        Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isBusyChecking) {
+                                "Controllo GitHub in corso..."
+                            } else {
+                                "Controlla aggiornamenti ora"
+                            },
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    if (updateCheckState is UpdateCheckState.Checking) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LinearProgressIndicator(
+                                progress = { updateCheckState.progress.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .testTag("update_check_progress_bar")
                             )
-                        }
-                    }
-                }
-
-                when (updateCheckState) {
-                    is UpdateCheckState.UpdateAvailable -> {
-                        val release = updateCheckState.release
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(12.dp)
+                            Row(
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Nuova versione disponibile: ${release.tagName} (v${updateCheckState.currentVersion} → v${release.versionName})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = buildString {
-                                        append("Fonte: ${release.sourceLabel}")
-                                        if (release.versionCode > 0) append(" • build ${release.versionCode}")
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (release.hasDirectApk) {
-                                    val sizeLabel = formatBytesCompact(release.apkSizeBytes)
-                                    val pkgName = release.apkAssetName.ifBlank { "WayStone39-v${release.versionName}.apk" }
-                                    Text(
-                                        text = buildString {
-                                            append("Pacchetto: $pkgName")
-                                            if (sizeLabel.isNotBlank()) append(" ($sizeLabel)")
-                                            if (release.apkDownloadUrl.isBlank() && release.apkParts.isNotEmpty()) {
-                                                append(" • ${release.apkParts.size} parti")
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (release.notes.isNotBlank()) {
-                                    Text(
-                                        text = release.notes.take(280),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-
-                                if (release.hasDirectApk) {
-                                    when (updateInstallState) {
-                                        is UpdateInstallState.Downloading -> {
-                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                LinearProgressIndicator(
-                                                    progress = { updateInstallState.progress.coerceIn(0f, 1f) },
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(8.dp)
-                                                        .clip(RoundedCornerShape(999.dp))
-                                                        .testTag("update_download_progress_bar")
-                                                )
-                                                Row(
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    modifier = Modifier.fillMaxWidth()
-                                                ) {
-                                                    val dl = formatBytesCompact(updateInstallState.downloadedBytes)
-                                                    val tot = formatBytesCompact(updateInstallState.totalBytes)
-                                                    val bytesInfo = if (tot.isNotBlank()) "$dl / $tot" else dl
-                                                    Text(
-                                                        text = if (bytesInfo.isNotBlank()) {
-                                                            "${updateInstallState.statusMessage} ($bytesInfo)"
-                                                        } else {
-                                                            updateInstallState.statusMessage
-                                                        },
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                    Spacer(Modifier.width(8.dp))
-                                                    Text(
-                                                        text = "${(updateInstallState.progress.coerceIn(0f, 1f) * 100).toInt()}%",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        is UpdateInstallState.NeedsUnknownSourcesPermission -> {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Text(
-                                                    text = "APK scaricato. Per aggiornare WayStone39 da GitHub, attiva 'Consenti da questa fonte' nelle impostazioni Android: l'installazione partirà al ritorno.",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                    modifier = Modifier.padding(10.dp)
-                                                )
-                                            }
-                                            Button(
-                                                onClick = onGrantInstallPermissionAndInstall,
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("grant_install_permission_button")
-                                            ) {
-                                                Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Consenti e installa aggiornamento")
-                                            }
-                                        }
-
-                                        is UpdateInstallState.ReadyToInstall -> {
-                                            Text(
-                                                text = "APK verificato. Se l'installer Android non compare automaticamente, tocca sotto:",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Button(
-                                                onClick = onRetryInstallApk,
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("install_downloaded_apk_button")
-                                            ) {
-                                                Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Avvia installazione (${release.tagName})")
-                                            }
-                                        }
-
-                                        is UpdateInstallState.Error -> {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Text(
-                                                    text = updateInstallState.message,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                                    modifier = Modifier.padding(10.dp)
-                                                )
-                                            }
-                                            Button(
-                                                onClick = onDownloadAndInstall,
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("download_install_update_button")
-                                            ) {
-                                                Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Riprova download e installazione")
-                                            }
-                                        }
-
-                                        UpdateInstallState.Idle -> {
-                                            Button(
-                                                onClick = onDownloadAndInstall,
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("download_install_update_button")
-                                            ) {
-                                                Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Scarica e installa (${release.tagName})")
-                                            }
-                                        }
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = { DeviceHelpers.openUrl(context, release.htmlUrl) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("open_github_release_button")
-                                    ) {
-                                        Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Apri repository su GitHub")
-                                    }
-                                } else {
-                                    Text(
-                                        text = if (release.sourceLabel.startsWith("Ramo", ignoreCase = true)) {
-                                            "Trovata una versione più recente nel repository GitHub (${release.sourceLabel}), ma non è ancora disponibile un file .apk scaricabile."
-                                        } else {
-                                            "Nessun file .apk allegato direttamente su GitHub: apri il repository per scaricarlo."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Button(
-                                        onClick = { DeviceHelpers.openUrl(context, release.htmlUrl) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("open_github_release_button")
-                                    ) {
-                                        Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Apri repository su GitHub")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    is UpdateCheckState.UpToDate -> {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(12.dp)
-                            ) {
-                                Text(
-                                    text = "L'app è aggiornata (v${updateCheckState.currentVersion}).",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                val note = updateCheckState.statusNote.ifBlank {
-                                    "Ultimo aggiornamento nel repository GitHub: ${updateCheckState.latestTag}"
-                                }
-                                Text(
-                                    text = note,
+                                    text = updateCheckState.statusMessage,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                Text(
+                                    text = "${(updateCheckState.progress.coerceIn(0f, 1f) * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
-                    is UpdateCheckState.Error -> {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = updateCheckState.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(12.dp)
-                            )
+
+                    when (updateCheckState) {
+                        is UpdateCheckState.UpdateAvailable -> {
+                            val release = updateCheckState.release
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = "Nuova versione disponibile: ${release.tagName} (v${updateCheckState.currentVersion} → v${release.versionName})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append("Fonte: ${release.sourceLabel}")
+                                            if (release.versionCode > 0) append(" • build ${release.versionCode}")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    val sizeLabel = formatBytesCompact(release.apkSizeBytes)
+                                    if (sizeLabel.isNotBlank() || release.apkAssetName.isNotBlank()) {
+                                        val pkgName = release.apkAssetName.ifBlank { "WayStone39-v${release.versionName}.apk" }
+                                        Text(
+                                            text = buildString {
+                                                append("Pacchetto: $pkgName")
+                                                if (sizeLabel.isNotBlank()) append(" ($sizeLabel)")
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (release.notes.isNotBlank()) {
+                                        Text(
+                                            text = release.notes.take(280),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                                            GitHubUpdateManager.openReleaseInBrowser(context, release)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("open_github_release_button")
+                                    ) {
+                                        Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Scarica su GitHub (${release.tagName})")
+                                    }
+                                }
+                            }
                         }
-                    }
-                    else -> Unit
-                }
-
-                HorizontalDivider()
-
-                // Auto schedule settings
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Controllo automatico programmato",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Verifica automaticamente su GitHub in base a frequenza e orario",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = autoEnabled,
-                        onCheckedChange = { autoEnabled = it }
-                    )
-                }
-
-                if (autoEnabled) {
-                    Text(
-                        text = "Frequenza controllo",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        listOf(
-                            24 to "24h (Giorno)",
-                            72 to "3 giorni",
-                            168 to "7 giorni"
-                        ).forEach { (hours, label) ->
-                            FilterChip(
-                                selected = freqHours == hours,
-                                onClick = { freqHours = hours },
-                                label = { Text(label, softWrap = false, maxLines = 1) },
-                                modifier = Modifier.weight(1f)
-                            )
+                        is UpdateCheckState.UpToDate -> {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = "L'app è aggiornata (v${updateCheckState.currentVersion}).",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    val note = updateCheckState.statusNote.ifBlank {
+                                        "Ultimo aggiornamento nel repository GitHub: ${updateCheckState.latestTag}"
+                                    }
+                                    Text(
+                                        text = note,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
+                        is UpdateCheckState.Error -> {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = updateCheckState.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+                        else -> Unit
                     }
+
+                    HorizontalDivider()
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Controllo automatico programmato",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Verifica automaticamente su GitHub in base a frequenza e orario",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoEnabled,
+                            onCheckedChange = {
+                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                                autoEnabled = it
+                            }
+                        )
+                    }
+
+                    if (autoEnabled) {
+                        Text(
+                            text = "Frequenza controllo",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            listOf(
+                                24 to "24h (Giorno)",
+                                72 to "3 giorni",
+                                168 to "7 giorni"
+                            ).forEach { (hours, label) ->
+                                FilterChip(
+                                    selected = freqHours == hours,
+                                    onClick = {
+                                        sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                        freqHours = hours
+                                    },
+                                    label = { Text(label, softWrap = false, maxLines = 1) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Orario: ${String.format(Locale.ITALY, "%02d:%02d", checkHour, checkMinute)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                    checkHour = (checkHour + 1) % 24
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("+1h", softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                    checkMinute = (checkMinute + 15) % 60
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("+15m", softWrap = false)
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Orario: ${String.format(Locale.ITALY, "%02d:%02d", checkHour, checkMinute)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
+                            text = "Dati al sicuro: database giri/codici (Room) e preferenze (DataStore) restano intatti durante gli aggiornamenti. Le nuove release si aprono in sicurezza nel browser su GitHub Releases.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(10.dp)
                         )
-                        OutlinedButton(
-                            onClick = { checkHour = (checkHour + 1) % 24 },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text("+1h", softWrap = false)
-                        }
-                        OutlinedButton(
-                            onClick = { checkMinute = (checkMinute + 15) % 60 },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text("+15m", softWrap = false)
-                        }
                     }
-                }
 
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Dati al sicuro: database giri/codici (Room) e preferenze (DataStore) restano intatti durante gli aggiornamenti. Se la release GitHub include un pacchetto APK, WayStone39 lo scarica direttamente e avvia l'installer di sistema Android per la tua conferma.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedButton(
-                        onClick = { DeviceHelpers.openUrl(context, GitHubUpdateManager.RELEASES_PAGE_URL) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("GitHub", softWrap = false)
-                    }
-                    Button(
-                        onClick = {
-                            onSaveSchedule(autoEnabled, freqHours, checkHour, checkMinute)
-                            onDismiss()
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1.2f)
-                            .testTag("save_update_schedule_button")
-                    ) {
-                        Text("Salva pianificazione", softWrap = false)
+                        OutlinedButton(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                                DeviceHelpers.openUrl(context, GitHubUpdateManager.RELEASES_PAGE_URL)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("GitHub", softWrap = false)
+                        }
+                        Button(
+                            onClick = {
+                                sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                onSaveSchedule(autoEnabled, freqHours, checkHour, checkMinute)
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .heightIn(min = 48.dp)
+                                .testTag("save_update_schedule_button")
+                        ) {
+                            Text("Salva pianificazione", softWrap = false)
+                        }
                     }
                 }
             }

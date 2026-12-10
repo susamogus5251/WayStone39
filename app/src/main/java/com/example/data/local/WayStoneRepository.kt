@@ -221,6 +221,16 @@ class WayStoneRepository(
     suspend fun clearAllAiRecheckFlags(routeId: Long) =
         stopDao.clearAiRecheckFlagsForRoute(routeId)
 
+    suspend fun reenableStop(stopId: Long): DeliveryStopEntity? {
+        val current = stopDao.getStopById(stopId) ?: return null
+        val updated = current.copy(
+            isDelivered = false,
+            deliveredAt = null
+        )
+        stopDao.updateStop(updated)
+        return updated
+    }
+
     suspend fun deleteStop(stop: DeliveryStopEntity) {
         val (candidatePaths, remainingPaths) = db.withTransaction {
             parcelDao.unlinkParcelsForStop(stop.id)

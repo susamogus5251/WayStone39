@@ -1,9 +1,10 @@
 package com.example
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.Intent
+import android.content.pm.PackageManager
 import com.example.auth.findActivity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.UserPreferences
@@ -28,7 +29,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
-import java.security.MessageDigest
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
@@ -55,9 +55,9 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun appVersion_isBumpedTo1_4_2() {
-        assertEquals("1.4.2", BuildConfig.VERSION_NAME)
-        assertEquals(7, BuildConfig.VERSION_CODE)
+    fun appVersion_isBumpedTo1_4_3() {
+        assertEquals("1.4.3", BuildConfig.VERSION_NAME)
+        assertEquals(8, BuildConfig.VERSION_CODE)
     }
 
     @Test
@@ -176,36 +176,25 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun apkValidationAndInstallIntent_verifyZipMagicSha256AndFileProviderUri() {
+    fun playProtectCompliance_manifestOmitsRequestInstallPackagesAndCleansStaleUpdates() {
         val appContext: Context = RuntimeEnvironment.getApplication()
-        val updatesDir = GitHubUpdateManager.updatesDir(appContext)
-        val validApk = File(updatesDir, "WayStone39-1.3.apk")
-        val apkBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04) + ByteArray(64) { 0x2A }
-        validApk.writeBytes(apkBytes)
+        @Suppress("DEPRECATION")
+        val pkgInfo = appContext.packageManager.getPackageInfo(
+            appContext.packageName,
+            PackageManager.GET_PERMISSIONS
+        )
+        val declared = pkgInfo.requestedPermissions?.toList().orEmpty()
+        assertFalse(declared.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES))
 
-        val expectedSha = MessageDigest.getInstance("SHA-256")
-            .digest(apkBytes)
-            .joinToString("") { "%02x".format(it) }
+        val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
+        val staleApk = File(updatesDir, "WayStone39-1.0.apk").apply { writeText("stale") }
+        val stalePart = File(updatesDir, "WayStone39-1.1.apk.part").apply { writeText("part") }
+        assertTrue(staleApk.exists())
+        assertTrue(stalePart.exists())
 
-        assertTrue(GitHubUpdateManager.isValidApkFile(validApk, apkBytes.size.toLong(), expectedSha))
-        assertFalse(GitHubUpdateManager.isValidApkFile(validApk, apkBytes.size.toLong(), "0000badsha"))
-
-        val htmlErrorFile = File(updatesDir, "error.apk")
-        htmlErrorFile.writeText("<html><body>GitHub 404 Not Found</body></html>")
-        assertFalse(GitHubUpdateManager.isValidApkFile(htmlErrorFile))
-
-        val installIntent = GitHubUpdateManager.buildInstallApkIntent(appContext, validApk)
-        assertEquals(Intent.ACTION_VIEW, installIntent.action)
-        assertEquals("application/vnd.android.package-archive", installIntent.type)
-        assertTrue((installIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
-        assertEquals("content", installIntent.data?.scheme)
-        assertEquals("${appContext.packageName}.fileprovider", installIntent.data?.authority)
-        assertNotNull(installIntent.clipData)
-        assertEquals(1, installIntent.clipData!!.itemCount)
-        assertEquals(installIntent.data, installIntent.clipData!!.getItemAt(0).uri)
-
-        validApk.delete()
-        htmlErrorFile.delete()
+        GitHubUpdateManager.cleanupStaleDownloadedApks(appContext, currentVersion = BuildConfig.VERSION_NAME)
+        assertFalse(staleApk.exists())
+        assertFalse(stalePart.exists())
     }
 
     @Test
@@ -532,11 +521,10 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun apkCompatibilityCheck_detectsMissingFile() {
-        val appContext: Context = RuntimeEnvironment.getApplication()
-        val updatesDir = GitHubUpdateManager.updatesDir(appContext)
-        val missing = File(updatesDir, "does-not-exist.apk")
-        assertNotNull(GitHubUpdateManager.inspectDownloadedApkCompatibility(appContext, missing))
+    fun updateMetadata_reportsVersionDiffSafelyForBrowserDownload() {
+        val release = GitHubUpdateManager.parseGradleVersionInfo("versionName = \"2.0.0\"", "main")
+        assertNotNull(release)
+        assertTrue(GitHubUpdateManager.isCandidateNewer(release!!, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
     }
 
     @Test

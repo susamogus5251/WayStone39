@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.waystone39.k7m2x9"
     minSdk = 24
     targetSdk = 36
-    versionCode = 7
-    versionName = "1.4.2"
+    versionCode = 8
+    versionName = "1.4.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -133,7 +133,7 @@ dependencies {
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
   implementation(libs.firebase.appcheck.recaptcha)
-  implementation(libs.firebase.appcheck.debug)
+  debugImplementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
@@ -229,7 +229,7 @@ abstract class PackageDownloadableApkTask : DefaultTask() {
         "versionCode": $vCode,
         "tagName": "v$vName",
         "title": "WayStone39 v$vName",
-        "notes": "Aggiornamento WayStone39 v$vName pronto per il download e installazione automatica.",
+        "notes": "Nuova versione WayStone39 v$vName disponibile su GitHub Releases.",
         "apkUrl": "releases/$apkFileName",
         "apkParts": [
           $partsJsonArray

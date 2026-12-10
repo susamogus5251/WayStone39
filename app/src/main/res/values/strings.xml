@@ -42,6 +42,10 @@
     <string name="overlay_drag_handle_cd">Trascina o tocca per aprire WayStone39</string>
     <string name="overlay_voice_on_cd">Comandi vocali attivi: tocca per disattivare</string>
     <string name="overlay_voice_off_cd">Comandi vocali disattivati: tocca per attivare</string>
+    <string name="overlay_reoptimize_label">Ricalcola</string>
+    <string name="overlay_reoptimize_cd">Ricalcola giro dalla tua posizione attuale</string>
+    <string name="overlay_reenable_label">Riattiva</string>
+    <string name="overlay_reenable_cd">Riattiva ultima fermata saltata o consegnata</string>
     <string name="scan_image_thumb_cd">Apri immagine originale della scansione</string>
     <string name="scan_image_dialog_title">Immagine scansione &amp; correzione</string>
     <string name="accessibility_maps_confirm_label">WayStone39 - Cambio meta Maps</string>
