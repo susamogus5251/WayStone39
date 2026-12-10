@@ -461,9 +461,15 @@ class FloatingNavOverlayService : Service() {
                 }
 
                 val uid = try {
-                    FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+                    FirebaseAuth.getInstance().currentUser?.uid
+                        ?.takeIf { it.isNotBlank() }
+                        ?: prefsRepo.localAiSessionFlow.first().uid
                 } catch (_: Exception) {
-                    ""
+                    try {
+                        prefsRepo.localAiSessionFlow.first().uid
+                    } catch (_: Exception) {
+                        ""
+                    }
                 }
                 val personalKey = if (uid.isNotBlank()) {
                     try {

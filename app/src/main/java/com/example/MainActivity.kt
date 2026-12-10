@@ -34,6 +34,8 @@ import com.example.auth.attemptAutoSignIn
 import com.example.auth.safeFirebaseAuth
 import com.example.auth.signOutGoogleAccount
 import com.example.crash.WayStoneCrashReporter
+import com.example.data.local.LocalAiSession
+import com.example.data.local.PreferencesRepository
 import com.example.notifications.WayStoneNotificationHelper
 import com.example.overlay.FloatingNavOverlayService
 import com.example.ui.ApiKeySetupStage
@@ -128,6 +130,8 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(WayStoneCrashReporter.peekPendingCrash(activityContext))
             }
             val auth = remember { safeFirebaseAuth(activityContext) }
+            val appPrefsRepo = remember(activityContext) { PreferencesRepository(activityContext.applicationContext) }
+            val localAiSession by appPrefsRepo.localAiSessionFlow.collectAsStateWithLifecycle(initialValue = LocalAiSession())
             var currentUser by remember { mutableStateOf(auth?.currentUser) }
             val scope = rememberCoroutineScope()
             val credentialManager = remember(activityContext) { CredentialManager.create(activityContext) }
@@ -158,7 +162,7 @@ class MainActivity : ComponentActivity() {
 
             var skippedLogin by rememberSaveable { mutableStateOf(false) }
 
-            val signedInUid = currentUser?.uid
+            val signedInUid = currentUser?.uid ?: localAiSession.uid.takeIf { it.isNotBlank() }
             if (signedInUid == null && !skippedLogin) {
                 LaunchedEffect(Unit) {
                     WayStoneCrashReporter.recordScreen("LOGIN")
@@ -166,7 +170,13 @@ class MainActivity : ComponentActivity() {
                 WayStoneTheme(darkTheme = false) {
                     GoogleAuthGateScreen(
                         onAuthSuccess = { currentUser = auth?.currentUser },
-                        onSkipLogin = { skippedLogin = true }
+                        onSkipLogin = { skippedLogin = true },
+                        onActivateLocalAiKey = { apiKey, accountLabel ->
+                            scope.launch {
+                                appPrefsRepo.activateLocalAiSession(apiKey, accountLabel)
+                                skippedLogin = false
+                            }
+                        }
                     )
                     pendingCrashReport?.let { crashReport ->
                         CrashRecoveryDialog(
@@ -259,6 +269,9 @@ class MainActivity : ComponentActivity() {
                                     onSkipForNow = { vm.skipPersonalApiKeySetup() },
                                     onSwitchGoogleAccount = {
                                         skippedLogin = false
+                                        scope.launch {
+                                            appPrefsRepo.clearLocalAiSession()
+                                        }
                                         signOutGoogleAccount(credentialManager, scope) {
                                             currentUser = null
                                         }
@@ -482,6 +495,7 @@ fun WayStoneApp(
                         onSignOutGoogle = {
                             scope.launch { drawerState.close() }
                             onResetSkipLogin()
+                            viewModel.clearLocalAiSession()
                             signOutGoogleAccount(
                                 credentialManager = credentialManager,
                                 scope = scope
@@ -650,7 +664,10 @@ fun WayStoneApp(
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             LoginRequiredForAiDialog(
                 onAuthSuccess = { viewModel.dismissLoginRequiredDialog() },
-                onDismiss = { viewModel.dismissLoginRequiredDialog() }
+                onDismiss = { viewModel.dismissLoginRequiredDialog() },
+                onActivateLocalAiKey = { apiKey, accountLabel ->
+                    viewModel.activateLocalAiSession(apiKey, accountLabel)
+                }
             )
         }
     }

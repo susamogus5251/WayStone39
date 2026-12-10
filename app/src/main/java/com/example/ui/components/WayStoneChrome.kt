@@ -92,6 +92,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.widthIn
 import com.example.BuildConfig
 import com.example.R
+import com.example.auth.isFirebaseGoogleSignInConfigured
 import com.example.crash.CrashReport
 import com.example.data.local.UserPreferences
 import com.example.ui.NavSection
@@ -722,8 +723,14 @@ fun WayStoneDrawerContent(
                             }
                         }
                     } else {
+                        val context = LocalContext.current
+                        val firebaseConfigured = remember(context) { isFirebaseGoogleSignInConfigured(context) }
                         Text(
-                            text = "Accedi con Google solo se desideri usare l'AI Gemini. Mappe online, routing e OCR funzionano liberamente.",
+                            text = if (firebaseConfigured) {
+                                "Accedi con Google solo se desideri usare l'AI Gemini. Mappe online, routing e OCR funzionano liberamente."
+                            } else {
+                                "Attiva la tua chiave personale Google AI Studio per sbloccare le funzioni AI. Mappe online, routing e OCR funzionano liberamente."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -740,7 +747,11 @@ fun WayStoneDrawerContent(
                         ) {
                             Icon(Icons.Filled.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.google_sign_in_button), softWrap = false, maxLines = 1)
+                            Text(
+                                text = if (firebaseConfigured) stringResource(R.string.google_sign_in_button) else "Attiva Account & AI",
+                                softWrap = false,
+                                maxLines = 1
+                            )
                         }
                     }
                 }

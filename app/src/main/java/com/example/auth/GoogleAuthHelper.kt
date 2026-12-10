@@ -124,6 +124,9 @@ internal fun resolveWebClientId(context: Context): String? = try {
     null
 }
 
+fun isFirebaseGoogleSignInConfigured(context: Context): Boolean =
+    safeFirebaseAuth(context) != null && resolveWebClientId(context) != null
+
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager,
@@ -313,10 +316,170 @@ fun GoogleSignInButton(
 }
 
 @Composable
+private fun LocalAiKeyActivationSection(
+    showFirebaseMissingBanner: Boolean,
+    onActivate: (apiKey: String, accountLabel: String) -> Unit,
+    onBackToGoogleSignIn: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    var accountLabel by remember { mutableStateOf("") }
+    var apiKeyInput by remember { mutableStateOf("") }
+    var revealKey by remember { mutableStateOf(false) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("local_ai_activation_section")
+    ) {
+        if (showFirebaseMissingBanner) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Questa build APK non include la configurazione Firebase per il login Google automatico. Puoi comunque sbloccare subito tutte le funzioni AI inserendo la tua chiave personale Google AI Studio, oppure continuare senza login per usare mappa e navigazione.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = accountLabel,
+            onValueChange = { accountLabel = it },
+            label = { Text("Email Google o nome profilo (opzionale)") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("local_ai_account_label_input")
+        )
+
+        OutlinedButton(
+            onClick = { DeviceHelpers.openUrl(context, "https://aistudio.google.com/apikey") },
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("local_ai_open_aistudio_button")
+        ) {
+            Icon(
+                imageVector = AppIcons.OpenInNew,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Crea / copia chiave su Google AI Studio", softWrap = false)
+        }
+
+        OutlinedTextField(
+            value = apiKeyInput,
+            onValueChange = {
+                apiKeyInput = it
+                validationError = null
+            },
+            label = { Text("La tua Gemini API Key (AIza...)") },
+            singleLine = true,
+            isError = validationError != null,
+            supportingText = {
+                Text(
+                    text = validationError ?: "La chiave resta salvata solo sul tuo dispositivo.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = {
+                            val pasted = readClipboardPlainText(context)
+                            if (pasted.isBlank()) {
+                                validationError = "Appunti vuoti: copia prima la tua API key da Google AI Studio."
+                            } else {
+                                apiKeyInput = pasted
+                                validationError = null
+                            }
+                        },
+                        modifier = Modifier.testTag("local_ai_paste_key_button")
+                    ) {
+                        Text("Incolla", softWrap = false)
+                    }
+                    IconButton(
+                        onClick = { revealKey = !revealKey },
+                        modifier = Modifier.testTag("local_ai_toggle_key_visibility")
+                    ) {
+                        Icon(
+                            imageVector = if (revealKey) AppIcons.VisibilityOff else AppIcons.Visibility,
+                            contentDescription = if (revealKey) "Nascondi chiave" else "Mostra chiave"
+                        )
+                    }
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("local_ai_api_key_input")
+        )
+
+        Button(
+            onClick = {
+                val cleaned = apiKeyInput.trim()
+                when {
+                    cleaned.isEmpty() -> {
+                        validationError = "Inserisci la tua Gemini API Key oppure continua senza login."
+                    }
+                    cleaned.length < 15 -> {
+                        validationError = "Chiave troppo corta: controlla di averla copiata per intero."
+                    }
+                    else -> {
+                        validationError = null
+                        onActivate(cleaned, accountLabel.trim())
+                    }
+                }
+            },
+            shape = RoundedCornerShape(16.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("local_ai_activate_button")
+        ) {
+            Icon(
+                imageVector = AppIcons.Key,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Attiva AI e inizia",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (onBackToGoogleSignIn != null) {
+            TextButton(
+                onClick = onBackToGoogleSignIn,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .heightIn(min = 48.dp)
+            ) {
+                Text("Torna ad Accedi con Google")
+            }
+        }
+    }
+}
+
+@Composable
 fun GoogleAuthGateScreen(
     onAuthSuccess: () -> Unit,
-    onSkipLogin: () -> Unit
+    onSkipLogin: () -> Unit,
+    onActivateLocalAiKey: (apiKey: String, accountLabel: String) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
+    val firebaseConfigured = remember(context) { isFirebaseGoogleSignInConfigured(context) }
+    var showLocalAiActivation by remember(firebaseConfigured) { mutableStateOf(!firebaseConfigured) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     Surface(
@@ -388,33 +551,59 @@ fun GoogleAuthGateScreen(
                         textAlign = TextAlign.Center
                     )
 
-                    errorMessage?.takeIf { it.isNotBlank() }?.let { visibleError ->
-                        Spacer(Modifier.height(12.dp))
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = visibleError,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                    if (firebaseConfigured && !showLocalAiActivation) {
+                        errorMessage?.takeIf { it.isNotBlank() }?.let { visibleError ->
+                            Spacer(Modifier.height(12.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = visibleError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    TextButton(
+                                        onClick = { showLocalAiActivation = true },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                        modifier = Modifier.testTag("fallback_local_ai_key_button")
+                                    ) {
+                                        Text("Oppure attiva AI con la tua chiave Gemini")
+                                    }
+                                }
+                            }
                         }
+
+                        Spacer(Modifier.height(22.dp))
+
+                        GoogleSignInButton(
+                            onAuthSuccess = {
+                                errorMessage = null
+                                onAuthSuccess()
+                            },
+                            onAuthError = { msg ->
+                                errorMessage = msg
+                            }
+                        )
+                    } else {
+                        Spacer(Modifier.height(16.dp))
+                        LocalAiKeyActivationSection(
+                            showFirebaseMissingBanner = !firebaseConfigured,
+                            onActivate = { apiKey, accountLabel ->
+                                onActivateLocalAiKey(apiKey, accountLabel)
+                            },
+                            onBackToGoogleSignIn = if (firebaseConfigured) {
+                                { showLocalAiActivation = false }
+                            } else {
+                                null
+                            }
+                        )
                     }
-
-                    Spacer(Modifier.height(22.dp))
-
-                    GoogleSignInButton(
-                        onAuthSuccess = {
-                            errorMessage = null
-                            onAuthSuccess()
-                        },
-                        onAuthError = { msg ->
-                            errorMessage = msg
-                        }
-                    )
 
                     Spacer(Modifier.height(10.dp))
 
@@ -441,8 +630,12 @@ fun GoogleAuthGateScreen(
 @Composable
 fun LoginRequiredForAiDialog(
     onAuthSuccess: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onActivateLocalAiKey: (apiKey: String, accountLabel: String) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
+    val firebaseConfigured = remember(context) { isFirebaseGoogleSignInConfigured(context) }
+    var showLocalAiActivation by remember(firebaseConfigured) { mutableStateOf(!firebaseConfigured) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     Dialog(
@@ -496,28 +689,54 @@ fun LoginRequiredForAiDialog(
                             textAlign = TextAlign.Center
                         )
 
-                        errorMessage?.takeIf { it.isNotBlank() }?.let { visibleError ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = visibleError,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.padding(12.dp)
-                                )
+                        if (firebaseConfigured && !showLocalAiActivation) {
+                            errorMessage?.takeIf { it.isNotBlank() }?.let { visibleError ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Text(
+                                            text = visibleError,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                        TextButton(
+                                            onClick = { showLocalAiActivation = true },
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                            modifier = Modifier.testTag("dialog_fallback_local_ai_key_button")
+                                        ) {
+                                            Text("Oppure attiva AI con la tua chiave Gemini")
+                                        }
+                                    }
+                                }
                             }
-                        }
 
-                        GoogleSignInButton(
-                            onAuthSuccess = {
-                                errorMessage = null
-                                onAuthSuccess()
-                            },
-                            onAuthError = { msg -> errorMessage = msg }
-                        )
+                            GoogleSignInButton(
+                                onAuthSuccess = {
+                                    errorMessage = null
+                                    onAuthSuccess()
+                                },
+                                onAuthError = { msg -> errorMessage = msg }
+                            )
+                        } else {
+                            LocalAiKeyActivationSection(
+                                showFirebaseMissingBanner = !firebaseConfigured,
+                                onActivate = { apiKey, accountLabel ->
+                                    onActivateLocalAiKey(apiKey, accountLabel)
+                                    onAuthSuccess()
+                                },
+                                onBackToGoogleSignIn = if (firebaseConfigured) {
+                                    { showLocalAiActivation = false }
+                                } else {
+                                    null
+                                }
+                            )
+                        }
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))

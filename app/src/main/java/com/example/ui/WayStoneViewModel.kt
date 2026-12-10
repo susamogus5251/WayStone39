@@ -34,6 +34,7 @@ import com.example.data.local.DuplicateContactPair
 import com.example.data.local.IcyRoadEntity
 import com.example.data.local.LearnedAddressArchiveCodec
 import com.example.data.local.LearnedAddressEntity
+import com.example.data.local.LocalAiSession
 import com.example.data.local.PhoneContactEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.ScanImageStorage
@@ -241,6 +242,13 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     private val firebaseAuth: FirebaseAuth? = safeFirebaseAuth(application)
 
+    private data class EffectiveAuthUser(
+        val uid: String,
+        val email: String,
+        val displayName: String,
+        val isFirebase: Boolean
+    )
+
     private val authUserFlow = callbackFlow {
         val auth = firebaseAuth
         if (auth == null) {
@@ -256,22 +264,54 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    val isUserSignedIn: StateFlow<Boolean> = authUserFlow
+    private val effectiveUserFlow: StateFlow<EffectiveAuthUser?> = combine(
+        authUserFlow,
+        prefsRepo.localAiSessionFlow
+    ) { firebaseUser, localSession ->
+        when {
+            firebaseUser != null -> EffectiveAuthUser(
+                uid = firebaseUser.uid,
+                email = firebaseUser.email.orEmpty(),
+                displayName = firebaseUser.displayName.orEmpty(),
+                isFirebase = true
+            )
+            localSession.isActive -> EffectiveAuthUser(
+                uid = localSession.uid,
+                email = localSession.email,
+                displayName = localSession.displayName,
+                isFirebase = false
+            )
+            else -> null
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        firebaseAuth?.currentUser?.let {
+            EffectiveAuthUser(
+                uid = it.uid,
+                email = it.email.orEmpty(),
+                displayName = it.displayName.orEmpty(),
+                isFirebase = true
+            )
+        }
+    )
+
+    val isUserSignedIn: StateFlow<Boolean> = effectiveUserFlow
         .map { it != null }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, firebaseAuth?.currentUser != null)
 
-    val currentUserEmail: StateFlow<String> = authUserFlow
+    val currentUserEmail: StateFlow<String> = effectiveUserFlow
         .map { it?.email.orEmpty() }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, firebaseAuth?.currentUser?.email.orEmpty())
 
-    val currentUserDisplayName: StateFlow<String> = authUserFlow
+    val currentUserDisplayName: StateFlow<String> = effectiveUserFlow
         .map { it?.displayName.orEmpty() }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, firebaseAuth?.currentUser?.displayName.orEmpty())
 
-    val personalApiKey: StateFlow<String> = authUserFlow
+    val personalApiKey: StateFlow<String> = effectiveUserFlow
         .map { it?.uid.orEmpty() }
         .distinctUntilChanged()
         .flatMapLatest { uid ->
@@ -283,7 +323,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         .map { it.isNotBlank() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    val apiKeySetupStage: StateFlow<ApiKeySetupStage> = authUserFlow
+    val apiKeySetupStage: StateFlow<ApiKeySetupStage> = effectiveUserFlow
         .map { it?.uid.orEmpty() }
         .distinctUntilChanged()
         .flatMapLatest { uid ->
@@ -692,14 +732,31 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         _showPersonalKeyDialog.value = false
     }
 
+    fun activateLocalAiSession(apiKey: String, accountLabel: String = "") {
+        val cleaned = apiKey.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            prefsRepo.activateLocalAiSession(cleaned, accountLabel)
+            _showLoginRequiredDialog.value = false
+            _showPersonalKeyDialog.value = false
+            _actionState.value = AsyncActionState.Success("Funzioni AI attivate con la tua chiave Gemini personale.")
+        }
+    }
+
+    fun clearLocalAiSession() {
+        viewModelScope.launch {
+            prefsRepo.clearLocalAiSession()
+        }
+    }
+
     fun savePersonalApiKey(apiKey: String) {
-        val uid = firebaseAuth?.currentUser?.uid.orEmpty()
+        val uid = effectiveUserFlow.value?.uid.orEmpty()
         if (uid.isBlank()) return
         viewModelScope.launch {
             prefsRepo.setPersonalApiKey(uid, apiKey)
             _showPersonalKeyDialog.value = false
             _actionState.value = if (apiKey.trim().isNotBlank()) {
-                AsyncActionState.Success("Chiave Google AI Studio salvata per il tuo account Google.")
+                AsyncActionState.Success("Chiave Google AI Studio salvata per il tuo account.")
             } else {
                 AsyncActionState.Success("Chiave Google AI Studio rimossa.")
             }
@@ -707,7 +764,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun completeSetupWithPersonalApiKey(apiKey: String) {
-        val uid = firebaseAuth?.currentUser?.uid.orEmpty()
+        val uid = effectiveUserFlow.value?.uid.orEmpty()
         if (uid.isBlank()) return
         val cleaned = apiKey.trim()
         if (cleaned.isEmpty()) return
@@ -715,12 +772,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             prefsRepo.setPersonalApiKey(uid, cleaned)
             prefsRepo.markPersonalApiKeySetupDone(uid, true)
             _showPersonalKeyDialog.value = false
-            _actionState.value = AsyncActionState.Success("Chiave Google AI Studio salvata per il tuo account Google.")
+            _actionState.value = AsyncActionState.Success("Chiave Google AI Studio salvata per il tuo account.")
         }
     }
 
     fun skipPersonalApiKeySetup() {
-        val uid = firebaseAuth?.currentUser?.uid.orEmpty()
+        val uid = effectiveUserFlow.value?.uid.orEmpty()
         if (uid.isBlank()) return
         viewModelScope.launch {
             prefsRepo.markPersonalApiKeySetupDone(uid, true)

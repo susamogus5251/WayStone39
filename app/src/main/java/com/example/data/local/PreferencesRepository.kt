@@ -20,6 +20,14 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
+data class LocalAiSession(
+    val uid: String = "",
+    val email: String = "",
+    val displayName: String = ""
+) {
+    val isActive: Boolean get() = uid.isNotBlank()
+}
+
 data class UserPreferences(
     val isDarkMode: Boolean = false,
     val isOnlineMode: Boolean = true,
@@ -74,6 +82,10 @@ class PreferencesRepository(private val context: Context) {
 
         fun personalAiKeyForUser(uid: String) = stringPreferencesKey("personal_ai_key_$uid")
         fun personalAiSetupDoneForUser(uid: String) = booleanPreferencesKey("personal_ai_setup_done_$uid")
+
+        val LOCAL_AI_SESSION_UID = stringPreferencesKey("local_ai_session_uid")
+        val LOCAL_AI_SESSION_EMAIL = stringPreferencesKey("local_ai_session_email")
+        val LOCAL_AI_SESSION_NAME = stringPreferencesKey("local_ai_session_name")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -123,6 +135,55 @@ class PreferencesRepository(private val context: Context) {
                 prefs[key] = cleaned
                 prefs[Keys.personalAiSetupDoneForUser(uid)] = true
             }
+        }
+    }
+
+    val localAiSessionFlow: Flow<LocalAiSession> = context.dataStore.data.map { prefs ->
+        LocalAiSession(
+            uid = prefs[Keys.LOCAL_AI_SESSION_UID].orEmpty(),
+            email = prefs[Keys.LOCAL_AI_SESSION_EMAIL].orEmpty(),
+            displayName = prefs[Keys.LOCAL_AI_SESSION_NAME].orEmpty()
+        )
+    }
+
+    suspend fun activateLocalAiSession(
+        apiKey: String,
+        accountLabel: String = ""
+    ): String {
+        val cleanedKey = apiKey.trim()
+        val cleanedLabel = accountLabel.trim()
+        val normalizedUid = if (cleanedLabel.isNotBlank()) {
+            val slug = cleanedLabel.lowercase()
+                .replace(Regex("[^a-z0-9._-]"), "_")
+                .take(48)
+                .ifBlank { "account" }
+            "local_$slug"
+        } else {
+            "local_ai_account"
+        }
+        val email = if (cleanedLabel.contains("@")) cleanedLabel else ""
+        val displayName = when {
+            cleanedLabel.isBlank() -> "Account AI locale"
+            email.isNotBlank() -> cleanedLabel.substringBefore("@").ifBlank { cleanedLabel }
+            else -> cleanedLabel
+        }
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LOCAL_AI_SESSION_UID] = normalizedUid
+            prefs[Keys.LOCAL_AI_SESSION_EMAIL] = email
+            prefs[Keys.LOCAL_AI_SESSION_NAME] = displayName
+            if (cleanedKey.isNotEmpty()) {
+                prefs[Keys.personalAiKeyForUser(normalizedUid)] = cleanedKey
+                prefs[Keys.personalAiSetupDoneForUser(normalizedUid)] = true
+            }
+        }
+        return normalizedUid
+    }
+
+    suspend fun clearLocalAiSession() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.LOCAL_AI_SESSION_UID)
+            prefs.remove(Keys.LOCAL_AI_SESSION_EMAIL)
+            prefs.remove(Keys.LOCAL_AI_SESSION_NAME)
         }
     }
 

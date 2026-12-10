@@ -612,4 +612,33 @@ class UpdateAndAuthTest {
         assertTrue(repo.observePersonalApiKeySetupDone(uidB).first())
         assertEquals("", repo.observePersonalApiKey(uidB).first())
     }
+
+    @Test
+    fun localAiSession_activatesWithPersonalKeyAndClearsCleanly() = runBlocking {
+        val appContext: Context = RuntimeEnvironment.getApplication()
+        val repo = PreferencesRepository(appContext)
+        repo.clearLocalAiSession()
+
+        val initial = repo.localAiSessionFlow.first()
+        assertFalse(initial.isActive)
+
+        val uid = repo.activateLocalAiSession(
+            apiKey = "AIzaSyLocalSessionKey987654321",
+            accountLabel = "corriere@gmail.com"
+        )
+        assertTrue(uid.startsWith("local_"))
+
+        val active = repo.localAiSessionFlow.first()
+        assertTrue(active.isActive)
+        assertEquals(uid, active.uid)
+        assertEquals("corriere@gmail.com", active.email)
+        assertEquals("corriere", active.displayName)
+        assertEquals("AIzaSyLocalSessionKey987654321", repo.observePersonalApiKey(uid).first())
+        assertTrue(repo.observePersonalApiKeySetupDone(uid).first())
+
+        repo.clearLocalAiSession()
+        val cleared = repo.localAiSessionFlow.first()
+        assertFalse(cleared.isActive)
+        assertEquals("", cleared.uid)
+    }
 }
