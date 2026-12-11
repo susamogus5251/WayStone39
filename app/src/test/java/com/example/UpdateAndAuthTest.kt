@@ -55,9 +55,67 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun appVersion_isBumpedTo1_4_5_5() {
-        assertEquals("1.4.5.5", BuildConfig.VERSION_NAME)
-        assertEquals(15, BuildConfig.VERSION_CODE)
+    fun appVersion_isBumpedTo1_4_5_7() {
+        assertEquals("1.4.5.7", BuildConfig.VERSION_NAME)
+        assertEquals(17, BuildConfig.VERSION_CODE)
+    }
+
+    @Test
+    fun geminiModels_reserveThinkingModeForSecondAttemptOnly() {
+        assertEquals("gemini-3.5-flash", com.example.ai.GEMINI_PRIMARY_MODEL)
+        assertEquals("gemini-3.5-flash-lite", com.example.ai.GEMINI_FALLBACK_MODEL)
+        assertEquals("MINIMAL", com.example.ai.WayStoneAiService.thinkingLevelForBudget(0))
+        assertEquals("LOW", com.example.ai.WayStoneAiService.thinkingLevelForBudget(256))
+        assertEquals("MEDIUM", com.example.ai.WayStoneAiService.thinkingLevelForBudget(512))
+        assertEquals("HIGH", com.example.ai.WayStoneAiService.thinkingLevelForBudget(1024))
+
+        // Pass-1 label scan & geocoding must disable thinking mode ("MINIMAL")
+        val firstPassMode = com.example.ai.WayStoneAiService.AiCallMode.FIRST_PASS_LABEL_SCAN
+        assertFalse(firstPassMode.useThinkingMode)
+        assertEquals("MINIMAL", firstPassMode.primaryThinkingLevel)
+        assertEquals("MINIMAL", firstPassMode.fallbackThinkingLevel)
+
+        val firstPassCfg = com.example.ai.WayStoneAiService.buildGeminiGenerationConfigJson(
+            maxOutputTokens = firstPassMode.maxOutputTokens,
+            useThinkingMode = firstPassMode.useThinkingMode,
+            thinkingLevel = firstPassMode.primaryThinkingLevel
+        )
+        assertEquals("MINIMAL", firstPassCfg.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertEquals("application/json", firstPassCfg.getString("responseMimeType"))
+        assertEquals(1024, firstPassCfg.getInt("maxOutputTokens"))
+
+        val geocodeMode = com.example.ai.WayStoneAiService.AiCallMode.GEOCODE_FALLBACK
+        assertFalse(geocodeMode.useThinkingMode)
+        assertEquals("gemini-3.5-flash-lite", geocodeMode.primaryModel)
+        assertEquals("MINIMAL", geocodeMode.primaryThinkingLevel)
+        assertEquals("MINIMAL", geocodeMode.fallbackThinkingLevel)
+
+        // Only 2nd-attempt recheck enables active thinking mode, with sufficient token headroom
+        val recheckImgMode = com.example.ai.WayStoneAiService.AiCallMode.SECOND_ATTEMPT_RECHECK_IMAGE
+        assertTrue(recheckImgMode.useThinkingMode)
+        assertEquals("HIGH", recheckImgMode.primaryThinkingLevel)
+        assertEquals("MEDIUM", recheckImgMode.fallbackThinkingLevel)
+        assertTrue(recheckImgMode.maxOutputTokens >= 4096)
+
+        val recheckImgCfg = com.example.ai.WayStoneAiService.buildGeminiGenerationConfigJson(
+            maxOutputTokens = recheckImgMode.maxOutputTokens,
+            useThinkingMode = recheckImgMode.useThinkingMode,
+            thinkingLevel = recheckImgMode.primaryThinkingLevel
+        )
+        assertEquals("HIGH", recheckImgCfg.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertFalse(recheckImgCfg.has("temperature"))
+
+        val recheckTxtMode = com.example.ai.WayStoneAiService.AiCallMode.SECOND_ATTEMPT_RECHECK_TEXT
+        assertTrue(recheckTxtMode.useThinkingMode)
+        assertEquals("MEDIUM", recheckTxtMode.primaryThinkingLevel)
+        assertTrue(recheckTxtMode.maxOutputTokens >= 2048)
+
+        // HTTP 400 non-key errors should still allow model fallback; auth/key errors fail immediately
+        assertTrue(com.example.ai.WayStoneAiService.isNonTransientAiKeyHttpError(401, ""))
+        assertTrue(com.example.ai.WayStoneAiService.isNonTransientAiKeyHttpError(403, "Forbidden"))
+        assertTrue(com.example.ai.WayStoneAiService.isNonTransientAiKeyHttpError(400, "API key not valid. Please pass a valid API key."))
+        assertFalse(com.example.ai.WayStoneAiService.isNonTransientAiKeyHttpError(400, "Invalid JSON payload received. Unknown name thinkingConfig"))
+        assertFalse(com.example.ai.WayStoneAiService.isNonTransientAiKeyHttpError(429, "Quota exceeded"))
     }
 
     @Test

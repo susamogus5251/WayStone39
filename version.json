@@ -1,14 +1,14 @@
 {
-  "versionName": "1.4.5.5",
-  "versionCode": 15,
-  "tagName": "v1.4.5.5",
-  "title": "WayStone39 v1.4.5.5",
-  "notes": "Aggiornamento stabilità generale, fix gestione memoria fotocamera e mappe, e rilascio automatico tramite GitHub Releases.",
-  "apkUrl": "https://github.com/susamogus5251/WayStone39/releases/download/v1.4.5.5/WayStone39-v1.4.5.5.apk",
+  "versionName": "1.4.5.7",
+  "versionCode": 17,
+  "tagName": "v1.4.5.7",
+  "title": "WayStone39 v1.4.5.7",
+  "notes": "Thinking mode AI riservato esclusivamente al 2° tentativo per singolo codice e OCR offline potenziato ad alta precisione.",
+  "apkUrl": "https://github.com/susamogus5251/WayStone39/releases/download/v1.4.5.7/WayStone39-v1.4.5.7.apk",
   "fallbackApkUrls": [
-    "https://github.com/susamogus5251/WayStone39/releases/download/v1.4.5.5/WayStone39-v1.4.5.5-release.apk",
+    "https://github.com/susamogus5251/WayStone39/releases/download/v1.4.5.7/WayStone39-v1.4.5.7-release.apk",
     "https://github.com/susamogus5251/WayStone39/releases/latest/download/WayStone39-latest.apk"
   ],
   "apkParts": [],
-  "releaseUrl": "https://github.com/susamogus5251/WayStone39/releases/tag/v1.4.5.5"
+  "releaseUrl": "https://github.com/susamogus5251/WayStone39/releases/tag/v1.4.5.7"
 }

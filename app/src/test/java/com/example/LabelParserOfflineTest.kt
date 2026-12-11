@@ -322,4 +322,69 @@ class LabelParserOfflineTest {
         assertEquals(LiveDetectionKind.RECIPIENT_ADDR, highlights[1].kind)
         assertEquals(LiveDetectionKind.RECIPIENT_ADDR, highlights[2].kind)
     }
+
+    @Test
+    fun `ocr lookalike repair fixes CAP digits street typos and city before CAP`() {
+        val raw = """
+            SPETT.LE:
+            Marco Bellini - Tel: 347 8899001
+            V1a Mazzini 15
+            1O122 Torino TO
+            *8800112233445*
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("Via Mazzini 15, 10122 Torino TO", res.address)
+        assertEquals("Marco Bellini", res.recipientName)
+        assertEquals("347 8899001", res.phoneNumber)
+        assertEquals("8800112233445", res.code39)
+
+        val cityFirst = aiService.parseTextOffline(
+            """
+            Elena Conti
+            Corso Francia 200
+            Torino (TO) 10145
+            """.trimIndent()
+        )
+        assertEquals("Corso Francia 200, 10145 Torino (TO)", cityFirst.address)
+    }
+
+    @Test
+    fun `blank line between CAP and street keeps full address paired and repairs UPU tracking`() {
+        val raw = """
+            RACCOMANDATA A.R.
+            Codice: RR12O4567B9IT
+            DESTINATARIO:
+            Luca Ferri
+            10121 Torino TO
+
+            Via Po 24
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("RACCOMANDATA", res.parcelType)
+        assertEquals("RR120456789IT", res.code39)
+        assertEquals("Via Po 24, 10121 Torino TO", res.address)
+        assertEquals("Luca Ferri", res.recipientName)
+    }
+
+    @Test
+    fun `spatial block ordering merges split horizontal street and civic fragments and rejects false code`() {
+        val blocks = listOf(
+            listOf(
+                LiveOcrLineBox("Giulia Rossi", left = 40f, top = 80f, right = 220f, bottom = 104f),
+                LiveOcrLineBox("Via Roma", left = 40f, top = 112f, right = 140f, bottom = 136f),
+                LiveOcrLineBox("42/B", left = 152f, top = 113f, right = 200f, bottom = 136f),
+                LiveOcrLineBox("10121 Torino TO", left = 40f, top = 142f, right = 230f, bottom = 166f)
+            )
+        )
+
+        val spatialText = WayStoneAiService.buildSpatialOcrTextFromBlocks(blocks)
+        assertTrue(spatialText.contains("Via Roma 42/B"))
+
+        val res = aiService.parseTextOffline(spatialText)
+        assertEquals("Via Roma 42/B, 10121 Torino TO", res.address)
+        assertEquals("Giulia Rossi", res.recipientName)
+        assertEquals("", res.code39)
+    }
 }

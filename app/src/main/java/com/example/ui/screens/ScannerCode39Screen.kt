@@ -1407,7 +1407,7 @@ private fun BatchCameraScannerDialog(
                                                     scope.launch {
                                                         val bmp = withContext(Dispatchers.Default) {
                                                             runCatching {
-                                                                decodeSampledBitmapFromBytes(bytes, rotation, maxDim = 1280)
+                                                                decodeSampledBitmapFromBytes(bytes, rotation, maxDim = 1600)
                                                             }.getOrNull()
                                                         }
                                                         if (bmp != null) {

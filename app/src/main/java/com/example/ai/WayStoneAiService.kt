@@ -2,6 +2,11 @@ package com.example.ai
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.location.Address
 import android.location.Geocoder
 import android.os.Build
@@ -50,8 +55,8 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 private const val TAG = "WayStoneAiService"
-private const val PRIMARY_MODEL = "gemini-2.5-flash"
-private const val FALLBACK_MODEL = "gemini-2.5-flash-lite"
+internal const val GEMINI_PRIMARY_MODEL = "gemini-3.5-flash"
+internal const val GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 
 class MissingPersonalAiKeyException :
     IllegalStateException("Configura la tua chiave Google AI Studio nel menu per usare l'AI con il tuo account Google.")
@@ -309,10 +314,9 @@ class WayStoneAiService {
     private suspend fun callPersonalGeminiJson(
         apiKey: String,
         promptText: String,
+        mode: AiCallMode,
         bitmap: Bitmap? = null,
         responseSchema: JSONObject? = null,
-        maxOutputTokens: Int = 512,
-        primaryThinkingBudget: Int = 256,
         imageMaxDim: Int = 768,
         jpegQuality: Int = 82
     ): String {
@@ -337,7 +341,7 @@ class WayStoneAiService {
             }
         } else null
 
-        suspend fun invokeModel(modelName: String, thinkingBudget: Int): String = withContext(Dispatchers.IO) {
+        suspend fun invokeModel(modelName: String, thinkingLevel: String): String = withContext(Dispatchers.IO) {
             val parts = JSONArray().apply {
                 if (imageBase64 != null) {
                     put(JSONObject().apply {
@@ -350,17 +354,12 @@ class WayStoneAiService {
                 put(JSONObject().apply { put("text", promptText) })
             }
 
-            val genConfig = JSONObject().apply {
-                put("responseMimeType", "application/json")
-                put("maxOutputTokens", maxOutputTokens)
-                put("temperature", 0.1)
-                if (responseSchema != null) {
-                    put("responseSchema", responseSchema)
-                }
-                put("thinkingConfig", JSONObject().apply {
-                    put("thinkingBudget", thinkingBudget)
-                })
-            }
+            val genConfig = buildGeminiGenerationConfigJson(
+                maxOutputTokens = mode.maxOutputTokens,
+                responseSchema = responseSchema,
+                useThinkingMode = mode.useThinkingMode,
+                thinkingLevel = thinkingLevel
+            )
 
             val payload = JSONObject().apply {
                 put("contents", JSONArray().put(JSONObject().apply {
@@ -386,17 +385,13 @@ class WayStoneAiService {
                     } catch (_: Exception) {
                         ""
                     }
-                    when (code) {
-                        400, 401, 403 -> throw NonTransientAiKeyException(
-                            if (code == 400 && errMsg.contains("API key", ignoreCase = true) || code == 401 || code == 403) {
-                                "Chiave Google AI Studio non valida o senza permessi ($code). Verifica nel menu."
-                            } else {
-                                "Richiesta AI rifiutata ($code): ${errMsg.ifBlank { "verifica chiave" }}"
-                            }
+                    when {
+                        isNonTransientAiKeyHttpError(code, errMsg) -> throw NonTransientAiKeyException(
+                            "Chiave Google AI Studio non valida o senza permessi ($code). Verifica nel menu."
                         )
-                        429, 500, 502, 503, 504 -> throw TransientAiHttpException(
+                        code in listOf(400, 404, 408, 429, 500, 502, 503, 504) -> throw TransientAiHttpException(
                             code,
-                            errMsg.ifBlank { "Servizio AI temporaneamente occupato ($code)." }
+                            errMsg.ifBlank { "Servizio AI temporaneamente non disponibile ($code)." }
                         )
                         else -> throw IllegalStateException("Errore Gemini HTTP $code: ${errMsg.ifBlank { "risposta non valida" }}")
                     }
@@ -405,6 +400,8 @@ class WayStoneAiService {
                 val root = JSONObject(body)
                 val candidates = root.optJSONArray("candidates") ?: JSONArray()
                 val first = candidates.optJSONObject(0)
+                val finishReason = first?.optString("finishReason").orEmpty()
+                val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
                 val contentObj = first?.optJSONObject("content")
                 val respParts = contentObj?.optJSONArray("parts") ?: JSONArray()
                 val sb = StringBuilder()
@@ -414,19 +411,32 @@ class WayStoneAiService {
                         sb.append(part.optString("text", ""))
                     }
                 }
-                sb.toString().trim()
+                val text = sb.toString().trim()
+                if (text.isBlank()) {
+                    val reason = listOf(finishReason, blockReason).firstOrNull { it.isNotBlank() }.orEmpty()
+                    val suffix = if (reason.isNotBlank()) " ($reason)" else ""
+                    throw IllegalStateException("Risposta AI vuota dal modello $modelName$suffix.")
+                }
+                if (extractJsonObject(text) == null) {
+                    throw IllegalStateException("Formato JSON AI non valido dal modello $modelName.")
+                }
+                text
             }
         }
 
         return try {
-            withTimeout(22_000L) { invokeModel(PRIMARY_MODEL, primaryThinkingBudget) }
+            withTimeout(mode.primaryTimeoutMs) {
+                invokeModel(mode.primaryModel, mode.primaryThinkingLevel)
+            }
         } catch (e: NonTransientAiKeyException) {
             throw e
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Primary personal Gemini call failed, trying $FALLBACK_MODEL", e)
-            withTimeout(26_000L) { invokeModel(FALLBACK_MODEL, 0) }
+            Log.w(TAG, "Primary personal Gemini call failed (${mode.primaryModel}), trying ${mode.fallbackModel}", e)
+            withTimeout(mode.fallbackTimeoutMs) {
+                invokeModel(mode.fallbackModel, mode.fallbackThinkingLevel)
+            }
         }
     }
 
@@ -469,10 +479,9 @@ class WayStoneAiService {
         val jsonText = callPersonalGeminiJson(
             apiKey = personalApiKey,
             promptText = compactPrompt,
+            mode = AiCallMode.FIRST_PASS_LABEL_SCAN,
             bitmap = bitmap,
-            responseSchema = labelResponseSchemaJson,
-            maxOutputTokens = 512,
-            primaryThinkingBudget = 256
+            responseSchema = labelResponseSchemaJson
         )
         if (jsonText.isBlank()) {
             throw IllegalStateException("Risposta AI vuota durante l'analisi dell'etichetta.")
@@ -507,11 +516,11 @@ class WayStoneAiService {
     }
 
     /**
-     * Deep second-attempt AI analysis & correction pass:
-     * - When [bitmap] is present, sends higher-detail JPEG (1280px, quality 90) and deeper thinking (1024)
-     *   with diagnostic hints about what failed or remained unlocated in pass 1.
+     * Deep second-attempt AI analysis & correction pass (the ONLY pass that activates thinking mode):
+     * - When [bitmap] is present, sends higher-detail JPEG (1280px, quality 90) with HIGH thinking
+     *   and diagnostic hints about what failed or remained unlocated in pass 1.
      * - When [bitmap] is null (manual stop or stop without photo), normalizes and reconstructs
-     *   the Italian delivery address from text hints near [nearLat]/[nearLng].
+     *   the Italian delivery address from text hints near [nearLat]/[nearLng] using MEDIUM thinking.
      */
     suspend fun recheckLabelOrAddressWithAi(
         bitmap: Bitmap?,
@@ -576,13 +585,17 @@ class WayStoneAiService {
             )
         }
 
+        val recheckMode = if (bitmap != null) {
+            AiCallMode.SECOND_ATTEMPT_RECHECK_IMAGE
+        } else {
+            AiCallMode.SECOND_ATTEMPT_RECHECK_TEXT
+        }
         val jsonText = callPersonalGeminiJson(
             apiKey = personalApiKey,
             promptText = prompt,
+            mode = recheckMode,
             bitmap = bitmap,
             responseSchema = labelResponseSchemaJson,
-            maxOutputTokens = if (bitmap != null) 768 else 384,
-            primaryThinkingBudget = if (bitmap != null) 1024 else 512,
             imageMaxDim = 1280,
             jpegQuality = 90
         )
@@ -619,19 +632,8 @@ class WayStoneAiService {
         )
     }
 
-    suspend fun analyzeLabelOffline(bitmap: Bitmap): LabelScanResult = coroutineScope {
-        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
-            return@coroutineScope LabelScanResult(
-                code39 = "",
-                ambiguousChars = emptyList(),
-                parcelType = "PACCO",
-                address = "",
-                recipientName = "",
-                phoneNumber = "",
-                details = ""
-            )
-        }
-        val image = InputImage.fromBitmap(bitmap, 0)
+    private suspend fun runSingleOcrPass(bmp: Bitmap): Pair<List<Barcode>, String> = coroutineScope {
+        val image = InputImage.fromBitmap(bmp, 0)
         val barcodeDeferred = async {
             runCatching {
                 suspendCancellableCoroutine { cont ->
@@ -646,31 +648,129 @@ class WayStoneAiService {
             }.getOrDefault(emptyList())
         }
         val textDeferred = async {
-            suspendCancellableCoroutine { cont ->
-                offlineRecognizer.process(image)
-                    .addOnSuccessListener { result ->
-                        val blockText = result.textBlocks
-                            .mapNotNull { block -> block.text.trim().takeIf { it.isNotBlank() } }
-                            .joinToString("\n\n")
-                        if (cont.isActive) cont.resume(blockText.ifBlank { result.text })
-                    }
-                    .addOnFailureListener { exc ->
-                        if (cont.isActive) cont.resumeWithException(exc)
-                    }
-            }
+            runCatching {
+                suspendCancellableCoroutine { cont ->
+                    offlineRecognizer.process(image)
+                        .addOnSuccessListener { result ->
+                            val spatial = buildSpatialOcrText(result)
+                            if (cont.isActive) cont.resume(spatial.ifBlank { result.text })
+                        }
+                        .addOnFailureListener { exc ->
+                            if (cont.isActive) cont.resumeWithException(exc)
+                        }
+                }
+            }.getOrDefault("")
         }
+        barcodeDeferred.await() to textDeferred.await()
+    }
 
-        val barcodes = barcodeDeferred.await()
-        val rawText = textDeferred.await()
+    private fun mergeOcrPassResult(barcodes: List<Barcode>, rawText: String): LabelScanResult {
         val parsed = parseTextOffline(rawText)
         val scannedCode = pickBestShippingBarcode(barcodes)
-        if (scannedCode.isNotBlank()) {
+        return if (scannedCode.isNotBlank()) {
             parsed.copy(
                 code39 = scannedCode,
                 ambiguousChars = emptyList()
             )
         } else {
             parsed
+        }
+    }
+
+    private fun hasCompleteStreetAndCap(address: String): Boolean {
+        if (address.isBlank()) return false
+        val hasCap = Regex("\\b\\d{5}\\b").containsMatchIn(address)
+        val hasStreet = Regex("(?i)(?:via|viale|piazza|piazzale|corso|strada|vicolo|vico|largo|lungomare|salita|localita|località|frazione|borgo|contrada|v\\.le|p\\.zza|c\\.so|v\\.|str\\.)\\s+[A-Za-zÀ-ÿ]").containsMatchIn(address) ||
+            Regex("\\d{1,4}").containsMatchIn(address.substringBefore(','))
+        return hasCap && hasStreet
+    }
+
+    private fun scoreOfflineResult(result: LabelScanResult, barcodeDetected: Boolean): Int {
+        var score = 0
+        if (barcodeDetected) score += 120
+        else if (result.code39.isNotBlank()) score += 45
+
+        val addr = result.address.trim()
+        if (addr.isNotBlank()) score += 60
+        if (Regex("\\b\\d{5}\\b").containsMatchIn(addr)) score += 55
+        if (Regex("(?:^|\\s|,)\\d{1,4}(?:[/-]?[A-Za-z])?(?:\\s|,|$)").containsMatchIn(addr.substringBefore(','))) {
+            score += 35
+        }
+        if (hasCompleteStreetAndCap(addr)) score += 40
+        if (result.recipientName.isNotBlank()) score += 20
+        if (result.phoneNumber.isNotBlank()) score += 10
+        if (result.details.isNotBlank()) score += 5
+        return score
+    }
+
+    suspend fun analyzeLabelOffline(bitmap: Bitmap): LabelScanResult = coroutineScope {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            return@coroutineScope LabelScanResult(
+                code39 = "",
+                ambiguousChars = emptyList(),
+                parcelType = "PACCO",
+                address = "",
+                recipientName = "",
+                phoneNumber = "",
+                details = ""
+            )
+        }
+
+        val working = withContext(Dispatchers.Default) { prepareOcrBitmap(bitmap) }
+        try {
+            val (pass1Barcodes, pass1Text) = runSingleOcrPass(working)
+            var bestBarcode = pickBestShippingBarcode(pass1Barcodes)
+            var bestResult = mergeOcrPassResult(pass1Barcodes, pass1Text)
+            var bestScore = scoreOfflineResult(bestResult, bestBarcode.isNotBlank())
+
+            fun adoptCandidate(candidateBarcodes: List<Barcode>, candidateText: String) {
+                val candBarcode = pickBestShippingBarcode(candidateBarcodes)
+                val candResult = mergeOcrPassResult(candidateBarcodes, candidateText)
+                if (bestBarcode.isBlank() && candBarcode.isNotBlank()) {
+                    bestBarcode = candBarcode
+                    bestResult = bestResult.copy(code39 = candBarcode, ambiguousChars = emptyList())
+                }
+                val candScore = scoreOfflineResult(candResult, candBarcode.isNotBlank())
+                if (candScore > bestScore) {
+                    bestScore = candScore
+                    bestResult = if (candBarcode.isBlank() && bestBarcode.isNotBlank()) {
+                        candResult.copy(code39 = bestBarcode, ambiguousChars = emptyList())
+                    } else {
+                        candResult
+                    }
+                }
+            }
+
+            // Escalation 1: Contrast-stretched grayscale pass for faded thermal labels, glare, or faint barcodes
+            if (bestBarcode.isBlank() || !hasCompleteStreetAndCap(bestResult.address)) {
+                val enhanced = withContext(Dispatchers.Default) { enhanceBitmapForOcr(working) }
+                try {
+                    val (enhBarcodes, enhText) = runSingleOcrPass(enhanced)
+                    adoptCandidate(enhBarcodes, enhText)
+                } finally {
+                    if (enhanced !== working && !enhanced.isRecycled) enhanced.recycle()
+                }
+            }
+
+            // Escalation 2: Orientation rescue (90° / 270° / 180°) when parcel was photographed sideways or upside down
+            if (bestBarcode.isBlank() || !hasCompleteStreetAndCap(bestResult.address)) {
+                for (angle in floatArrayOf(90f, 270f, 180f)) {
+                    if (bestBarcode.isNotBlank() && hasCompleteStreetAndCap(bestResult.address)) break
+                    val rotated = withContext(Dispatchers.Default) { rotateBitmapForOcr(working, angle) }
+                    try {
+                        val (rotBarcodes, rotText) = runSingleOcrPass(rotated)
+                        adoptCandidate(rotBarcodes, rotText)
+                    } finally {
+                        if (rotated !== working && !rotated.isRecycled) rotated.recycle()
+                    }
+                }
+            }
+
+            bestResult
+        } finally {
+            if (working !== bitmap && !working.isRecycled) {
+                working.recycle()
+            }
         }
     }
 
@@ -881,7 +981,8 @@ class WayStoneAiService {
     )
 
     fun parseTextOffline(rawText: String): LabelScanResult {
-        val upperAll = rawText.uppercase(Locale.ITALIAN)
+        val normalizedRawText = normalizeOcrTextForItalianLabel(rawText)
+        val upperAll = normalizedRawText.uppercase(Locale.ITALIAN)
 
         val isRaccomandata = listOf(
             "RACCOMANDATA", "RACC.", "A.R.", "A/R", "ATTI GIUDIZIARI",
@@ -889,24 +990,10 @@ class WayStoneAiService {
         ).any { it in upperAll }
         val parcelType = if (isRaccomandata) "RACCOMANDATA" else "PACCO"
 
-        val tokenRegex = Regex("[A-Z0-9\\-\\.\\$/\\+%]{10,16}")
-        val candidates = upperAll.replace(" ", "").let { compact ->
-            tokenRegex.findAll(upperAll).map { it.value }.toList() +
-                listOfNotNull(Regex("[A-Z0-9]{13}").find(compact)?.value)
-        }
-        val best13 = candidates
-            .sortedByDescending { token ->
-                val lenScore = if (token.length == 13) 10 else 0
-                val digitScore = token.count { it.isDigit() }
-                lenScore + digitScore
-            }
-            .firstOrNull()
-            ?.take(13)
-            ?.padEnd(13, '0')
-            ?: ""
+        val bestTrackingCode = extractBestTrackingCode(normalizedRawText)
 
         val ambiguousList = mutableListOf<AmbiguousChar>()
-        best13.forEachIndexed { idx, ch ->
+        bestTrackingCode.forEachIndexed { idx, ch ->
             when (ch) {
                 '0' -> ambiguousList.add(AmbiguousChar(idx, ch, "0/O/D"))
                 'O' -> ambiguousList.add(AmbiguousChar(idx, ch, "O/0/Q"))
@@ -926,7 +1013,7 @@ class WayStoneAiService {
             "(?i)(?:\\b(?:via|viale|v1a|piazza|piazzetta|piazzale|corso|strada|vicolo|vico|largo|lungomare|lungotevere|lungarno|circonvallazione|salita|discesa|traversa|localita|località|frazione|borgata|borgo|contrada|regione|rione|rotonda|galleria|corte|cascina|parco|residence|calle|fondamenta|zona\\s+ind(?:ustriale)?)|(?:^|\\s)(?:v\\.le|v\\.lo|vle|vlo|p\\.zza|p\\.za|p\\.le|pza|pzza|c\\.so|c/so|cso|l\\.go|lgo|str\\.|vic\\.|trav\\.|loc\\.|fraz\\.|c\\.da|cda|reg\\.|borg\\.|casc\\.|s\\.s\\.|s\\.p\\.|s\\.r\\.|ss\\s?\\d+|sp\\s?\\d+|sr\\s?\\d+)(?:\\s|\\b|$)|(?:^|[:\\-,]\\s*)v[./]\\s*[A-Za-zÀ-ÿ]).*"
         )
         val capRegex = Regex(
-            "(?:IT-)?\\b\\d{5}(?:\\s*-\\s*|\\s+)(?!(?:KG|GR|GRAMMI|CM|MM|PZ|PEZZI|COLL[OI]|ORDINE|ORDER|RIF|LDV|AWB|EUR|EURO)\\b)[A-Za-zÀ-ÿ'\\s()]{2,}"
+            "(?:IT-)?\\b\\d{5}(?:\\s*[-,]\\s*|\\s+)(?!(?:KG|GR|GRAMMI|CM|MM|PZ|PEZZI|COLL[OI]|ORDINE|ORDER|RIF|LDV|AWB|EUR|EURO)\\b)[A-Za-zÀ-ÿ'\\s()/-]{2,}"
         )
         val standaloneCivicRegex = Regex(
             "(?i)^\\s*(?:(?:n[°.]?|nr\\.?|num\\.?)\\s*)?(?:\\d{1,4}(?:\\s*[/-]?\\s*[A-Za-z]{1,2})?(?:\\s*(?:rosso|nero))?|s\\.?n\\.?c\\.?)\\s*$"
@@ -938,42 +1025,50 @@ class WayStoneAiService {
             "PALAZZINA", "CORTILE", "PRESSO", "C/O", "ORARIO", "LOCKER", "FERMOPOSTA", "PUNTO POSTE"
         )
         val nonNameStartRegex = Regex(
-            "^\\s*(?:TEL|CELL|FAX|MAIL|E-?MAIL|P\\.?\\s*IVA|C\\.?\\s*F|COD\\.?\\s*FISC|ORDINE|ORDER|FATTURA|INVOICE|DDT|LDV|AWB|RIF|SKU|LOTTO|TRACKING|SPEDIZIONE|PESO|WEIGHT|DIMENSIONI|DATA|CORRIERE|COLLO|COLLI|CITOFONO|CAMPANELLO|PIANO|SCALA|INTERNO|INT|CANCELLO|PORTINERIA|CUSTODE|CONTRASSEGNO|NOTE|INDICAZIONI|ORARIO|CONSEGNARE|LASCIARE|SUONARE|CHIAMARE|POSTE\\s+ITALIANE|SDA\\s+EXPRESS|BRT\\s+CORRIERE|GLS\\s+ITALY|DHL\\s+EXPRESS|UPS|FEDEX|TNT|INPOST|CRONO|SERVIZIO\\s+CLIENTI|ASSISTENZA)\\b",
+            "^\\s*(?:TEL|CELL|FAX|MAIL|E-?MAIL|P\\.?\\s*IVA|C\\.?\\s*F|COD\\.?\\s*FISC|ORDINE|ORDER|FATTURA|INVOICE|DDT|LDV|AWB|RIF|SKU|LOTTO|TRACKING|SPEDIZIONE|PESO|WEIGHT|DIMENSIONI|DATA|CORRIERE|COLLO|COLLI|CITOFONO|CAMPANELLO|PIANO|SCALA|INTERNO|INT|CANCELLO|PORTINERIA|CUSTODE|CONTRASSEGNO|NOTE|INDICAZIONI|ORARIO|CONSEGNARE|LASCIARE|SUONARE|CHIAMARE|POSTE\\s+ITALIANE|SDA\\s+EXPRESS|BRT\\s+CORRIERE|GLS\\s+ITALY|DHL\\s+EXPRESS|UPS|FEDEX|TNT|INPOST|CRONO|SERVIZIO\\s+CLIENTI|ASSISTENZA|EXPRESS|PRIORITY|STANDARD|NEXT\\s+DAY|FRAGILE|PAGAMENTO|IMPORTO|TOTALE|SPETT\\.?L?E?|ATT\\.?NE)\\b",
             RegexOption.IGNORE_CASE
         )
 
         val inlineHeaderSplitRegex = Regex(
-            "(?:\\s*\\|\\s*|\\s+)(?=(?:(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|RETURN\\s+TO|RESO\\s+A|IN\\s+CASO\\s+DI\\s+MANCATA\\s+CONSEGNA|INDIRIZZO\\s+DI\\s+CONSEGNA|PRESSO\\s+DESTINATARIO|DESTINATARIO|DESTINAZIONE|DEST\\.?|CONSEGNARE\\s+A|CONSEGNA\\s+A|SPEDIRE\\s+A|SHIP\\s+TO|DELIVER\\s+TO|RECIPIENT)(?:\\s*[:\\-]|\\s+))|(?:(?:FROM|DA|TO|A)\\s*[:\\-]))",
+            "(?:\\s*\\|\\s*|\\s+)(?=(?:(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|RETURN\\s+TO|RESO\\s+A|IN\\s+CASO\\s+DI\\s+MANCATA\\s+CONSEGNA|INDIRIZZO\\s+DI\\s+CONSEGNA|INDIRIZZO\\s+DI\\s+SPEDIZIONE|PRESSO\\s+DESTINATARIO|CONSEGNA\\s+PRESSO|DESTINATARIO|DESTINAZIONE|DEST\\.?\\s*MERCE|DEST\\.?|CONSEGNARE\\s+A|CONSEGNA\\s+A|SPEDIRE\\s+A|SHIP\\s+TO|DELIVER\\s+TO|RECIPIENT)(?:\\s*[:\\-]|\\s+))|(?:(?:FROM|DA|TO|A)\\s*[:\\-]))",
             RegexOption.IGNORE_CASE
         )
         val senderHeaderRegex = Regex(
-            "^\\s*(?:(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|ORDINE\\s+DA|RETURN\\s+TO|RESO\\s+A|RESTITUIRE\\s+A|IN\\s+CASO\\s+DI\\s+MANCATA\\s+CONSEGNA|SE\\s+NON\\s+RECAPITATO|SENDER|SHIPPER)(?:\\s*[:\\-]|\\s+|$)|(?:FROM|DA|RESO)(?:\\s*[:\\-]|\\s*$))",
+            "^\\s*(?:(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|ORDINE\\s+DA|RETURN\\s+TO|RESO\\s+A|RESTITUIRE\\s+A|IN\\s+CASO\\s+DI\\s+MANCATA\\s+CONSEGNA|SE\\s+NON\\s+RECAPITATO|SENDER|SHIPPER|PARTENZA)(?:\\s*[:\\-]|\\s+|$)|(?:FROM|DA|RESO)(?:\\s*[:\\-]|\\s*$))",
             RegexOption.IGNORE_CASE
         )
         val recipientHeaderRegex = Regex(
-            "^\\s*(?:(?:INDIRIZZO\\s+DI\\s+CONSEGNA|PRESSO\\s+DESTINATARIO|DESTINATARIO|DESTINAZIONE|DEST\\.?|CONSEGNARE\\s+A|CONSEGNA\\s+A|SPEDIRE\\s+A|SHIP\\s+TO|DELIVER\\s+TO|RECIPIENT)(?:\\s*[:\\-]|\\s+|$)|(?:CONSEGNA|DEST|A|TO)(?:\\s*[:\\-]|\\s*$))",
+            "^\\s*(?:(?:INDIRIZZO\\s+DI\\s+CONSEGNA|INDIRIZZO\\s+DI\\s+SPEDIZIONE|PRESSO\\s+DESTINATARIO|CONSEGNA\\s+PRESSO|DESTINATARIO|DESTINAZIONE|DEST\\.?\\s*MERCE|DEST\\.?|CONSEGNARE\\s+A|CONSEGNA\\s+A|SPEDIRE\\s+A|SHIP\\s+TO|DELIVER\\s+TO|RECIPIENT|SPETT\\.?LE)(?:\\s*[:\\-]|\\s+|$)|(?:CONSEGNA|DEST|A|TO|C\\.A\\.|ATT\\.?NE)(?:\\s*[:\\-]|\\s*$))",
             RegexOption.IGNORE_CASE
         )
         val senderCorporateHintRegex = Regex(
             "(?i)\\b(s\\.r\\.l\\.?|srl|s\\.p\\.a\\.?|spa|s\\.a\\.s\\.?|snc|logistic|logistica|magazzino|filiale|deposito|piattaforma|smistamento|warehouse|fulfillment|amazon|zalando|vinted|ebay|temu|shein|p\\.?\\s*iva|servizio\\s+clienti|assistenza|sede\\s+legale|res[oi]|return|hub)\\b"
         )
 
-        fun isImplicitStreetLine(line: String): Boolean {
+        fun isImplicitStreetLine(line: String, lineIndex: Int = -1, linesList: List<String> = emptyList()): Boolean {
             val cleaned = stripTrailingAddressClutter(line, phoneRegex)
-            if (cleaned.length < 5) return false
+            if (cleaned.length < 4) return false
             if (capRegex.containsMatchIn(cleaned) || phoneRegex.containsMatchIn(cleaned)) return false
             if (nonNameStartRegex.containsMatchIn(cleaned) || senderCorporateHintRegex.containsMatchIn(cleaned)) return false
             if (isLogisticsPackageNoise(cleaned)) return false
             if (detailKeywords.any { k -> cleaned.contains(k, ignoreCase = true) }) return false
             val hasWords = Regex("[A-Za-zÀ-ÿ]{2,}").containsMatchIn(cleaned)
+            if (!hasWords) return false
             val endsWithHouseNum = Regex(
                 "(?:,|\\s)(?:(?:n[°.]?|nr\\.?)\\s*)?(?:\\d{1,4}(?:\\s*[/-]?\\s*[A-Za-z]{1,2})?|s\\.?n\\.?c\\.?)\\s*$",
                 RegexOption.IGNORE_CASE
             ).containsMatchIn(cleaned)
-            return hasWords && endsWithHouseNum
+            if (endsWithHouseNum) return true
+            if (lineIndex >= 0 && (lineIndex + 1) < linesList.size) {
+                val nextLine = linesList[lineIndex + 1].trim()
+                if (standaloneCivicRegex.matches(nextLine) && cleaned.count { it.isDigit() } == 0) {
+                    return true
+                }
+            }
+            return false
         }
 
-        val preprocessedLines = rawText
+        val preprocessedLines = normalizedRawText
             .replace(inlineHeaderSplitRegex, "\n")
             .lines()
             .map { it.trim() }
@@ -989,21 +1084,22 @@ class WayStoneAiService {
             currentSection = LabelSection(role)
         }
 
-        fun appendToCurrent(line: String) {
+        fun appendToCurrent(line: String, lineIndex: Int) {
             currentSection.lines.add(line)
-            if (streetRegex.containsMatchIn(line) || isImplicitStreetLine(line)) currentSection.hasStreet = true
+            if (streetRegex.containsMatchIn(line) || isImplicitStreetLine(line, lineIndex, preprocessedLines)) {
+                currentSection.hasStreet = true
+            }
             if (capRegex.containsMatchIn(line)) currentSection.hasCap = true
         }
 
         fun lookaheadHasAddressBeforeNextHeader(fromIndex: Int): Pair<Boolean, Boolean> {
-            // Returns (hasStreetFirst, hasAnyAddress)
             for (j in fromIndex until preprocessedLines.size) {
                 val next = preprocessedLines[j]
                 if (next.isEmpty()) continue
                 if (senderHeaderRegex.containsMatchIn(next) || recipientHeaderRegex.containsMatchIn(next)) {
                     break
                 }
-                if (streetRegex.containsMatchIn(next) || isImplicitStreetLine(next)) return true to true
+                if (streetRegex.containsMatchIn(next) || isImplicitStreetLine(next, j, preprocessedLines)) return true to true
                 if (capRegex.containsMatchIn(next)) return false to true
             }
             return false to false
@@ -1020,7 +1116,7 @@ class WayStoneAiService {
             if (senderMatch != null) {
                 commitCurrentAndStart(LabelSectionRole.SENDER)
                 val remainder = line.removeRange(senderMatch.range).trim().trimStart(':', '-', ' ').trim()
-                if (remainder.isNotBlank()) appendToCurrent(remainder)
+                if (remainder.isNotBlank()) appendToCurrent(remainder, i)
                 previousWasBlank = false
                 continue
             }
@@ -1029,22 +1125,23 @@ class WayStoneAiService {
             if (recipientMatch != null) {
                 commitCurrentAndStart(LabelSectionRole.RECIPIENT)
                 val remainder = line.removeRange(recipientMatch.range).trim().trimStart(':', '-', ' ').trim()
-                if (remainder.isNotBlank()) appendToCurrent(remainder)
+                if (remainder.isNotBlank()) appendToCurrent(remainder, i)
                 previousWasBlank = false
                 continue
             }
 
-            val isStreet = streetRegex.containsMatchIn(line) || isImplicitStreetLine(line)
+            val isStreet = streetRegex.containsMatchIn(line) || isImplicitStreetLine(line, i, preprocessedLines)
             val isCap = capRegex.containsMatchIn(line)
             val isPhone = phoneRegex.containsMatchIn(line) && line.count { it.isDigit() } >= 6
             val isDetail = detailKeywords.any { line.contains(it, ignoreCase = true) } &&
                 !senderCorporateHintRegex.containsMatchIn(line)
-            val isNoise = line == best13 || isLogisticsPackageNoise(line) ||
+            val isNoise = (bestTrackingCode.isNotBlank() && line.equals(bestTrackingCode, ignoreCase = true)) ||
+                isLogisticsPackageNoise(line) ||
                 (line.count { it.isLetter() } < 3 && !standaloneCivicRegex.matches(line))
 
             val shouldStartNewBlock = when {
-                // Keep CAP -> Street pairs together inside the same block if OCR read CAP above street without blank separator
-                currentSection.hasCap && !currentSection.hasStreet && isStreet && !previousWasBlank &&
+                // Keep CAP -> Street pairs together inside the same block (even if separated by blank block spacing)
+                currentSection.hasCap && !currentSection.hasStreet && isStreet &&
                     currentSection.role != LabelSectionRole.SENDER -> false
                 currentSection.hasCap && (isStreet || isCap) -> true
                 currentSection.hasCap && !isPhone && !isDetail && !isNoise -> {
@@ -1063,7 +1160,7 @@ class WayStoneAiService {
             if (shouldStartNewBlock) {
                 commitCurrentAndStart(LabelSectionRole.UNKNOWN)
             }
-            appendToCurrent(line)
+            appendToCurrent(line, i)
             previousWasBlank = false
         }
         if (currentSection.lines.isNotEmpty()) {
@@ -1122,7 +1219,7 @@ class WayStoneAiService {
                         }
                         if (hasPersonalName) score += 5
                         if (s.lines.any { senderCorporateHintRegex.containsMatchIn(it) }) score -= 18
-                        score += idx * 6 // Prefer lower/later block when top block is unlabelled sender
+                        score += idx * 6
                         score
                     }?.value
                 }
@@ -1144,7 +1241,9 @@ class WayStoneAiService {
 
         fun cleanStreetCandidate(rawStreetLine: String, lineIndex: Int): String {
             var cleanStreetPart = stripTrailingAddressClutter(rawStreetLine, phoneRegex)
-                .replace(Regex("(?i)\\bV1a\\b"), "Via")
+                .replace(Regex("(?i)\\b(?:V1a|V14|Vla)\\b"), "Via")
+                .replace(Regex("(?i)\\b(?:V1ale|Via1e)\\b"), "Viale")
+                .replace(Regex("(?i)\\bP1azza\\b"), "Piazza")
             if (cleanStreetPart.isBlank() || isLogisticsPackageNoise(cleanStreetPart)) return ""
             val hasCivicInside = Regex("(?:^|\\s|,)(?:\\d{1,4}(?:\\s*[/-]?\\s*[A-Za-z]{1,2})?|s\\.?n\\.?c\\.?)\\s*$", RegexOption.IGNORE_CASE)
                 .containsMatchIn(cleanStreetPart)
@@ -1183,7 +1282,6 @@ class WayStoneAiService {
                 }
 
                 if (!capRegex.containsMatchIn(pickedStreetLine)) {
-                    // Scan forward in targetLines until we find a CAP line
                     for (j in (i + 1) until targetLines.size) {
                         val ahead = targetLines[j]
                         if (streetRegex.containsMatchIn(ahead)) break
@@ -1196,7 +1294,7 @@ class WayStoneAiService {
                         }
                     }
                 }
-            } else if (pickedStreetLine.isBlank() && isImplicitStreetLine(line)) {
+            } else if (pickedStreetLine.isBlank() && isImplicitStreetLine(line, i, targetLines)) {
                 val candidateStreet = cleanStreetCandidate(line, i)
                 if (candidateStreet.isNotBlank()) {
                     pickedStreetLine = candidateStreet
@@ -1216,7 +1314,7 @@ class WayStoneAiService {
         if (pickedCapLine.isNotBlank()) addressLines.add(pickedCapLine)
         val detectedAddress = addressLines.distinct().joinToString(", ").trim()
 
-        val recipient = targetLines.firstOrNull { line ->
+        val pureRecipientLine = targetLines.firstOrNull { line ->
             !streetRegex.containsMatchIn(line) &&
                 !isImplicitStreetLine(line) &&
                 !standaloneCivicRegex.matches(line) &&
@@ -1225,11 +1323,36 @@ class WayStoneAiService {
                 !nonNameStartRegex.containsMatchIn(line) &&
                 !senderCorporateHintRegex.containsMatchIn(line) &&
                 !isLogisticsPackageNoise(line) &&
-                line != best13 &&
+                !detailKeywords.any { k -> line.trimStart().startsWith(k, ignoreCase = true) } &&
+                !(bestTrackingCode.isNotBlank() && line.equals(bestTrackingCode, ignoreCase = true)) &&
                 !line.contains("RACCOMANDATA", ignoreCase = true) &&
                 line.count { it.isLetter() } >= 4 &&
                 line.count { it.isDigit() } <= 2
-        }?.trim()?.takeIf { it.isNotBlank() } ?: inlineNameCandidate
+        }?.trim()
+
+        val rescuedNameBeforePhone = if (pureRecipientLine.isNullOrBlank() && inlineNameCandidate.isBlank()) {
+            targetLines.firstNotNullOfOrNull { line ->
+                val phoneMatch = phoneRegex.find(line) ?: return@firstNotNullOfOrNull null
+                val prefix = line.substring(0, phoneMatch.range.first)
+                    .replace(Regex("(?i)\\s*[-•,|]?\\s*(?:TEL\\.?|CELL\\.?|TELEFONO|PHONE)\\s*[:\\-]?\\s*$"), "")
+                    .trimEnd('-', ',', ':', ' ')
+                    .trim()
+                if (prefix.isNotBlank() &&
+                    !streetRegex.containsMatchIn(prefix) &&
+                    !capRegex.containsMatchIn(prefix) &&
+                    !nonNameStartRegex.containsMatchIn(prefix) &&
+                    !senderCorporateHintRegex.containsMatchIn(prefix) &&
+                    !isLogisticsPackageNoise(prefix) &&
+                    prefix.count { it.isLetter() } >= 4 &&
+                    prefix.count { it.isDigit() } <= 2
+                ) {
+                    prefix
+                } else null
+            }.orEmpty()
+        } else ""
+
+        val recipient = pureRecipientLine?.takeIf { it.isNotBlank() }
+            ?: inlineNameCandidate.ifBlank { rescuedNameBeforePhone }
 
         val rawDetails = targetLines.filter { l ->
             !senderCorporateHintRegex.containsMatchIn(l) &&
@@ -1239,7 +1362,7 @@ class WayStoneAiService {
 
         return postSanitizeScanResult(
             LabelScanResult(
-                code39 = best13,
+                code39 = bestTrackingCode,
                 ambiguousChars = ambiguousList.take(5),
                 parcelType = parcelType,
                 address = detectedAddress,
@@ -1685,10 +1808,9 @@ class WayStoneAiService {
         val raw = callPersonalGeminiJson(
             apiKey = personalApiKey,
             promptText = prompt,
+            mode = AiCallMode.GEOCODE_FALLBACK,
             bitmap = null,
-            responseSchema = geocodeResponseSchemaJson,
-            maxOutputTokens = 64,
-            primaryThinkingBudget = 0
+            responseSchema = geocodeResponseSchemaJson
         )
         val json = extractJsonObject(raw) ?: return null
         if (!json.optBoolean("found", false) || json.isNull("lat") || json.isNull("lng")) return null
@@ -2069,31 +2191,408 @@ class WayStoneAiService {
         )
     }
 
+    private fun prepareOcrBitmap(bitmap: Bitmap): Bitmap {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return bitmap
+        val maxSide = maxOf(bitmap.width, bitmap.height)
+        return when {
+            maxSide < 1100 -> {
+                val targetMax = 1440f
+                val scale = (targetMax / maxSide.toFloat()).coerceAtMost(2.5f)
+                bitmap.scale(
+                    (bitmap.width * scale).toInt().coerceAtLeast(1),
+                    (bitmap.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            }
+            maxSide > 1800 -> scaleBitmapIfNeeded(bitmap, 1800)
+            else -> bitmap
+        }
+    }
+
+    private fun enhanceBitmapForOcr(source: Bitmap): Bitmap {
+        if (source.isRecycled || source.width <= 0 || source.height <= 0) return source
+        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val saturation = ColorMatrix().apply { setSaturation(0f) }
+        val contrast = 1.65f
+        val translate = (-0.5f * contrast + 0.5f) * 255f
+        val contrastMatrix = ColorMatrix(
+            floatArrayOf(
+                contrast, 0f, 0f, 0f, translate,
+                0f, contrast, 0f, 0f, translate,
+                0f, 0f, contrast, 0f, translate,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        saturation.postConcat(contrastMatrix)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(saturation)
+        }
+        canvas.drawBitmap(source, 0f, 0f, paint)
+        return out
+    }
+
+    private fun rotateBitmapForOcr(source: Bitmap, degrees: Float): Bitmap {
+        if (source.isRecycled || degrees == 0f) return source
+        val matrix = Matrix().apply { postRotate(degrees) }
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    }
+
+    private fun buildSpatialOcrText(textResult: Text): String {
+        val blockLineGroups = textResult.textBlocks.mapNotNull { block ->
+            val lines = block.lines.mapNotNull { line ->
+                val box = line.boundingBox ?: return@mapNotNull null
+                val clean = sanitizeLiveText(line.text)
+                if (clean.isBlank()) return@mapNotNull null
+                LiveOcrLineBox(
+                    text = clean,
+                    left = box.left.toFloat(),
+                    top = box.top.toFloat(),
+                    right = box.right.toFloat(),
+                    bottom = box.bottom.toFloat()
+                )
+            }
+            lines.takeIf { it.isNotEmpty() }
+        }
+        return buildSpatialOcrTextFromBlocks(blockLineGroups)
+    }
+
+    internal enum class AiCallMode(
+        val primaryModel: String,
+        val fallbackModel: String,
+        val useThinkingMode: Boolean,
+        val primaryThinkingLevel: String,
+        val fallbackThinkingLevel: String,
+        val maxOutputTokens: Int,
+        val primaryTimeoutMs: Long,
+        val fallbackTimeoutMs: Long
+    ) {
+        FIRST_PASS_LABEL_SCAN(
+            primaryModel = GEMINI_PRIMARY_MODEL,
+            fallbackModel = GEMINI_FALLBACK_MODEL,
+            useThinkingMode = false,
+            primaryThinkingLevel = "MINIMAL",
+            fallbackThinkingLevel = "MINIMAL",
+            maxOutputTokens = 1024,
+            primaryTimeoutMs = 20_000L,
+            fallbackTimeoutMs = 22_000L
+        ),
+        GEOCODE_FALLBACK(
+            primaryModel = GEMINI_FALLBACK_MODEL,
+            fallbackModel = GEMINI_PRIMARY_MODEL,
+            useThinkingMode = false,
+            primaryThinkingLevel = "MINIMAL",
+            fallbackThinkingLevel = "MINIMAL",
+            maxOutputTokens = 256,
+            primaryTimeoutMs = 14_000L,
+            fallbackTimeoutMs = 16_000L
+        ),
+        SECOND_ATTEMPT_RECHECK_IMAGE(
+            primaryModel = GEMINI_PRIMARY_MODEL,
+            fallbackModel = GEMINI_FALLBACK_MODEL,
+            useThinkingMode = true,
+            primaryThinkingLevel = "HIGH",
+            fallbackThinkingLevel = "MEDIUM",
+            maxOutputTokens = 4096,
+            primaryTimeoutMs = 34_000L,
+            fallbackTimeoutMs = 28_000L
+        ),
+        SECOND_ATTEMPT_RECHECK_TEXT(
+            primaryModel = GEMINI_PRIMARY_MODEL,
+            fallbackModel = GEMINI_FALLBACK_MODEL,
+            useThinkingMode = true,
+            primaryThinkingLevel = "MEDIUM",
+            fallbackThinkingLevel = "MEDIUM",
+            maxOutputTokens = 2048,
+            primaryTimeoutMs = 28_000L,
+            fallbackTimeoutMs = 24_000L
+        )
+    }
+
     companion object {
         private val CONTROL_CHARS_RX = Regex("[\\p{Cntrl}\\uFFFD]+")
         private val MULTI_SPACE_RX = Regex("\\s{2,}")
+        private val OCR_CAP_LOOKALIKE_RX = Regex(
+            "(^|[\\s,;:-]|IT-)([0-9OIlSB]{5})(?=\\s*[-,]?\\s*(?!(?:KG|GR|GRAMMI|CM|MM|PZ|PEZZI|COLL[OI]|ORDINE|ORDER|RIF|LDV|AWB|EUR|EURO)\\b)[A-Za-zÀ-ÿ]{3,})"
+        )
+        private val OCR_CITY_BEFORE_CAP_RX = Regex(
+            "(?im)^(\\s*)([A-Za-zÀ-ÿ'\\-\\s]{3,28}(?:\\s*\\([A-Za-z]{2}\\))?)\\s+(\\d{5})\\s*$"
+        )
         private val LIVE_PHONE_RX = Regex("(?<!\\d)(?:\\+39|0039)?\\s*(?:3\\d{2}|0\\d{1,3})[\\s\\-\\.]?\\d{3,4}[\\s\\-\\.]?\\d{3,4}(?!\\d)")
         private val LIVE_STREET_RX = Regex(
-            "(?i)(?:\\b(?:via|viale|v1a|piazza|piazzetta|piazzale|corso|strada|vicolo|vico|largo|lungomare|lungotevere|lungarno|circonvallazione|salita|discesa|traversa|localita|località|frazione|borgata|borgo|contrada|regione|rione|rotonda|galleria|corte|cascina|parco|residence|calle|fondamenta|zona\\s+ind(?:ustriale)?)|(?:^|\\s)(?:v\\.le|v\\.lo|vle|vlo|p\\.zza|p\\.za|p\\.le|pza|pzza|c\\.so|c/so|cso|l\\.go|lgo|str\\.|vic\\.|trav\\.|loc\\.|fraz\\.|c\\.da|cda|reg\\.|borg\\.|casc\\.|s\\.s\\.|s\\.p\\.|s\\.r\\.|ss\\s?\\d+|sp\\s?\\d+|sr\\s?\\d+)(?:\\s|\\b|$)|(?:^|[:\\-,]\\s*)v[./]\\s*[A-Za-zÀ-ÿ]).*"
+            "(?i)(?:\\b(?:via|viale|v1a|v14|vla|piazza|p1azza|piazzetta|piazzale|corso|strada|vicolo|vico|largo|lungomare|lungotevere|lungarno|circonvallazione|salita|discesa|traversa|localita|località|frazione|borgata|borgo|contrada|regione|rione|rotonda|galleria|corte|cascina|parco|residence|calle|fondamenta|zona\\s+ind(?:ustriale)?)|(?:^|\\s)(?:v\\.le|v\\.lo|vle|vlo|p\\.zza|p\\.za|p\\.le|pza|pzza|c\\.so|c/so|cso|l\\.go|lgo|str\\.|vic\\.|trav\\.|loc\\.|fraz\\.|c\\.da|cda|reg\\.|borg\\.|casc\\.|s\\.s\\.|s\\.p\\.|s\\.r\\.|ss\\s?\\d+|sp\\s?\\d+|sr\\s?\\d+)(?:\\s|\\b|$)|(?:^|[:\\-,]\\s*)v[./]\\s*[A-Za-zÀ-ÿ]).*"
         )
         private val LIVE_CAP_RX = Regex(
-            "(?:IT-)?\\b\\d{5}(?:\\s*-\\s*|\\s+)(?!(?:KG|GR|GRAMMI|CM|MM|PZ|PEZZI|COLL[OI]|ORDINE|ORDER|RIF|LDV|AWB|EUR|EURO)\\b)[A-Za-zÀ-ÿ'\\s()]{2,}"
+            "(?:IT-)?\\b\\d{5}(?:\\s*[-,]\\s*|\\s+)(?!(?:KG|GR|GRAMMI|CM|MM|PZ|PEZZI|COLL[OI]|ORDINE|ORDER|RIF|LDV|AWB|EUR|EURO)\\b)[A-Za-zÀ-ÿ'\\s()/-]{2,}"
         )
         private val LIVE_SENDER_HDR_RX = Regex(
-            "^\\s*(?:(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|ORDINE\\s+DA|RETURN\\s+TO|RESO\\s+A|RESTITUIRE\\s+A|IN\\s+CASO\\s+DI\\s+MANCATA\\s+CONSEGNA|SE\\s+NON\\s+RECAPITATO|SENDER|SHIPPER)(?:\\s*[:\\-]|\\s+|$)|(?:FROM|DA|RESO)(?:\\s*[:\\-]|\\s*$))",
+            "^\\s*(?:(?:DATI\\s+MITTENTE|RIF\\.?\\s*MITTENTE|MITTENTE|MITT\\.?|SPEDITORE|SPEDITO\\s+DA|INVIATO\\s+DA|ORDINE\\s+DA|RETURN\\s+TO|RESO\\s+A|RESTITUIRE\\s+A|IN\\s+CASO\\s+DI\\s+MANCATA\\s+CONSEGNA|SE\\s+NON\\s+RECAPITATO|SENDER|SHIPPER|PARTENZA)(?:\\s*[:\\-]|\\s+|$)|(?:FROM|DA|RESO)(?:\\s*[:\\-]|\\s*$))",
             RegexOption.IGNORE_CASE
         )
         private val LIVE_SENDER_CORP_RX = Regex(
             "(?i)\\b(s\\.r\\.l\\.?|srl|s\\.p\\.a\\.?|spa|s\\.a\\.s\\.?|snc|logistic|logistica|magazzino|filiale|deposito|piattaforma|smistamento|warehouse|fulfillment|amazon|zalando|vinted|ebay|temu|shein|p\\.?\\s*iva|servizio\\s+clienti|assistenza|sede\\s+legale|res[oi]|return|hub)\\b"
         )
         private val LIVE_RECIPIENT_HDR_RX = Regex(
-            "^\\s*(?:(?:INDIRIZZO\\s+DI\\s+CONSEGNA|PRESSO\\s+DESTINATARIO|DESTINATARIO|DESTINAZIONE|DEST\\.?|CONSEGNARE\\s+A|CONSEGNA\\s+A|SPEDIRE\\s+A|SHIP\\s+TO|DELIVER\\s+TO|RECIPIENT)(?:\\s*[:\\-]|\\s+|$)|(?:CONSEGNA|DEST|A|TO)(?:\\s*[:\\-]|\\s*$))",
+            "^\\s*(?:(?:INDIRIZZO\\s+DI\\s+CONSEGNA|INDIRIZZO\\s+DI\\s+SPEDIZIONE|PRESSO\\s+DESTINATARIO|CONSEGNA\\s+PRESSO|DESTINATARIO|DESTINAZIONE|DEST\\.?\\s*MERCE|DEST\\.?|CONSEGNARE\\s+A|CONSEGNA\\s+A|SPEDIRE\\s+A|SHIP\\s+TO|DELIVER\\s+TO|RECIPIENT|SPETT\\.?LE)(?:\\s*[:\\-]|\\s+|$)|(?:CONSEGNA|DEST|A|TO|C\\.A\\.|ATT\\.?NE)(?:\\s*[:\\-]|\\s*$))",
             RegexOption.IGNORE_CASE
         )
         private val LIVE_TRACKING_TOKEN_RX = Regex("""[A-Z0-9\-\.\$/\+%]{9,18}""")
         private val LIVE_DEST_PREFIX_RX = Regex(
             "(?i)^\\s*(?:DESTINATARIO|DEST\\.?|CONSEGNA\\s+A|SHIP\\s+TO|TO|A)\\s*[:\\-]\\s*"
         )
+
+        internal fun buildSpatialOcrTextFromBlocks(blocks: List<List<LiveOcrLineBox>>): String {
+            if (blocks.isEmpty()) return ""
+            val orderedBlocks = blocks
+                .filter { it.isNotEmpty() }
+                .sortedWith(
+                    compareBy<List<LiveOcrLineBox>>(
+                        { blk -> blk.minOf { minOf(it.top, it.bottom) } },
+                        { blk -> blk.minOf { minOf(it.left, it.right) } }
+                    )
+                )
+
+            return orderedBlocks.mapNotNull { blockLines ->
+                val sortedLines = blockLines.sortedWith(
+                    compareBy<LiveOcrLineBox>(
+                        { minOf(it.top, it.bottom) },
+                        { minOf(it.left, it.right) }
+                    )
+                )
+                val mergedRows = mutableListOf<LiveOcrLineBox>()
+                for (cur in sortedLines) {
+                    val curTop = minOf(cur.top, cur.bottom)
+                    val curBottom = maxOf(cur.top, cur.bottom)
+                    val curLeft = minOf(cur.left, cur.right)
+                    val curRight = maxOf(cur.left, cur.right)
+                    val curH = (curBottom - curTop).coerceAtLeast(8f)
+                    val curCy = (curTop + curBottom) * 0.5f
+
+                    val last = mergedRows.lastOrNull()
+                    if (last != null) {
+                        val lastTop = minOf(last.top, last.bottom)
+                        val lastBottom = maxOf(last.top, last.bottom)
+                        val lastH = (lastBottom - lastTop).coerceAtLeast(8f)
+                        val lastCy = (lastTop + lastBottom) * 0.5f
+                        val minH = minOf(curH, lastH)
+                        val horizGap = curLeft - maxOf(last.left, last.right)
+                        val sameVisualRow = kotlin.math.abs(curCy - lastCy) <= minH * 0.45f
+                        val closeAdjacent = horizGap >= -minH * 0.5f && horizGap <= minH * 2.2f
+                        if (sameVisualRow && closeAdjacent) {
+                            mergedRows[mergedRows.lastIndex] = LiveOcrLineBox(
+                                text = "${last.text.trim()} ${cur.text.trim()}",
+                                left = minOf(last.left, curLeft),
+                                top = minOf(lastTop, curTop),
+                                right = maxOf(last.right, curRight),
+                                bottom = maxOf(lastBottom, curBottom)
+                            )
+                            continue
+                        }
+                    }
+                    mergedRows += cur.copy(
+                        left = curLeft,
+                        top = curTop,
+                        right = curRight,
+                        bottom = curBottom
+                    )
+                }
+                mergedRows.joinToString("\n") { it.text }.takeIf { it.isNotBlank() }
+            }.joinToString("\n\n")
+        }
+
+        internal fun normalizeOcrTextForItalianLabel(rawText: String): String {
+            if (rawText.isBlank()) return ""
+            var fixed = rawText
+                .replace(Regex("(?i)\\b(?:V1a|V14|Vla)\\b"), "Via")
+                .replace(Regex("(?i)\\b(?:V1ale|Via1e)\\b"), "Viale")
+                .replace(Regex("(?i)\\bP1azza\\b"), "Piazza")
+                .replace(Regex("(?i)\\bC0rso\\b"), "Corso")
+            fixed = OCR_CAP_LOOKALIKE_RX.replace(fixed) { mr ->
+                val prefix = mr.groupValues[1]
+                val rawCap = mr.groupValues[2]
+                val realDigits = rawCap.count { it.isDigit() }
+                if (realDigits >= 3) {
+                    val repaired = rawCap.map { ch ->
+                        when (ch) {
+                            'O' -> '0'
+                            'I', 'l' -> '1'
+                            'S' -> '5'
+                            'B' -> '8'
+                            else -> ch
+                        }
+                    }.joinToString("")
+                    "$prefix$repaired"
+                } else {
+                    mr.value
+                }
+            }
+            fixed = OCR_CITY_BEFORE_CAP_RX.replace(fixed) { mr ->
+                val indent = mr.groupValues[1]
+                val city = mr.groupValues[2].trim()
+                val cap = mr.groupValues[3]
+                val isStreetWord = LIVE_STREET_RX.containsMatchIn(city)
+                val isNoiseWord = Regex("(?i)\\b(?:PESO|ORDINE|ORDER|FATTURA|COLLO|DATA|TEL|CELL)\\b").containsMatchIn(city)
+                if (!isStreetWord && !isNoiseWord) {
+                    "$indent$cap $city"
+                } else {
+                    mr.value
+                }
+            }
+            return fixed
+        }
+
+        internal fun extractBestTrackingCode(rawText: String): String {
+            if (rawText.isBlank()) return ""
+            val trackingLineHintRx = Regex("(?i)\\b(?:CODE\\s*39|BARCODE|TRACKING|CODICE|LDV|AWB|SPEDIZIONE|RACC\\.?|RACCOMANDATA|ATTI)\\b")
+            val skipAddressOrNoiseRx = Regex(
+                "(?i)\\b(?:VIA|VIALE|PIAZZA|CORSO|STRADA|VICOLO|LARGO|TORINO|MILANO|ROMA|NAPOLI|FIRENZE|BOLOGNA|DESTINATARIO|MITTENTE|CITOFONO|INTERNO|P\\.?IVA|PESO|ORDINE|FATTURA)\\b"
+            )
+            val phoneLineRx = Regex("(?i)^\\s*(?:TEL|CELL|FAX|PHONE)\\b")
+            val delimitedCode39Rx = Regex("""\*([A-Z0-9\-\.\$/\+% ]{6,20})\*""")
+            val upuS10Rx = Regex("""^[A-Z0-9]{2}[0-9OILSBZG]{9}[A-Z]{2}$""")
+            val tokenRx = Regex("""[A-Z0-9\-\.\$/\+%]{9,18}""")
+
+            val scoredCandidates = mutableListOf<Pair<String, Int>>()
+
+            for (rawLine in rawText.lines()) {
+                val line = rawLine.trim()
+                if (line.isBlank()) continue
+                val upperLine = line.uppercase(Locale.ROOT)
+                val hasTrackingHint = trackingLineHintRx.containsMatchIn(upperLine)
+                val isAddrLikeLine = skipAddressOrNoiseRx.containsMatchIn(upperLine) || phoneLineRx.containsMatchIn(upperLine)
+
+                delimitedCode39Rx.findAll(upperLine).forEach { m ->
+                    val clean = Code39Encoder.sanitizeCode39(m.groupValues[1].replace(" ", "")).take(16)
+                    if (clean.length >= 8 && clean.count { it.isDigit() } >= 4) {
+                        scoredCandidates += clean to (300 + clean.length * 4)
+                    }
+                }
+
+                // Join spaced digit/code groups ONLY on dedicated tracking-hint lines or standalone code lines
+                val compactLine = upperLine.replace(" ", "")
+                if ((hasTrackingHint || !isAddrLikeLine) && upuS10Rx.matches(compactLine)) {
+                    val repairedUpu = buildString {
+                        append(compactLine.substring(0, 2))
+                        compactLine.substring(2, 11).forEach { ch ->
+                            append(
+                                when (ch) {
+                                    'O' -> '0'
+                                    'I', 'L' -> '1'
+                                    'S' -> '5'
+                                    'B' -> '8'
+                                    'Z' -> '2'
+                                    'G' -> '6'
+                                    else -> ch
+                                }
+                            )
+                        }
+                        append(compactLine.substring(11, 13))
+                    }
+                    if (repairedUpu.substring(2, 11).all { it.isDigit() }) {
+                        scoredCandidates += repairedUpu to (260 + if (hasTrackingHint) 40 else 0)
+                    }
+                }
+
+                tokenRx.findAll(upperLine).forEach { m ->
+                    val rawTok = m.value
+                    val digitCount = rawTok.count { it.isDigit() }
+                    val letterCount = rawTok.count { it.isLetter() }
+                    if (digitCount < 4) return@forEach
+                    if (LIVE_PHONE_RX.matches(rawTok)) return@forEach
+                    if (Regex("""^\d{2}/\d{2}/\d{2,4}$""").matches(rawTok)) return@forEach
+                    if (isAddrLikeLine && !hasTrackingHint && digitCount < 8) return@forEach
+
+                    val normalizedTok = if (upuS10Rx.matches(rawTok)) {
+                        buildString {
+                            append(rawTok.substring(0, 2))
+                            rawTok.substring(2, 11).forEach { ch ->
+                                append(
+                                    when (ch) {
+                                        'O' -> '0'
+                                        'I', 'L' -> '1'
+                                        'S' -> '5'
+                                        'B' -> '8'
+                                        'Z' -> '2'
+                                        'G' -> '6'
+                                        else -> ch
+                                    }
+                                )
+                            }
+                            append(rawTok.substring(11, 13))
+                        }
+                    } else if (rawTok.length in 12..15 && digitCount >= 9 && letterCount <= 3 && !rawTok.contains('/')) {
+                        // Numeric-dominant barcode OCR text repair: only repair clear O/I/L inside numeric spans
+                        rawTok.map { ch ->
+                            when (ch) {
+                                'O' -> '0'
+                                'I', 'L' -> '1'
+                                else -> ch
+                            }
+                        }.joinToString("")
+                    } else {
+                        rawTok
+                    }
+
+                    var score = digitCount * 8
+                    if (normalizedTok.length == 13) score += 60
+                    else if (normalizedTok.length in 11..15) score += 30
+                    if (upuS10Rx.matches(normalizedTok)) score += 90
+                    if (hasTrackingHint) score += 50
+                    if (normalizedTok.all { it.isDigit() } && normalizedTok.length == 13) score += 45
+                    if (isAddrLikeLine && !hasTrackingHint) score -= 40
+                    if (letterCount > 6 && !hasTrackingHint && !upuS10Rx.matches(normalizedTok)) score -= 35
+                    if (score > 0) {
+                        scoredCandidates += normalizedTok.take(16) to score
+                    }
+                }
+
+                // Fallback for spaced tracking on explicit tracking-hint lines (e.g. "CODE39: 8800 1122 3344 5")
+                if (hasTrackingHint) {
+                    val afterHint = upperLine.substringAfter(':').replace(" ", "")
+                    tokenRx.findAll(afterHint).forEach { m ->
+                        val tok = m.value
+                        if (tok.count { it.isDigit() } >= 6) {
+                            scoredCandidates += tok.take(16) to (140 + tok.count { it.isDigit() } * 6)
+                        }
+                    }
+                }
+            }
+
+            return scoredCandidates
+                .maxByOrNull { it.second }
+                ?.first
+                ?.take(16)
+                .orEmpty()
+        }
+
+        internal fun buildGeminiGenerationConfigJson(
+            maxOutputTokens: Int,
+            responseSchema: JSONObject? = null,
+            useThinkingMode: Boolean = false,
+            thinkingLevel: String = if (useThinkingMode) "MEDIUM" else "MINIMAL"
+        ): JSONObject = JSONObject().apply {
+            put("responseMimeType", "application/json")
+            put("maxOutputTokens", maxOutputTokens)
+            if (!useThinkingMode) {
+                put("temperature", 0.1)
+            }
+            if (responseSchema != null) {
+                put("responseSchema", responseSchema)
+            }
+            put("thinkingConfig", JSONObject().apply {
+                put("thinkingLevel", if (useThinkingMode) thinkingLevel else "MINIMAL")
+            })
+        }
+
+        internal fun isNonTransientAiKeyHttpError(statusCode: Int, errMsg: String): Boolean {
+            if (statusCode == 401 || statusCode == 403) return true
+            if (statusCode != 400) return false
+            return errMsg.contains("API key", ignoreCase = true) ||
+                errMsg.contains("API_KEY", ignoreCase = true) ||
+                errMsg.contains("key not valid", ignoreCase = true) ||
+                errMsg.contains("unregistered callers", ignoreCase = true) ||
+                errMsg.contains("permission", ignoreCase = true)
+        }
 
         internal fun sanitizeLiveText(raw: String): String {
             return raw
@@ -2116,6 +2615,13 @@ class WayStoneAiService {
                 )
                 .build()
             return BarcodeScanning.getClient(options)
+        }
+
+        fun thinkingLevelForBudget(budget: Int): String = when {
+            budget <= 0 -> "MINIMAL"
+            budget <= 384 -> "LOW"
+            budget <= 896 -> "MEDIUM"
+            else -> "HIGH"
         }
 
         fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
