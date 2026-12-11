@@ -113,6 +113,7 @@ import okhttp3.Request
 import java.io.File
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
@@ -134,8 +135,8 @@ private object OsmTileLoader {
     private val rgb565Options = BitmapFactory.Options().apply {
         inPreferredConfig = Bitmap.Config.RGB_565
     }
-    @Volatile
-    private var writesSincePrune = 0
+    private val writesSincePrune = AtomicInteger(0)
+    private val diskPruneLock = Any()
 
     fun getMemCached(z: Int, x: Int, y: Int): ImageBitmap? {
         val n = 1 shl z
@@ -196,16 +197,25 @@ private object OsmTileLoader {
                             return@withContext null
                         }
                         val bytes = resp.body?.bytes() ?: return@withContext null
+                        if (bytes.isEmpty()) return@withContext null
                         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, rgb565Options)
                             ?: return@withContext null
                         val imgBmp = bmp.asImageBitmap()
-                        diskDir.mkdirs()
-                        diskFile.writeBytes(bytes)
+                        runCatching {
+                            diskDir.mkdirs()
+                            val tmpFile = File(diskDir, "$y.png.tmp.${System.nanoTime()}")
+                            tmpFile.writeBytes(bytes)
+                            if (!tmpFile.renameTo(diskFile)) {
+                                diskFile.writeBytes(bytes)
+                                tmpFile.delete()
+                            }
+                        }
                         memCache.put(key, imgBmp)
-                        writesSincePrune++
-                        if (writesSincePrune >= 24) {
-                            writesSincePrune = 0
-                            pruneDiskCache(File(context.cacheDir, "osm_tiles"))
+                        if (writesSincePrune.incrementAndGet() >= 24) {
+                            writesSincePrune.set(0)
+                            synchronized(diskPruneLock) {
+                                pruneDiskCache(File(context.cacheDir, "osm_tiles"))
+                            }
                         }
                         imgBmp
                     }
@@ -220,7 +230,7 @@ private object OsmTileLoader {
 
     private fun pruneDiskCache(root: File) {
         if (!root.exists()) return
-        val files = root.walkTopDown().filter { it.isFile }.toList()
+        val files = root.walkTopDown().filter { it.isFile && it.extension == "png" }.toList()
         var totalSize = files.sumOf { it.length() }
         if (totalSize <= MAX_DISK_CACHE_BYTES) return
         val sortedOldest = files.sortedBy { it.lastModified() }

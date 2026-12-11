@@ -1,6 +1,4 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
-import java.security.MessageDigest
-import java.util.Locale
 
 plugins {
   alias(libs.plugins.android.application)
@@ -17,8 +15,8 @@ android {
     applicationId = "com.aistudio.waystone39.k7m2x9"
     minSdk = 24
     targetSdk = 36
-    versionCode = 14
-    versionName = "1.4.5.4"
+    versionCode = 15
+    versionName = "1.4.5.5"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -159,103 +157,3 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }
-
-abstract class PackageDownloadableApkTask : DefaultTask() {
-  @get:Input abstract val verName: Property<String>
-  @get:Input abstract val verCode: Property<Int>
-  @get:InputFile abstract val sourceApk: RegularFileProperty
-  @get:OutputDirectory abstract val releasesOutputDir: DirectoryProperty
-  @get:OutputFile abstract val versionManifestFile: RegularFileProperty
-
-  @TaskAction
-  fun packageApk() {
-    val apk = sourceApk.get().asFile
-    require(apk.exists()) { "Built APK not found at ${apk.absolutePath}" }
-
-    val releasesDir = releasesOutputDir.get().asFile.apply { mkdirs() }
-    releasesDir.listFiles()
-      ?.filter { it.extension.equals("apk", ignoreCase = true) }
-      ?.forEach { it.delete() }
-    val partsDir = File(releasesDir, "parts").apply { mkdirs() }
-    partsDir.listFiles()?.forEach { it.delete() }
-
-    val vName = verName.get()
-    val vCode = verCode.get()
-    val apkFileName = "WayStone39-v$vName.apk"
-    val targetApk = File(releasesDir, apkFileName)
-    apk.copyTo(targetApk, overwrite = true)
-
-    val digest = MessageDigest.getInstance("SHA-256")
-    val partRelPaths = mutableListOf<String>()
-    val chunkSizeBytes = 14 * 1024 * 1024 // 14 MB (<20 MB base64 for GitHub REST/Web upload limits)
-    val copyBuf = ByteArray(16 * 1024)
-    targetApk.inputStream().use { input ->
-      var partIndex = 1
-      var currentPartOut: java.io.FileOutputStream? = null
-      var currentPartWritten = 0
-      try {
-        while (true) {
-          val read = input.read(copyBuf)
-          if (read <= 0) break
-          digest.update(copyBuf, 0, read)
-          var offset = 0
-          while (offset < read) {
-            if (currentPartOut == null || currentPartWritten >= chunkSizeBytes) {
-              currentPartOut?.close()
-              val partName = "$apkFileName.p%02d".format(Locale.US, partIndex++)
-              partRelPaths += "releases/parts/$partName"
-              currentPartOut = File(partsDir, partName).outputStream()
-              currentPartWritten = 0
-            }
-            val room = chunkSizeBytes - currentPartWritten
-            val toWrite = minOf(room, read - offset)
-            currentPartOut!!.write(copyBuf, offset, toWrite)
-            currentPartWritten += toWrite
-            offset += toWrite
-          }
-        }
-      } finally {
-        currentPartOut?.close()
-      }
-    }
-    val sha256 = digest.digest().joinToString("") { b -> "%02x".format(b) }
-    val sizeBytes = targetApk.length()
-    val sizeMb = String.format(Locale.US, "%.2f", sizeBytes / (1024.0 * 1024.0))
-    val partsJsonArray = partRelPaths.joinToString(",\n    ") { "\"$it\"" }
-
-    val versionJson = """
-      {
-        "versionName": "$vName",
-        "versionCode": $vCode,
-        "tagName": "v$vName",
-        "title": "WayStone39 v$vName",
-        "notes": "Nuova versione WayStone39 v$vName disponibile su GitHub Releases.",
-        "apkUrl": "releases/$apkFileName",
-        "apkParts": [
-          $partsJsonArray
-        ],
-        "releaseUrl": "https://github.com/susamogus5251/WayStone39",
-        "apkSizeBytes": $sizeBytes,
-        "apkSha256": "$sha256"
-      }
-    """.trimIndent() + "\n"
-    versionManifestFile.get().asFile.writeText(versionJson)
-    logger.lifecycle("Bundled downloadable APK: releases/$apkFileName ($sizeMb MB, ${partRelPaths.size} parts, sha256=$sha256)")
-  }
-}
-
-val appVerName = android.defaultConfig.versionName ?: "1.0"
-val appVerCode = android.defaultConfig.versionCode ?: 1
-
-tasks.register<PackageDownloadableApkTask>("packageDownloadableApk") {
-  group = "distribution"
-  description = "Assembles and bundles a cleanly named downloadable APK and version.json manifest."
-  dependsOn("assembleDebug")
-  verName.set(appVerName)
-  verCode.set(appVerCode)
-  sourceApk.set(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
-  releasesOutputDir.set(rootProject.layout.projectDirectory.dir("releases"))
-  versionManifestFile.set(rootProject.layout.projectDirectory.file("version.json"))
-}
-
-

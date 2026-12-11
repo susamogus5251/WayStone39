@@ -158,12 +158,26 @@ data class LiveCameraHighlight(
 
 class WayStoneAiService {
 
+    @Volatile private var offlineRecognizerInitialized = false
+    @Volatile private var offlineBarcodeInitialized = false
+
     private val offlineRecognizer by lazy {
+        offlineRecognizerInitialized = true
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
 
     private val offlineBarcodeScanner: BarcodeScanner by lazy {
+        offlineBarcodeInitialized = true
         createShippingBarcodeScanner()
+    }
+
+    fun close() {
+        if (offlineRecognizerInitialized) {
+            runCatching { offlineRecognizer.close() }
+        }
+        if (offlineBarcodeInitialized) {
+            runCatching { offlineBarcodeScanner.close() }
+        }
     }
 
     private val geocodeCache = LruCache<String, Pair<Double, Double>>(350)
@@ -306,6 +320,9 @@ class WayStoneAiService {
         if (cleanKey.isEmpty()) throw MissingPersonalAiKeyException()
 
         val imageBase64: String? = if (bitmap != null) {
+            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+                throw IllegalStateException("Immagine non disponibile per l'analisi.")
+            }
             withContext(Dispatchers.Default) {
                 val scaled = scaleBitmapIfNeeded(bitmap, maxDim = imageMaxDim)
                 try {
@@ -421,6 +438,18 @@ class WayStoneAiService {
         isOnline: Boolean,
         personalApiKey: String = ""
     ): LabelScanResult {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            return LabelScanResult(
+                code39 = "",
+                ambiguousChars = emptyList(),
+                parcelType = "PACCO",
+                address = "",
+                recipientName = "",
+                phoneNumber = "",
+                details = "",
+                usedOnlineAi = isOnline
+            )
+        }
         if (!isOnline) {
             return analyzeLabelOffline(bitmap)
         }
@@ -591,13 +620,28 @@ class WayStoneAiService {
     }
 
     suspend fun analyzeLabelOffline(bitmap: Bitmap): LabelScanResult = coroutineScope {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            return@coroutineScope LabelScanResult(
+                code39 = "",
+                ambiguousChars = emptyList(),
+                parcelType = "PACCO",
+                address = "",
+                recipientName = "",
+                phoneNumber = "",
+                details = ""
+            )
+        }
         val image = InputImage.fromBitmap(bitmap, 0)
         val barcodeDeferred = async {
             runCatching {
                 suspendCancellableCoroutine { cont ->
                     offlineBarcodeScanner.process(image)
-                        .addOnSuccessListener { barcodes -> cont.resume(barcodes) }
-                        .addOnFailureListener { cont.resume(emptyList()) }
+                        .addOnSuccessListener { barcodes ->
+                            if (cont.isActive) cont.resume(barcodes)
+                        }
+                        .addOnFailureListener {
+                            if (cont.isActive) cont.resume(emptyList())
+                        }
                 }
             }.getOrDefault(emptyList())
         }
@@ -608,9 +652,11 @@ class WayStoneAiService {
                         val blockText = result.textBlocks
                             .mapNotNull { block -> block.text.trim().takeIf { it.isNotBlank() } }
                             .joinToString("\n\n")
-                        cont.resume(blockText.ifBlank { result.text })
+                        if (cont.isActive) cont.resume(blockText.ifBlank { result.text })
                     }
-                    .addOnFailureListener { exc -> cont.resumeWithException(exc) }
+                    .addOnFailureListener { exc ->
+                        if (cont.isActive) cont.resumeWithException(exc)
+                    }
             }
         }
 
@@ -2012,6 +2058,7 @@ class WayStoneAiService {
     }
 
     private fun scaleBitmapIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return bitmap
         val maxSide = maxOf(bitmap.width, bitmap.height)
         if (maxSide <= maxDim) return bitmap
         val ratio = maxDim.toFloat() / maxSide.toFloat()

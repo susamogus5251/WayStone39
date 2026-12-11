@@ -650,8 +650,10 @@ fun ScannerCode39Screen(
                             }
                         }
 
-                        val draftCoords = if (draft.manualLat != null && draft.manualLng != null) {
-                            draft.manualLat!! to draft.manualLng!!
+                        val draftLat = draft.manualLat
+                        val draftLng = draft.manualLng
+                        val draftCoords = if (draftLat != null && draftLng != null) {
+                            draftLat to draftLng
                         } else null
                         RealTimeAddressField(
                             value = draft.addressName,
@@ -1188,6 +1190,7 @@ private fun BatchCameraScannerDialog(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val capturedBitmaps = remember { mutableStateListOf<Bitmap>() }
+    var handedOffBitmaps by remember { mutableStateOf(false) }
     var addToRoute by remember { mutableStateOf(true) }
     var torchEnabled by remember { mutableStateOf(false) }
     var liveHighlights by remember { mutableStateOf<List<LiveCameraHighlight>>(emptyList()) }
@@ -1243,6 +1246,12 @@ private fun BatchCameraScannerDialog(
             runCatching { liveBarcodeScanner.close() }
             runCatching { liveTextRecognizer.close() }
             runCatching { analysisExecutor.shutdown() }
+            if (!handedOffBitmaps) {
+                capturedBitmaps.forEach { bmp ->
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+                capturedBitmaps.clear()
+            }
         }
     }
 
@@ -1373,6 +1382,10 @@ private fun BatchCameraScannerDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         FilledTonalButton(
                             onClick = {
+                                if (capturedBitmaps.size >= 30) {
+                                    Toast.makeText(context, "Limite di 30 scatti raggiunto per questa sessione.", Toast.LENGTH_SHORT).show()
+                                    return@FilledTonalButton
+                                }
                                 runCatching {
                                     cameraController.takePicture(
                                         mainExecutor,
@@ -1394,10 +1407,16 @@ private fun BatchCameraScannerDialog(
                                                     scope.launch {
                                                         val bmp = withContext(Dispatchers.Default) {
                                                             runCatching {
-                                                                decodeSampledBitmapFromBytes(bytes, rotation, maxDim = 1440)
+                                                                decodeSampledBitmapFromBytes(bytes, rotation, maxDim = 1280)
                                                             }.getOrNull()
                                                         }
-                                                        if (bmp != null && !isDisposed.get()) capturedBitmaps.add(bmp)
+                                                        if (bmp != null) {
+                                                            if (!isDisposed.get() && capturedBitmaps.size < 30) {
+                                                                capturedBitmaps.add(bmp)
+                                                            } else if (!bmp.isRecycled) {
+                                                                bmp.recycle()
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1421,6 +1440,7 @@ private fun BatchCameraScannerDialog(
                         Button(
                             onClick = {
                                 sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                handedOffBitmaps = true
                                 onFinishBatch(capturedBitmaps.toList(), addToRoute)
                             },
                             enabled = capturedBitmaps.isNotEmpty(),
@@ -1435,7 +1455,10 @@ private fun BatchCameraScannerDialog(
                     if (capturedBitmaps.size == 1) {
                         Spacer(Modifier.height(6.dp))
                         OutlinedButton(
-                            onClick = { onCropSingle(capturedBitmaps.first()) },
+                            onClick = {
+                                handedOffBitmaps = true
+                                onCropSingle(capturedBitmaps.first())
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
@@ -1835,7 +1858,7 @@ private enum class CropDragMode {
 }
 
 private fun computeFitImageRect(container: IntSize, bitmap: Bitmap): Rect {
-    if (container.width <= 0 || container.height <= 0 || bitmap.width <= 0 || bitmap.height <= 0) {
+    if (bitmap.isRecycled || container.width <= 0 || container.height <= 0 || bitmap.width <= 0 || bitmap.height <= 0) {
         return Rect(0f, 0f, container.width.toFloat(), container.height.toFloat())
     }
     val cw = container.width.toFloat()
@@ -1857,7 +1880,18 @@ private fun MultiImageCropQueueDialog(
 ) {
     var currentIndex by remember(bitmaps) { mutableIntStateOf(0) }
     val collectedCropped = remember(bitmaps) { mutableStateListOf<Bitmap>() }
+    val handedOutBitmaps = remember(bitmaps) { mutableSetOf<Bitmap>() }
     val currentBitmap = bitmaps.getOrNull(currentIndex) ?: return
+
+    DisposableEffect(bitmaps) {
+        onDispose {
+            (bitmaps + collectedCropped).forEach { bmp ->
+                if (bmp !in handedOutBitmaps && !bmp.isRecycled) {
+                    bmp.recycle()
+                }
+            }
+        }
+    }
 
     val density = LocalDensity.current
     val handleHitRadiusPx = with(density) { 36.dp.toPx() }
@@ -1976,12 +2010,14 @@ private fun MultiImageCropQueueDialog(
                                 .background(Color(0xFF101415))
                                 .onSizeChanged { containerSize = it }
                         ) {
-                    Image(
-                        bitmap = currentBitmap.asImageBitmap(),
-                        contentDescription = "Immagine da ritagliare",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    if (!currentBitmap.isRecycled) {
+                        Image(
+                            bitmap = currentBitmap.asImageBitmap(),
+                            contentDescription = "Immagine da ritagliare",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
 
                     Canvas(
                         modifier = Modifier
@@ -2147,7 +2183,9 @@ private fun MultiImageCropQueueDialog(
                         OutlinedButton(
                             onClick = {
                                 val remaining = bitmaps.drop(currentIndex)
-                                onFinishBatch(collectedCropped.toList() + remaining)
+                                val outList = collectedCropped.toList() + remaining
+                                handedOutBitmaps.addAll(outList)
+                                onFinishBatch(outList)
                             },
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
@@ -2163,7 +2201,9 @@ private fun MultiImageCropQueueDialog(
                                 if (currentIndex + 1 < bitmaps.size) {
                                     currentIndex++
                                 } else {
-                                    onFinishBatch(collectedCropped.toList())
+                                    val outList = collectedCropped.toList()
+                                    handedOutBitmaps.addAll(outList)
+                                    onFinishBatch(outList)
                                 }
                             },
                             shape = RoundedCornerShape(12.dp),
@@ -2189,7 +2229,11 @@ private fun MultiImageCropQueueDialog(
                             Text("Annulla", softWrap = false)
                         }
                         Button(
-                            onClick = { onFinishSingle(cropCurrentSquare()) },
+                            onClick = {
+                                val cropped = cropCurrentSquare()
+                                handedOutBitmaps.add(cropped)
+                                onFinishSingle(cropped)
+                            },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1.4f)
@@ -2239,6 +2283,15 @@ private fun MultiUriBatchCropDialog(
         isLoading = false
     }
 
+    DisposableEffect(loadedBitmap) {
+        val bmpToDispose = loadedBitmap
+        onDispose {
+            if (bmpToDispose != null && !bmpToDispose.isRecycled) {
+                bmpToDispose.recycle()
+            }
+        }
+    }
+
     val density = LocalDensity.current
     val handleHitRadiusPx = with(density) { 36.dp.toPx() }
     val minSquareSidePx = with(density) { 64.dp.toPx() }
@@ -2246,7 +2299,7 @@ private fun MultiUriBatchCropDialog(
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val imageRect = remember(containerSize, loadedBitmap) {
         val bmp = loadedBitmap
-        if (bmp == null) Rect.Zero else computeFitImageRect(containerSize, bmp)
+        if (bmp == null || bmp.isRecycled) Rect.Zero else computeFitImageRect(containerSize, bmp)
     }
 
     var sqLeft by remember(currentUri) { mutableFloatStateOf(0f) }
@@ -2255,7 +2308,7 @@ private fun MultiUriBatchCropDialog(
     var initializedForKey by remember(currentUri) { mutableStateOf(false) }
 
     LaunchedEffect(imageRect, currentUri, loadedBitmap) {
-        if (loadedBitmap != null && imageRect.width > 1f && imageRect.height > 1f && !initializedForKey) {
+        if (loadedBitmap != null && !loadedBitmap!!.isRecycled && imageRect.width > 1f && imageRect.height > 1f && !initializedForKey) {
             val savedSpec = cropSpecs[safeIndex]
             if (savedSpec != null) {
                 sqLeft = imageRect.left + savedSpec.xFrac * imageRect.width
@@ -2361,7 +2414,7 @@ private fun MultiUriBatchCropDialog(
                                 .onSizeChanged { containerSize = it }
                         ) {
                     val bmp = loadedBitmap
-                    if (isLoading || bmp == null) {
+                    if (isLoading || bmp == null || bmp.isRecycled) {
                         CircularProgressIndicator()
                     } else {
                         Image(

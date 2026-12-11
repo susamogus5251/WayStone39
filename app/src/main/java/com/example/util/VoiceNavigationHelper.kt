@@ -304,11 +304,23 @@ class VoiceNavigationHelper(
         _isSessionActive.value = false
         _isListening.value = false
         mainHandler.removeCallbacksAndMessages(null)
-        try {
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {
-        }
+        val rec = speechRecognizer
         speechRecognizer = null
+        if (rec != null) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                try {
+                    rec.destroy()
+                } catch (_: Exception) {
+                }
+            } else {
+                mainHandler.post {
+                    try {
+                        rec.destroy()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
         try {
             tts?.stop()
             tts?.shutdown()

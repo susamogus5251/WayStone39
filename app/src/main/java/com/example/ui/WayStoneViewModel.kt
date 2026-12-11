@@ -433,6 +433,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     val scannerDraft: StateFlow<ScannerDraftState> = _scannerDraft.asStateFlow()
 
     private var draftSyncJob: Job? = null
+    private var singleScanJob: Job? = null
     private var batchScanJob: Job? = null
     private var aiRecheckJob: Job? = null
     private var updateCheckJob: Job? = null
@@ -2812,40 +2813,46 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun analyzeSingleCroppedBitmap(bitmap: Bitmap, forceCloudAi: Boolean? = null) {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            _actionState.value = AsyncActionState.Error("Immagine non valida o già chiusa.")
+            return
+        }
         WayStoneCrashReporter.recordAction("Analisi singola etichetta")
-        viewModelScope.launch {
-            val prefs = preferences.value
-            val useCloudAi = forceCloudAi ?: (isUserSignedIn.value && prefs.isOnlineMode && prefs.useAiScan)
-            if (useCloudAi && !isUserSignedIn.value) {
-                _showLoginRequiredDialog.value = true
-                _actionState.value = AsyncActionState.Error(
-                    getApplication<Application>().getString(R.string.google_sign_in_message)
-                )
-                return@launch
-            }
-            if (useCloudAi && !prefs.isOnlineMode) {
-                _actionState.value = AsyncActionState.Error(
-                    "Attiva la modalità Online nel menu per l'AI Gemini, oppure scegli OCR Locale."
-                )
-                return@launch
-            }
-            val apiKey = if (useCloudAi) effectivePersonalApiKey() else ""
-            if (useCloudAi && apiKey.isBlank()) {
-                _showPersonalKeyDialog.value = true
-                _actionState.value = AsyncActionState.Error(
-                    "Configura la tua chiave Google AI Studio nel menu (o seleziona OCR Locale)."
-                )
-                return@launch
-            }
+        singleScanJob?.cancel()
+        singleScanJob = viewModelScope.launch {
             val appContext = getApplication<Application>()
-            val savedImagePath = withContext(Dispatchers.IO) {
-                ScanImageStorage.saveScanBitmap(appContext, bitmap)
-            }.orEmpty()
-            _actionState.value = AsyncActionState.Loading(
-                if (useCloudAi) "Analisi AI Gemini etichetta e ricostruzione CODE39..."
-                else "Lettura OCR locale in corso..."
-            )
+            var savedImagePath = ""
             try {
+                val prefs = preferences.value
+                val useCloudAi = forceCloudAi ?: (isUserSignedIn.value && prefs.isOnlineMode && prefs.useAiScan)
+                if (useCloudAi && !isUserSignedIn.value) {
+                    _showLoginRequiredDialog.value = true
+                    _actionState.value = AsyncActionState.Error(
+                        appContext.getString(R.string.google_sign_in_message)
+                    )
+                    return@launch
+                }
+                if (useCloudAi && !prefs.isOnlineMode) {
+                    _actionState.value = AsyncActionState.Error(
+                        "Attiva la modalità Online nel menu per l'AI Gemini, oppure scegli OCR Locale."
+                    )
+                    return@launch
+                }
+                val apiKey = if (useCloudAi) effectivePersonalApiKey() else ""
+                if (useCloudAi && apiKey.isBlank()) {
+                    _showPersonalKeyDialog.value = true
+                    _actionState.value = AsyncActionState.Error(
+                        "Configura la tua chiave Google AI Studio nel menu (o seleziona OCR Locale)."
+                    )
+                    return@launch
+                }
+                savedImagePath = withContext(Dispatchers.IO) {
+                    ScanImageStorage.saveScanBitmap(appContext, bitmap)
+                }.orEmpty()
+                _actionState.value = AsyncActionState.Loading(
+                    if (useCloudAi) "Analisi AI Gemini etichetta e ricostruzione CODE39..."
+                    else "Lettura OCR locale in corso..."
+                )
                 val outcome = analyzeWithOptionalSecondAiAttempt(
                     bitmap = bitmap,
                     useCloudAi = useCloudAi,
@@ -2997,6 +3004,10 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         }
                     )
                 }
+            } finally {
+                if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
             }
         }
     }
@@ -3069,6 +3080,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             var lastResult: LabelScanResult? = null
             var lastSavedId: Long? = null
             var lastImagePath = ""
+            var lastResolvedCoords: Pair<Double, Double>? = null
             val appContext = getApplication<Application>()
 
             try {
@@ -3101,6 +3113,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             )
                             val res = outcome.result
                             lastResult = res
+                            lastResolvedCoords = if (outcome.resolvedLat != null && outcome.resolvedLng != null) {
+                                outcome.resolvedLat to outcome.resolvedLng
+                            } else null
                             val cleanAddress = res.address.trim()
                             val hasRealAddress = cleanAddress.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(cleanAddress)
                             val addressName = if (hasRealAddress) {
@@ -3227,7 +3242,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         details = lastResult?.details.orEmpty(),
                         ambiguousChars = lastResult?.ambiguousChars.orEmpty(),
                         addToActiveRoute = addDirectlyToRoute,
-                        scanImagePath = lastImagePath
+                        scanImagePath = lastImagePath,
+                        manualLat = lastResolvedCoords?.first,
+                        manualLng = lastResolvedCoords?.second
                     )
                 } else {
                     _activeScanResult.value = null
@@ -3376,6 +3393,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             var lastResult: LabelScanResult? = null
             var lastSavedId: Long? = null
             var lastImagePath = ""
+            var lastResolvedCoords: Pair<Double, Double>? = null
             val appContext = getApplication<Application>()
 
             try {
@@ -3401,6 +3419,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         )
                         val res = outcome.result
                         lastResult = res
+                        lastResolvedCoords = if (outcome.resolvedLat != null && outcome.resolvedLng != null) {
+                            outcome.resolvedLat to outcome.resolvedLng
+                        } else null
                         val cleanAddress = res.address.trim()
                         val hasRealAddress = cleanAddress.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(cleanAddress)
                         val addressName = if (hasRealAddress) {
@@ -3525,7 +3546,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         details = lastResult?.details.orEmpty(),
                         ambiguousChars = lastResult?.ambiguousChars.orEmpty(),
                         addToActiveRoute = addDirectlyToRoute,
-                        scanImagePath = lastImagePath
+                        scanImagePath = lastImagePath,
+                        manualLat = lastResolvedCoords?.first,
+                        manualLng = lastResolvedCoords?.second
                     )
                 } else {
                     _activeScanResult.value = null
@@ -4160,6 +4183,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
+        draftSyncJob?.cancel()
+        singleScanJob?.cancel()
+        batchScanJob?.cancel()
+        aiRecheckJob?.cancel()
+        routeOptimizeJob?.cancel()
+        updateCheckJob?.cancel()
+        updateDownloadJob?.cancel()
+        aiService.close()
         voiceHelper.release()
     }
 }
