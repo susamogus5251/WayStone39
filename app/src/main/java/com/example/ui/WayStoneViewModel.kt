@@ -49,6 +49,7 @@ import com.example.navigation.WayStoneOverlayCoordinator
 import com.example.notifications.WayStoneNotificationHelper
 import com.example.update.GitHubUpdateManager
 import com.example.update.UpdateCheckState
+import com.example.update.UpdateInstallState
 import com.example.update.UpdateSchedulerHelper
 import com.example.util.DeviceHelpers
 import com.example.util.UserCoordinates
@@ -435,10 +436,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     private var batchScanJob: Job? = null
     private var aiRecheckJob: Job? = null
     private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
     private val backgroundGeocodeSemaphore = Semaphore(2)
 
     private val _updateCheckState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
     val updateCheckState: StateFlow<UpdateCheckState> = _updateCheckState.asStateFlow()
+
+    private val _updateInstallState = MutableStateFlow<UpdateInstallState>(UpdateInstallState.Idle)
+    val updateInstallState: StateFlow<UpdateInstallState> = _updateInstallState.asStateFlow()
 
     private val _showUpdateDialog = MutableStateFlow(false)
     val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
@@ -451,6 +456,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     private val _isRecheckingAi = MutableStateFlow(false)
     val isRecheckingAi: StateFlow<Boolean> = _isRecheckingAi.asStateFlow()
+
+    private val _recheckingParcelId = MutableStateFlow<Long?>(null)
+    val recheckingParcelId: StateFlow<Long?> = _recheckingParcelId.asStateFlow()
+
+    private val _recheckingStopId = MutableStateFlow<Long?>(null)
+    val recheckingStopId: StateFlow<Long?> = _recheckingStopId.asStateFlow()
 
     private val _aiRecheckProgress = MutableStateFlow<BatchScanProgress?>(null)
     val aiRecheckProgress: StateFlow<BatchScanProgress?> = _aiRecheckProgress.asStateFlow()
@@ -876,12 +887,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun setAutoAiFallbackOnMissingAddress(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsRepo.setAutoAiFallbackOnMissingAddress(enabled)
-        }
-    }
-
     fun setPersistentNotificationEnabled(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setPersistentNotificationEnabled(enabled)
@@ -957,6 +962,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             _updateCheckState.value = result
             when (result) {
                 is UpdateCheckState.UpdateAvailable -> {
+                    if (_updateInstallState.value is UpdateInstallState.Error) {
+                        _updateInstallState.value = UpdateInstallState.Idle
+                    }
                     prefsRepo.recordUpdateCheckResult(
                         checkedAt = result.checkedAt,
                         latestVersion = result.release.versionName,
@@ -978,6 +986,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
                 is UpdateCheckState.UpToDate -> {
+                    _updateInstallState.value = UpdateInstallState.Idle
                     prefsRepo.recordUpdateCheckResult(
                         checkedAt = result.checkedAt,
                         latestVersion = result.latestTag,
@@ -1000,6 +1009,113 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 }
                 else -> Unit
             }
+        }
+    }
+
+    fun downloadAndInstallUpdate(hostContext: Context = getApplication()) {
+        if (updateDownloadJob?.isActive == true) return
+        val currentAvailable = (_updateCheckState.value as? UpdateCheckState.UpdateAvailable)?.release
+        updateDownloadJob = viewModelScope.launch {
+            val release = currentAvailable ?: run {
+                _updateCheckState.value = UpdateCheckState.Checking(0.1f, "Verifica aggiornamento su GitHub...")
+                val checked = GitHubUpdateManager.checkForUpdates { p, msg ->
+                    _updateCheckState.value = UpdateCheckState.Checking(p, msg)
+                }
+                _updateCheckState.value = checked
+                when (checked) {
+                    is UpdateCheckState.UpdateAvailable -> checked.release
+                    is UpdateCheckState.UpToDate -> {
+                        _updateInstallState.value = UpdateInstallState.Idle
+                        _actionState.value = AsyncActionState.Success(
+                            "WayStone39 è già aggiornato (v${checked.currentVersion})."
+                        )
+                        return@launch
+                    }
+                    is UpdateCheckState.Error -> {
+                        _updateInstallState.value = UpdateInstallState.Error(checked.message)
+                        _actionState.value = AsyncActionState.Error(checked.message)
+                        return@launch
+                    }
+                    else -> return@launch
+                }
+            }
+
+            _updateInstallState.value = UpdateInstallState.Downloading(
+                progress = 0.02f,
+                downloadedBytes = 0L,
+                totalBytes = release.apkSizeBytes,
+                statusMessage = "Avvio download pacchetto v${release.versionName}..."
+            )
+
+            val downloadResult = GitHubUpdateManager.downloadReleaseApk(
+                context = hostContext.applicationContext,
+                release = release
+            ) { progress, downloadedBytes, totalBytes, statusMessage ->
+                _updateInstallState.value = UpdateInstallState.Downloading(
+                    progress = progress,
+                    downloadedBytes = downloadedBytes,
+                    totalBytes = totalBytes,
+                    statusMessage = statusMessage
+                )
+            }
+
+            downloadResult.fold(
+                onSuccess = { apkFile ->
+                    if (!GitHubUpdateManager.canRequestPackageInstalls(hostContext)) {
+                        _updateInstallState.value = UpdateInstallState.NeedsUnknownSourcesPermission(
+                            apkFile = apkFile,
+                            release = release
+                        )
+                    } else {
+                        _updateInstallState.value = UpdateInstallState.ReadyToInstall(
+                            apkFile = apkFile,
+                            release = release
+                        )
+                        val launched = GitHubUpdateManager.launchApkInstaller(hostContext, apkFile)
+                        if (!launched) {
+                            _actionState.value = AsyncActionState.Error(
+                                "Pacchetto scaricato: tocca 'Installa aggiornamento ora' per completare."
+                            )
+                        }
+                    }
+                },
+                onFailure = { error ->
+                    val msg = error.localizedMessage ?: "Download aggiornamento non riuscito."
+                    _updateInstallState.value = UpdateInstallState.Error(msg, release)
+                    _actionState.value = AsyncActionState.Error(msg)
+                }
+            )
+        }
+    }
+
+    fun onUnknownSourcesPermissionReturned(hostContext: Context = getApplication()) {
+        val current = _updateInstallState.value
+        val (apkFile, release) = when (current) {
+            is UpdateInstallState.NeedsUnknownSourcesPermission -> current.apkFile to current.release
+            is UpdateInstallState.ReadyToInstall -> current.apkFile to current.release
+            else -> return
+        }
+        if (GitHubUpdateManager.canRequestPackageInstalls(hostContext)) {
+            _updateInstallState.value = UpdateInstallState.ReadyToInstall(apkFile, release)
+            GitHubUpdateManager.launchApkInstaller(hostContext, apkFile)
+        }
+    }
+
+    fun retryInstallApk(hostContext: Context = getApplication()) {
+        val current = _updateInstallState.value
+        val (apkFile, release) = when (current) {
+            is UpdateInstallState.ReadyToInstall -> current.apkFile to current.release
+            is UpdateInstallState.NeedsUnknownSourcesPermission -> current.apkFile to current.release
+            else -> return
+        }
+        if (!GitHubUpdateManager.canRequestPackageInstalls(hostContext)) {
+            _updateInstallState.value = UpdateInstallState.NeedsUnknownSourcesPermission(apkFile, release)
+            return
+        }
+        _updateInstallState.value = UpdateInstallState.ReadyToInstall(apkFile, release)
+        val launched = GitHubUpdateManager.launchApkInstaller(hostContext, apkFile)
+        if (!launched) {
+            _actionState.value = AsyncActionState.Error("Impossibile avviare il programma di installazione Android.")
         }
     }
 
@@ -1987,6 +2103,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         aiRecheckJob?.cancel()
         aiRecheckJob = viewModelScope.launch {
             _isRecheckingAi.value = true
+            _recheckingStopId.value = stop.id
             _actionState.value = AsyncActionState.Loading("2° tentativo AI in corso per '${stop.address}'...")
             try {
                 val freshStop = repository.getStopById(stop.id) ?: stop
@@ -2009,6 +2126,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             } finally {
                 if (aiRecheckJob === coroutineContext[Job]) {
                     _isRecheckingAi.value = false
+                    _recheckingStopId.value = null
                 }
             }
         }
@@ -2017,8 +2135,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     fun retryScannerDraftWithAi() {
         val apiKey = requireAiRecheckPrereqs() ?: return
         val draft = _scannerDraft.value
-        if (draft.scanImagePath.isBlank() && draft.addressName.isBlank()) {
-            _actionState.value = AsyncActionState.Error("Scatta una foto o inserisci almeno un indirizzo prima del 2° tentativo AI.")
+        if (draft.scanImagePath.isBlank() && draft.addressName.isBlank() && draft.code39.isBlank()) {
+            _actionState.value = AsyncActionState.Error("Scatta una foto o inserisci codice/indirizzo prima del 2° tentativo AI.")
             return
         }
         WayStoneCrashReporter.recordAction("2° tentativo AI in Editor CODE39")
@@ -2114,10 +2232,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         aiRecheckJob?.cancel()
         aiRecheckJob = viewModelScope.launch {
             _isRecheckingAi.value = true
-            _actionState.value = AsyncActionState.Loading("2° tentativo AI su etichetta salvata...")
+            _recheckingParcelId.value = parcel.id
+            _actionState.value = AsyncActionState.Loading("2° tentativo AI su codice ${parcel.code39.ifBlank { parcel.parcelName }}...")
             var bitmap: Bitmap? = null
             try {
                 val freshParcel = repository.getParcelById(parcel.id) ?: parcel
+                _recheckingParcelId.value = freshParcel.id
                 bitmap = if (freshParcel.scanImagePath.isNotBlank()) {
                     withContext(Dispatchers.IO) {
                         ScanImageStorage.decodeBoundedBitmap(freshParcel.scanImagePath, maxDim = 1440)
@@ -2218,6 +2338,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
                 if (aiRecheckJob === coroutineContext[Job]) {
                     _isRecheckingAi.value = false
+                    _recheckingParcelId.value = null
                 }
             }
         }
@@ -2671,120 +2792,22 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         prefs: UserPreferences,
         onSecondAttemptStarting: () -> Unit = {}
     ): ScanWithFallbackOutcome {
-        val appContext = getApplication<Application>()
         val primaryRes = aiService.analyzeLabelImage(bitmap, useCloudAi, primaryApiKey)
         val primaryAddr = primaryRes.address.trim()
         val primaryHasRealAddr = primaryAddr.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(primaryAddr)
 
-        val fallbackApiKey = effectivePersonalApiKey()
-        val canAutoFallback = prefs.autoAiFallbackOnMissingAddress &&
-            isUserSignedIn.value &&
-            prefs.isOnlineMode &&
-            fallbackApiKey.isNotBlank()
-
-        val nearLat = _userLocation.value?.latitude ?: currentRoute.value?.startLat
-        val nearLng = _userLocation.value?.longitude ?: currentRoute.value?.startLng
-
-        var learnedUsed = false
-        var coords: Pair<Double, Double>? = if (primaryHasRealAddr) {
-            val learned = repository.findLearnedCoordinate(primaryAddr)
-            if (learned != null) {
-                learnedUsed = true
-                learned.latitude to learned.longitude
-            } else if (canAutoFallback) {
-                runCatching {
-                    aiService.geocodeRoughCoordinates(
-                        context = appContext,
-                        address = primaryAddr,
-                        isOnline = true,
-                        nearLat = nearLat,
-                        nearLng = nearLng,
-                        personalApiKey = fallbackApiKey
-                    )
-                }.getOrNull()
-            } else null
+        val learned = if (primaryHasRealAddr) {
+            repository.findLearnedCoordinate(primaryAddr)
         } else null
 
-        if (!canAutoFallback || (primaryHasRealAddr && coords != null)) {
-            return ScanWithFallbackOutcome(
-                result = primaryRes,
-                resolvedLat = coords?.first,
-                resolvedLng = coords?.second,
-                mapsSourceTitle = if (learnedUsed) "LEARNED" else "",
-                usedSecondAttempt = false
-            )
-        }
-
-        onSecondAttemptStarting()
-        val secondRes = aiService.recheckLabelOrAddressWithAi(
-            bitmap = bitmap,
-            previousAddress = if (primaryHasRealAddr) primaryAddr else "",
-            previousRecipient = primaryRes.recipientName,
-            previousPhone = primaryRes.phoneNumber,
-            previousDetails = primaryRes.details,
-            previousCode39 = primaryRes.code39,
-            isUnlocatedOnMap = !primaryHasRealAddr || coords == null,
-            nearLat = nearLat,
-            nearLng = nearLng,
-            personalApiKey = fallbackApiKey
-        )
-
-        val secondAddr = secondRes.address.trim()
-        val secondHasRealAddr = secondAddr.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(secondAddr)
-        val mergedAddr = when {
-            secondHasRealAddr -> secondAddr
-            primaryHasRealAddr -> primaryAddr
-            else -> ""
-        }
-        val mergedCode = secondRes.code39.trim().takeIf {
-            it.isNotBlank() && it != "0000000000000"
-        } ?: primaryRes.code39
-        val mergedType = if (primaryRes.parcelType == "RACCOMANDATA" || secondRes.parcelType == "RACCOMANDATA") {
-            "RACCOMANDATA"
-        } else {
-            primaryRes.parcelType
-        }
-        val mergedResult = primaryRes.copy(
-            code39 = mergedCode,
-            ambiguousChars = if (secondRes.ambiguousChars.isNotEmpty()) secondRes.ambiguousChars else primaryRes.ambiguousChars,
-            parcelType = mergedType,
-            address = mergedAddr,
-            recipientName = secondRes.recipientName.trim().ifBlank { primaryRes.recipientName },
-            phoneNumber = secondRes.phoneNumber.trim().ifBlank { primaryRes.phoneNumber },
-            details = secondRes.details.trim().ifBlank { primaryRes.details }
-        )
-
-        if (mergedAddr.isNotBlank() && (coords == null || !mergedAddr.equals(primaryAddr, ignoreCase = true))) {
-            val learned2 = repository.findLearnedCoordinate(mergedAddr)
-            if (learned2 != null) {
-                learnedUsed = true
-                coords = learned2.latitude to learned2.longitude
-            } else {
-                learnedUsed = false
-                coords = runCatching {
-                    aiService.geocodeRoughCoordinates(
-                        context = appContext,
-                        address = mergedAddr,
-                        isOnline = true,
-                        nearLat = nearLat,
-                        nearLng = nearLng,
-                        personalApiKey = fallbackApiKey
-                    )
-                }.getOrNull()
-            }
-        }
-
-        val sourceTitle = when {
-            learnedUsed -> "LEARNED"
-            coords != null -> "AI_RECHECK"
-            else -> ""
-        }
+        // Never trigger automatic 2nd-attempt AI fallback globally:
+        // the 2nd AI attempt is invoked strictly on demand per individual code/stop button tap.
         return ScanWithFallbackOutcome(
-            result = mergedResult,
-            resolvedLat = coords?.first,
-            resolvedLng = coords?.second,
-            mapsSourceTitle = sourceTitle,
-            usedSecondAttempt = true
+            result = primaryRes,
+            resolvedLat = learned?.latitude,
+            resolvedLng = learned?.longitude,
+            mapsSourceTitle = if (learned != null) "LEARNED" else "",
+            usedSecondAttempt = false
         )
     }
 

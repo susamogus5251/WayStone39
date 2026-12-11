@@ -2,5 +2,6 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="shared_barcodes" path="barcodes/" />
     <cache-path name="shared_archives" path="archives/" />
+    <cache-path name="updates" path="updates/" />
     <files-path name="saved_barcodes" path="barcodes/" />
 </paths>

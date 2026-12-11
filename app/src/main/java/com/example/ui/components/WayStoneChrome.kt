@@ -98,6 +98,7 @@ import com.example.data.local.UserPreferences
 import com.example.ui.NavSection
 import com.example.update.GitHubUpdateManager
 import com.example.update.UpdateCheckState
+import com.example.update.UpdateInstallState
 import com.example.util.DeviceHelpers
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
@@ -874,7 +875,7 @@ fun WayStoneDrawerContent(
                                     .testTag("drawer_check_updates_now_button")
                             ) {
                                 Text(
-                                    text = if (updateCheckState is UpdateCheckState.UpdateAvailable) "Apri GitHub" else "Verifica",
+                                    text = if (updateCheckState is UpdateCheckState.UpdateAvailable) "Installa" else "Verifica",
                                     softWrap = false,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -1606,7 +1607,11 @@ fun PersonalAiKeyDialog(
 fun AppUpdateDialog(
     prefs: UserPreferences,
     updateCheckState: UpdateCheckState,
+    updateInstallState: UpdateInstallState = UpdateInstallState.Idle,
     onCheckNow: () -> Unit,
+    onDownloadAndInstall: () -> Unit = {},
+    onRequestInstallPermission: () -> Unit = {},
+    onRetryInstallApk: () -> Unit = {},
     onSaveSchedule: (enabled: Boolean, frequencyHours: Int, hour: Int, minute: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1693,13 +1698,14 @@ fun AppUpdateDialog(
                     }
 
                     val isBusyChecking = updateCheckState is UpdateCheckState.Checking
+                    val isBusyDownloading = updateInstallState is UpdateInstallState.Downloading
 
                     Button(
                         onClick = {
                             sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
                             onCheckNow()
                         },
-                        enabled = !isBusyChecking,
+                        enabled = !isBusyChecking && !isBusyDownloading,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1794,24 +1800,164 @@ fun AppUpdateDialog(
                                         )
                                     }
 
-                                    Button(
-                                        onClick = {
-                                            sfx.playSfx(WayStoneSfx.NAV_SELECT)
-                                            GitHubUpdateManager.openReleaseInBrowser(context, release)
-                                        },
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .testTag("open_github_release_button")
-                                    ) {
-                                        Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Scarica su GitHub (${release.tagName})")
+                                    when (updateInstallState) {
+                                        is UpdateInstallState.Downloading -> {
+                                            val pct = (updateInstallState.progress.coerceIn(0f, 1f) * 100).toInt()
+                                            val downloadedStr = formatBytesCompact(updateInstallState.downloadedBytes)
+                                            val totalStr = formatBytesCompact(updateInstallState.totalBytes)
+                                            Column(
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("in_app_update_download_progress")
+                                            ) {
+                                                LinearProgressIndicator(
+                                                    progress = { updateInstallState.progress.coerceIn(0f, 1f) },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(8.dp)
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                )
+                                                Row(
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(
+                                                        text = buildString {
+                                                            append(updateInstallState.statusMessage)
+                                                            if (downloadedStr.isNotBlank()) {
+                                                                append(" ($downloadedStr")
+                                                                if (totalStr.isNotBlank()) append(" / $totalStr")
+                                                                append(")")
+                                                            }
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text(
+                                                        text = "$pct%",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        is UpdateInstallState.NeedsUnknownSourcesPermission -> {
+                                            Text(
+                                                text = "APK scaricato e verificato. Consenti a WayStone39 di installare pacchetti da questa sorgente per avviare l'aggiornamento in-app.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                                                    onRequestInstallPermission()
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("grant_install_permission_button")
+                                            ) {
+                                                Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Autorizza installazione in-app", fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                        is UpdateInstallState.ReadyToInstall -> {
+                                            val readySize = formatBytesCompact(updateInstallState.apkFile.length())
+                                            Text(
+                                                text = buildString {
+                                                    append("Pacchetto v${release.versionName} pronto")
+                                                    if (readySize.isNotBlank()) append(" ($readySize)")
+                                                    append(": avvia l'installazione Android senza uscire dall'app.")
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                                    onRetryInstallApk()
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("launch_apk_installer_button")
+                                            ) {
+                                                Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Installa aggiornamento ora", fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                        is UpdateInstallState.Error -> {
+                                            Text(
+                                                text = updateInstallState.message,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                                        onDownloadAndInstall()
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("in_app_update_download_button")
+                                                ) {
+                                                    Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Riprova download", softWrap = false)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                                                        GitHubUpdateManager.openReleaseInBrowser(context, release)
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) {
+                                                    Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("GitHub", softWrap = false)
+                                                }
+                                            }
+                                        }
+                                        UpdateInstallState.Idle -> {
+                                            Button(
+                                                onClick = {
+                                                    sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                                    onDownloadAndInstall()
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("in_app_update_download_button")
+                                            ) {
+                                                Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Scarica e installa (${release.tagName})",
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
                                     }
 
                                     Text(
-                                        text = "Se Android segnala un conflitto con il pacchetto esistente (firma diversa da una precedente build), esporta l'archivio coordinate, disinstalla la vecchia versione una sola volta e installa questo APK.",
+                                        text = "L'aggiornamento viene scaricato e installato direttamente in-app mantenendo intatti giri, codici e preferenze.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1957,7 +2103,7 @@ fun AppUpdateDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Dati al sicuro: database giri/codici (Room) e preferenze (DataStore) restano intatti durante gli aggiornamenti. Le nuove release si aprono in sicurezza nel browser su GitHub Releases.",
+                            text = "Dati al sicuro: database giri/codici (Room) e preferenze (DataStore) restano intatti durante gli aggiornamenti scaricati e installati in-app.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(10.dp)
@@ -1975,17 +2121,15 @@ fun AppUpdateDialog(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                sfx.playSfx(WayStoneSfx.NAV_SELECT)
-                                DeviceHelpers.openUrl(context, GitHubUpdateManager.RELEASES_PAGE_URL)
+                                sfx.playSfx(WayStoneSfx.MENU_CLOSE)
+                                onDismiss()
                             },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
                         ) {
-                            Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("GitHub", softWrap = false)
+                            Text("Chiudi", softWrap = false)
                         }
                         Button(
                             onClick = {

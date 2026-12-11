@@ -288,7 +288,6 @@ object WayStoneNotificationHelper {
             }
         }
 
-        val targetUrl = releaseUrl.ifBlank { GitHubUpdateManager.RELEASES_PAGE_URL }
         val openInAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_UPDATE_DIALOG, true)
@@ -300,29 +299,18 @@ object WayStoneNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val openReleaseIntent = Intent(Intent.ACTION_VIEW, targetUrl.toUri()).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-        }
-        val openReleasePendingIntent = PendingIntent.getActivity(
-            context,
-            3906,
-            openReleaseIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
         val cleanVersion = versionLabel.trim().ifBlank { "nuova versione" }
         val notification = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_ws_notif_stone)
             .setContentTitle("Aggiornamento WayStone39 disponibile")
-            .setContentText("Nuova release GitHub ($cleanVersion). Tocca per aprire GitHub.")
+            .setContentText("Nuova versione $cleanVersion pronta. Tocca per scaricare e installare in-app.")
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(
-                    "Nuova release GitHub ($cleanVersion) pronta. Apri la pagina GitHub nel browser per scaricare la nuova versione senza perdere dati locali."
+                    "Nuova versione ($cleanVersion) pronta. Tocca per scaricare e installare l'aggiornamento direttamente in-app senza perdere i dati locali."
                 )
             )
             .setContentIntent(openInAppPendingIntent)
-            .addAction(0, "Apri GitHub", openReleasePendingIntent)
-            .addAction(0, "Dettagli in app", openInAppPendingIntent)
+            .addAction(0, "Aggiorna in app", openInAppPendingIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()

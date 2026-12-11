@@ -33,6 +33,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
@@ -69,7 +72,9 @@ import com.example.ui.screens.PhonebookScreen
 import com.example.ui.screens.RouteScreen
 import com.example.ui.screens.ScannerCode39Screen
 import com.example.ui.theme.WayStoneTheme
+import com.example.update.GitHubUpdateManager
 import com.example.update.UpdateCheckState
+import com.example.update.UpdateInstallState
 import com.example.util.DeviceHelpers
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
@@ -420,6 +425,7 @@ fun WayStoneApp(
     val showPersonalKeyDialog by viewModel.showPersonalKeyDialog.collectAsStateWithLifecycle()
     val showLoginRequiredDialog by viewModel.showLoginRequiredDialog.collectAsStateWithLifecycle()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+    val updateInstallState by viewModel.updateInstallState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
     val learnedAddresses by viewModel.learnedAddresses.collectAsStateWithLifecycle()
     val showLearnedArchiveDialog by viewModel.showLearnedArchiveDialog.collectAsStateWithLifecycle()
@@ -434,8 +440,27 @@ fun WayStoneApp(
     var requestedInitialNotifPermission by rememberSaveable { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val soundController = remember(context) { WayStoneSoundController(context) }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onUnknownSourcesPermissionReturned(context)
+    }
+
+    DisposableEffect(lifecycleOwner, updateInstallState) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                updateInstallState is UpdateInstallState.NeedsUnknownSourcesPermission
+            ) {
+                viewModel.onUnknownSourcesPermissionReturned(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -681,7 +706,7 @@ fun WayStoneApp(
                             if (current is UpdateCheckState.UpdateAvailable) {
                                 scope.launch { drawerState.close() }
                                 viewModel.openUpdateDialog()
-                                viewModel.openGitHubReleasePage(context)
+                                viewModel.downloadAndInstallUpdate(context)
                             } else {
                                 viewModel.checkForUpdatesManually()
                             }
@@ -849,7 +874,17 @@ fun WayStoneApp(
             AppUpdateDialog(
                 prefs = prefs,
                 updateCheckState = updateCheckState,
+                updateInstallState = updateInstallState,
                 onCheckNow = { viewModel.checkForUpdatesManually() },
+                onDownloadAndInstall = { viewModel.downloadAndInstallUpdate(context) },
+                onRequestInstallPermission = {
+                    runCatching {
+                        unknownSourcesLauncher.launch(GitHubUpdateManager.buildInstallPermissionIntent(context))
+                    }.onFailure {
+                        Toast.makeText(context, "Apri Impostazioni per consentire l'installazione in-app.", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onRetryInstallApk = { viewModel.retryInstallApk(context) },
                 onSaveSchedule = { enabled, frequencyHours, hour, minute ->
                     viewModel.setUpdateSchedule(enabled, frequencyHours, hour, minute)
                 },

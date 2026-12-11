@@ -423,62 +423,6 @@ fun ScannerCode39Screen(
                         }
                     }
 
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (prefs.autoAiFallbackOnMissingAddress) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                            } else {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                            }
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.AutoAwesome,
-                                contentDescription = null,
-                                tint = if (prefs.autoAiFallbackOnMissingAddress) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "2° tentativo AI automatico",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Se OCR o AI non trovano l'indirizzo, ritenta subito con AI",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = prefs.autoAiFallbackOnMissingAddress,
-                                onCheckedChange = { enabled ->
-                                    sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                    viewModel.setAutoAiFallbackOnMissingAddress(enabled)
-                                    if (enabled && !isUserSignedIn) {
-                                        viewModel.openLoginRequiredDialog()
-                                    }
-                                },
-                                modifier = Modifier.testTag("auto_ai_fallback_switch")
-                            )
-                        }
-                    }
-
                     val activeProgress = batchProgress
                     if (activeProgress != null) {
                         val done = (activeProgress.processed + activeProgress.failed).coerceAtMost(activeProgress.total)
@@ -731,7 +675,7 @@ fun ScannerCode39Screen(
                             fieldTestTag = "code_address_name_input"
                         )
 
-                        if (draft.scanImagePath.isNotBlank() || draft.addressName.isNotBlank()) {
+                        if (draft.scanImagePath.isNotBlank() || draft.addressName.isNotBlank() || draft.code39.isNotBlank()) {
                             val needsRetryHighlight = draft.addressName.isBlank() || draft.manualLat == null
                             FilledTonalButton(
                                 onClick = {

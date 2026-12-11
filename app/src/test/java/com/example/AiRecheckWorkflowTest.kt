@@ -1,19 +1,19 @@
 package com.example
 
 import android.app.Application
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.example.data.local.PreferencesRepository
 import com.example.data.local.WayStoneDatabase
 import com.example.data.local.WayStoneRepository
 import com.example.ui.WayStoneViewModel
+import com.example.ui.screens.CodesScreen
 import com.example.ui.screens.ScannerCode39Screen
 import com.example.ui.theme.WayStoneTheme
 import kotlinx.coroutines.flow.first
@@ -55,16 +55,6 @@ class AiRecheckWorkflowTest {
     }
 
     @Test
-    fun autoAiFallbackPreference_persistsToggleState() = runBlocking {
-        val prefsRepo = PreferencesRepository(app)
-        prefsRepo.setAutoAiFallbackOnMissingAddress(false)
-        assertFalse(prefsRepo.preferencesFlow.first().autoAiFallbackOnMissingAddress)
-
-        prefsRepo.setAutoAiFallbackOnMissingAddress(true)
-        assertTrue(prefsRepo.preferencesFlow.first().autoAiFallbackOnMissingAddress)
-    }
-
-    @Test
     fun repository_supportsFlaggingAnyStopAndClearingFlags() = runBlocking {
         val route = repository.ensureInitialRoute()
 
@@ -96,33 +86,95 @@ class AiRecheckWorkflowTest {
             createParcelWhenNoCode = true
         )
 
-        // Any stop (even one with valid coordinates) can be flagged by the user
         val foundStop = repository.getStopById(foundStopId)!!
         assertFalse(foundStop.needsAiRecheck)
         repository.toggleStopAiRecheckFlag(foundStop)
         assertTrue(repository.getStopById(foundStopId)!!.needsAiRecheck)
 
-        // Batch-flag unfound stops without touching already-flagged found stop
         val newlyFlagged = repository.flagUnfoundStopsForAiRecheck(route.id)
         assertEquals(1, newlyFlagged)
         assertTrue(repository.getStopById(unfoundStopId)!!.needsAiRecheck)
         assertTrue(repository.getStopById(foundStopId)!!.needsAiRecheck)
 
-        // Clearing flags resets both stops
         repository.clearAllAiRecheckFlags(route.id)
         assertFalse(repository.getStopById(foundStopId)!!.needsAiRecheck)
         assertFalse(repository.getStopById(unfoundStopId)!!.needsAiRecheck)
     }
 
     @Test
-    fun scannerScreen_showsAutoSecondAiFallbackSwitch() {
+    fun scannerScreen_hidesGlobalAutoAiSwitchAndShowsPerDraftButton() {
         val vm = WayStoneViewModel(app)
+        vm.updateScannerDraft {
+            it.copy(
+                isEditorOpen = true,
+                code39 = "AA123456789IT",
+                addressName = "Via Garibaldi 18, Torino"
+            )
+        }
         composeRule.setContent {
             WayStoneTheme(darkTheme = false) {
                 ScannerCode39Screen(viewModel = vm)
             }
         }
-        composeRule.onNodeWithTag("auto_ai_fallback_switch").assertIsDisplayed()
+        composeRule.onNodeWithTag("auto_ai_fallback_switch").assertDoesNotExist()
+        composeRule.onNode(hasScrollAction())
+            .performScrollToNode(hasTestTag("scanner_retry_ai_button"))
+        composeRule.onNodeWithTag("scanner_retry_ai_button").assertExists()
+    }
+
+    @Test
+    fun codesScreen_showsDedicatedRetryAiButtonPerCodeCard() {
+        val singletonRepo = WayStoneRepository(WayStoneDatabase.getInstance(app), app)
+        val (parcelId1, parcelId2) = runBlocking {
+            val route = singletonRepo.ensureInitialRoute()
+            val uniqueA = "CD${(System.nanoTime() % 1_000_000_000L)}A"
+            val uniqueB = "CD${(System.nanoTime() % 1_000_000_000L)}B"
+            singletonRepo.addOrMergeStopWithParcel(
+                routeId = route.id,
+                address = "Via Po 15, Torino",
+                recipientName = "Marco Verdi",
+                phoneNumber = "",
+                code39 = uniqueA,
+                parcelType = "PACCO",
+                inTrunk = false,
+                details = "",
+                ambiguousPositions = ""
+            )
+            singletonRepo.addOrMergeStopWithParcel(
+                routeId = route.id,
+                address = "",
+                recipientName = "Elena Neri",
+                phoneNumber = "",
+                code39 = uniqueB,
+                parcelType = "RACCOMANDATA",
+                inTrunk = false,
+                details = "",
+                ambiguousPositions = ""
+            )
+            val all = singletonRepo.allParcels.first()
+            val id1 = all.first { it.code39 == uniqueA }.id
+            val id2 = all.first { it.code39 == uniqueB }.id
+            id1 to id2
+        }
+
+        val vm = WayStoneViewModel(app)
+        composeRule.setContent {
+            WayStoneTheme(darkTheme = false) {
+                CodesScreen(viewModel = vm, onNavigateToScanner = {})
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            runCatching {
+                composeRule.onAllNodes(hasScrollAction()).onFirst()
+                    .performScrollToNode(hasTestTag("retry_parcel_ai_button_$parcelId1"))
+                composeRule.onNodeWithTag("retry_parcel_ai_button_$parcelId1").assertExists()
+                composeRule.onAllNodes(hasScrollAction()).onFirst()
+                    .performScrollToNode(hasTestTag("retry_parcel_ai_button_$parcelId2"))
+                composeRule.onNodeWithTag("retry_parcel_ai_button_$parcelId2").assertExists()
+                true
+            }.getOrDefault(false)
+        }
     }
 
     @Test

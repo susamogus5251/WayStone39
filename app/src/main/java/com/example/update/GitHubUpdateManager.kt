@@ -1,8 +1,14 @@
 package com.example.update
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.util.Log
+import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import com.example.BuildConfig
 import com.example.ai.AppNetwork
 import com.example.util.DeviceHelpers
@@ -15,6 +21,9 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.Locale
 
 private const val UPDATE_TAG = "GitHubUpdateManager"
 
@@ -62,6 +71,31 @@ sealed interface UpdateCheckState {
         val message: String,
         val checkedAt: Long
     ) : UpdateCheckState
+}
+
+sealed interface UpdateInstallState {
+    data object Idle : UpdateInstallState
+    data class Downloading(
+        val progress: Float,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+        val statusMessage: String
+    ) : UpdateInstallState
+
+    data class NeedsUnknownSourcesPermission(
+        val apkFile: File,
+        val release: GitHubReleaseInfo
+    ) : UpdateInstallState
+
+    data class ReadyToInstall(
+        val apkFile: File,
+        val release: GitHubReleaseInfo
+    ) : UpdateInstallState
+
+    data class Error(
+        val message: String,
+        val release: GitHubReleaseInfo? = null
+    ) : UpdateInstallState
 }
 
 object GitHubUpdateManager {
@@ -1072,6 +1106,414 @@ object GitHubUpdateManager {
         if ("debug" in lower || "androidtest" in lower) score -= 25
         if ("unsigned" in lower) score -= 50
         return score
+    }
+
+    fun updatesDir(context: Context): File =
+        File(context.cacheDir, "updates").apply { mkdirs() }
+
+    fun resolveApkCacheFile(context: Context, release: GitHubReleaseInfo): File {
+        val cleanVer = normalizeVersionTag(release.versionName).ifBlank { "latest" }
+        val safeName = release.apkAssetName
+            .substringAfterLast('/')
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .takeIf { it.endsWith(".apk", ignoreCase = true) && it.length > 5 }
+            ?: "WayStone39-v$cleanVer.apk"
+        return File(updatesDir(context), safeName)
+    }
+
+    fun isValidApkFile(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < 64 * 1024L) return false
+        return runCatching {
+            file.inputStream().use { input ->
+                val magic = ByteArray(4)
+                val read = input.read(magic)
+                read == 4 &&
+                    magic[0] == 0x50.toByte() &&
+                    magic[1] == 0x4B.toByte() &&
+                    magic[2] == 0x03.toByte() &&
+                    magic[3] == 0x04.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(16 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
+    }
+
+    fun inspectDownloadedApkCompatibility(context: Context, apkFile: File): String? {
+        if (!isValidApkFile(apkFile)) {
+            return "Il file scaricato non è un pacchetto APK valido."
+        }
+        val pm = context.packageManager
+        val archiveInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            }
+        }.getOrNull() ?: return "Pacchetto APK illeggibile o danneggiato."
+
+        if (!archiveInfo.packageName.isNullOrBlank() &&
+            archiveInfo.packageName != context.packageName
+        ) {
+            return "Pacchetto incompatibile (${archiveInfo.packageName})."
+        }
+        return null
+    }
+
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+        } else {
+            true
+        }
+    }
+
+    fun buildInstallPermissionIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                "package:${context.packageName}".toUri()
+            )
+        } else {
+            Intent(Settings.ACTION_SECURITY_SETTINGS)
+        }
+    }
+
+    fun buildInstallApkIntent(context: Context, apkFile: File): Intent {
+        val apkUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile
+        )
+        return Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_ACTIVITY_NEW_TASK
+            )
+        }
+    }
+
+    fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        if (!apkFile.exists()) return false
+        return runCatching {
+            context.startActivity(buildInstallApkIntent(context, apkFile))
+            true
+        }.onFailure { e ->
+            Log.w(UPDATE_TAG, "Unable to start Android package installer", e)
+        }.getOrDefault(false)
+    }
+
+    suspend fun downloadReleaseApk(
+        context: Context,
+        release: GitHubReleaseInfo,
+        onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long, statusMessage: String) -> Unit = { _, _, _, _ -> }
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val targetFile = resolveApkCacheFile(context, release)
+        try {
+            if (isValidApkFile(targetFile)) {
+                val expectedSha = release.apkSha256.trim().lowercase()
+                val sizeOk = release.apkSizeBytes <= 0L || targetFile.length() == release.apkSizeBytes
+                val shaOk = expectedSha.isBlank() || sha256Hex(targetFile).equals(expectedSha, ignoreCase = true)
+                if (sizeOk && shaOk && inspectDownloadedApkCompatibility(context, targetFile) == null) {
+                    val len = targetFile.length()
+                    onProgress(1f, len, len, "Pacchetto APK già verificato e pronto.")
+                    return@withContext Result.success(targetFile)
+                }
+                targetFile.delete()
+            }
+
+            val partTemp = File(updatesDir(context), "${targetFile.name}.part").apply {
+                if (exists()) delete()
+            }
+
+            val orderedSingleUrls = buildList {
+                if (release.apkDownloadUrl.isNotBlank()) add(release.apkDownloadUrl)
+                addAll(release.fallbackApkUrls)
+                if (release.apkParts.isEmpty() && release.versionName.isNotBlank()) {
+                    addAll(buildBranchCandidateApkUrls("main", release.versionName))
+                    addAll(buildBranchCandidateApkUrls("master", release.versionName))
+                }
+            }.filter { it.isNotBlank() }.distinct()
+
+            var lastError: String? = null
+
+            // 1. Try direct APK URL if available
+            for (url in orderedSingleUrls) {
+                val ok = downloadSingleUrlToTemp(
+                    url = url,
+                    destPartFile = partTemp,
+                    expectedTotalBytes = release.apkSizeBytes,
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    onProgress = onProgress
+                )
+                if (ok.isSuccess) {
+                    val verifyErr = finalizeVerifiedApk(
+                        context = context,
+                        tempFile = partTemp,
+                        targetFile = targetFile,
+                        expectedSha256 = release.apkSha256
+                    )
+                    if (verifyErr == null) {
+                        val size = targetFile.length()
+                        onProgress(1f, size, size, "Download completato, avvio installazione...")
+                        return@withContext Result.success(targetFile)
+                    } else {
+                        lastError = verifyErr
+                        partTemp.delete()
+                    }
+                } else {
+                    lastError = ok.exceptionOrNull()?.localizedMessage ?: lastError
+                    partTemp.delete()
+                }
+            }
+
+            // 2. Try split APK parts (e.g. GitHub repo releases/parts/WayStone39-vX.apk.p01..)
+            val partsUrls = release.apkParts.ifEmpty {
+                discoverRepoPartUrls(release.versionName, BuildConfig.VERSION_NAME)
+            }
+            if (partsUrls.isNotEmpty()) {
+                val partsRes = downloadSplitPartsToTemp(
+                    partUrls = partsUrls,
+                    destPartFile = partTemp,
+                    expectedTotalBytes = release.apkSizeBytes,
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    onProgress = onProgress
+                )
+                if (partsRes.isSuccess) {
+                    val verifyErr = finalizeVerifiedApk(
+                        context = context,
+                        tempFile = partTemp,
+                        targetFile = targetFile,
+                        expectedSha256 = release.apkSha256
+                    )
+                    if (verifyErr == null) {
+                        val size = targetFile.length()
+                        onProgress(1f, size, size, "Download completato, avvio installazione...")
+                        return@withContext Result.success(targetFile)
+                    } else {
+                        lastError = verifyErr
+                        partTemp.delete()
+                    }
+                } else {
+                    lastError = partsRes.exceptionOrNull()?.localizedMessage ?: lastError
+                    partTemp.delete()
+                }
+            }
+
+            // 3. Final fallback probe on repo branches if not already checked
+            if (release.apkParts.isNotEmpty() && release.versionName.isNotBlank()) {
+                val branchProbes = (buildBranchCandidateApkUrls("main", release.versionName) +
+                    buildBranchCandidateApkUrls("master", release.versionName))
+                    .filter { it !in orderedSingleUrls }
+                    .distinct()
+                for (url in branchProbes) {
+                    val ok = downloadSingleUrlToTemp(
+                        url = url,
+                        destPartFile = partTemp,
+                        expectedTotalBytes = release.apkSizeBytes,
+                        currentVersion = BuildConfig.VERSION_NAME,
+                        onProgress = onProgress
+                    )
+                    if (ok.isSuccess) {
+                        val verifyErr = finalizeVerifiedApk(
+                            context = context,
+                            tempFile = partTemp,
+                            targetFile = targetFile,
+                            expectedSha256 = release.apkSha256
+                        )
+                        if (verifyErr == null) {
+                            val size = targetFile.length()
+                            onProgress(1f, size, size, "Download completato, avvio installazione...")
+                            return@withContext Result.success(targetFile)
+                        } else {
+                            lastError = verifyErr
+                            partTemp.delete()
+                        }
+                    } else {
+                        partTemp.delete()
+                    }
+                }
+            }
+
+            Result.failure(
+                IllegalStateException(
+                    lastError?.takeIf { it.isNotBlank() }
+                        ?: "Pacchetto APK non ancora disponibile sul repository per ${release.tagName.ifBlank { "questa versione" }}."
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(UPDATE_TAG, "In-app APK download failed", e)
+            Result.failure(e)
+        }
+    }
+
+    private fun finalizeVerifiedApk(
+        context: Context,
+        tempFile: File,
+        targetFile: File,
+        expectedSha256: String
+    ): String? {
+        if (!isValidApkFile(tempFile)) {
+            return "Il file scaricato non è un APK valido."
+        }
+        val cleanExpected = expectedSha256.trim().lowercase()
+        if (cleanExpected.isNotBlank()) {
+            val actualSha = sha256Hex(tempFile)
+            if (!actualSha.equals(cleanExpected, ignoreCase = true)) {
+                return "Verifica integrità SHA-256 fallita sul pacchetto scaricato."
+            }
+        }
+        val compatError = inspectDownloadedApkCompatibility(context, tempFile)
+        if (compatError != null) return compatError
+        if (targetFile.exists()) targetFile.delete()
+        if (!tempFile.renameTo(targetFile)) {
+            tempFile.copyTo(targetFile, overwrite = true)
+            tempFile.delete()
+        }
+        return null
+    }
+
+    private fun downloadSingleUrlToTemp(
+        url: String,
+        destPartFile: File,
+        expectedTotalBytes: Long,
+        currentVersion: String,
+        onProgress: (Float, Long, Long, String) -> Unit
+    ): Result<File> {
+        return runCatching {
+            onProgress(0.02f, 0L, expectedTotalBytes, "Connessione per il download APK...")
+            val req = Request.Builder()
+                .url(url)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("User-Agent", "WayStone39/$currentVersion (Android)")
+                .build()
+            AppNetwork.downloadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    error("Download HTTP ${resp.code}")
+                }
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                if ("text/html" in contentType) {
+                    error("Risposta HTML ricevuta al posto del file APK")
+                }
+                val body = resp.body ?: error("Risposta vuota dal server")
+                val totalBytes = body.contentLength().takeIf { it > 0L } ?: expectedTotalBytes
+                var downloaded = 0L
+                val buf = ByteArray(32 * 1024)
+                var lastReportBytes = 0L
+                FileOutputStream(destPartFile).use { out ->
+                    body.byteStream().use { input ->
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            downloaded += read
+                            if (downloaded - lastReportBytes >= 131_072L) {
+                                lastReportBytes = downloaded
+                                val pct = if (totalBytes > 0L) {
+                                    (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0.02f, 0.98f)
+                                } else 0.35f
+                                onProgress(pct, downloaded, totalBytes, "Download aggiornamento in corso...")
+                            }
+                        }
+                    }
+                }
+                val finalTotal = if (totalBytes > 0L) totalBytes else downloaded
+                onProgress(0.98f, downloaded, finalTotal, "Verifica pacchetto APK...")
+                destPartFile
+            }
+        }
+    }
+
+    private fun discoverRepoPartUrls(versionName: String, currentVersion: String): List<String> {
+        val cleanVer = normalizeVersionTag(versionName)
+        if (cleanVer.isBlank()) return emptyList()
+        for (branch in listOf("main", "master")) {
+            val parts = mutableListOf<String>()
+            for (idx in 1..15) {
+                val partUrl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$branch/releases/parts/WayStone39-v$cleanVer.apk.p%02d".format(Locale.US, idx)
+                val (ok, _) = isRemoteBinaryReachable(partUrl, currentVersion)
+                if (!ok) break
+                parts += partUrl
+            }
+            if (parts.isNotEmpty()) return parts
+        }
+        return emptyList()
+    }
+
+    private fun downloadSplitPartsToTemp(
+        partUrls: List<String>,
+        destPartFile: File,
+        expectedTotalBytes: Long,
+        currentVersion: String,
+        onProgress: (Float, Long, Long, String) -> Unit
+    ): Result<File> {
+        return runCatching {
+            var downloaded = 0L
+            var lastReportBytes = 0L
+            val buf = ByteArray(32 * 1024)
+            FileOutputStream(destPartFile).use { out ->
+                partUrls.forEachIndexed { idx, partUrl ->
+                    val partNum = idx + 1
+                    val req = Request.Builder()
+                        .url(partUrl)
+                        .cacheControl(CacheControl.FORCE_NETWORK)
+                        .header("User-Agent", "WayStone39/$currentVersion (Android)")
+                        .build()
+                    AppNetwork.downloadClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            error("Parte $partNum/${partUrls.size} non trovata (HTTP ${resp.code})")
+                        }
+                        val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                        if ("text/html" in contentType) {
+                            error("Parte $partNum non valida (HTML)")
+                        }
+                        val body = resp.body ?: error("Corpo vuoto su parte $partNum")
+                        body.byteStream().use { input ->
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                out.write(buf, 0, read)
+                                downloaded += read
+                                if (downloaded - lastReportBytes >= 131_072L) {
+                                    lastReportBytes = downloaded
+                                    val pct = if (expectedTotalBytes > 0L) {
+                                        (downloaded.toFloat() / expectedTotalBytes.toFloat()).coerceIn(0.02f, 0.98f)
+                                    } else {
+                                        ((idx.toFloat() + 0.5f) / partUrls.size.toFloat()).coerceIn(0.05f, 0.98f)
+                                    }
+                                    onProgress(
+                                        pct,
+                                        downloaded,
+                                        expectedTotalBytes,
+                                        "Download pacchetto (parte $partNum/${partUrls.size})..."
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val finalTotal = if (expectedTotalBytes > 0L) expectedTotalBytes else downloaded
+            onProgress(0.98f, downloaded, finalTotal, "Verifica pacchetto APK...")
+            destPartFile
+        }
     }
 
     fun openReleaseInBrowser(context: Context, release: GitHubReleaseInfo? = null): Boolean {

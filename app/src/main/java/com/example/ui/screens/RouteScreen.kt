@@ -152,6 +152,7 @@ fun RouteScreen(
     val hasPersonalApiKey by viewModel.hasPersonalApiKey.collectAsStateWithLifecycle()
     val learnedAddresses by viewModel.learnedAddresses.collectAsStateWithLifecycle()
     val isRecheckingAi by viewModel.isRecheckingAi.collectAsStateWithLifecycle()
+    val recheckingStopId by viewModel.recheckingStopId.collectAsStateWithLifecycle()
     val aiRecheckProgress by viewModel.aiRecheckProgress.collectAsStateWithLifecycle()
     val isOptimizingRoute by viewModel.isOptimizingRoute.collectAsStateWithLifecycle()
 
@@ -834,6 +835,7 @@ fun RouteScreen(
                             },
                             preferredNavEngine = prefs.preferredNavEngine,
                             isRecheckingAi = isRecheckingAi,
+                            isThisStopRechecking = isRecheckingAi && recheckingStopId == item.stop.id,
                             onToggleAiRecheckFlag = {
                                 sfx.playSfx(WayStoneSfx.SOFT_POP)
                                 viewModel.toggleStopAiRecheckFlag(item.stop)
@@ -1918,6 +1920,7 @@ private fun StopChecklistCard(
     isSelectedStop: Boolean,
     preferredNavEngine: String,
     isRecheckingAi: Boolean,
+    isThisStopRechecking: Boolean,
     onSelectStop: (() -> Unit)?,
     onToggleDelivered: () -> Unit,
     onToggleParcelTrunk: (ScannedParcelEntity) -> Unit,
@@ -2218,9 +2221,22 @@ private fun StopChecklistCard(
                         .heightIn(min = 48.dp)
                         .testTag("recheck_stop_ai_button_${stop.id}")
                 ) {
-                    Icon(AppIcons.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                    if (isThisStopRechecking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(AppIcons.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                    }
                     Spacer(Modifier.width(4.dp))
-                    Text("2° AI", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, softWrap = false, maxLines = 1)
+                    Text(
+                        text = if (isThisStopRechecking) "2° AI..." else "2° AI",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        softWrap = false,
+                        maxLines = 1
+                    )
                 }
             }
 

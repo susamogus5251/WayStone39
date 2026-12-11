@@ -55,9 +55,9 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun appVersion_isBumpedTo1_4_5_2() {
-        assertEquals("1.4.5.2", BuildConfig.VERSION_NAME)
-        assertEquals(12, BuildConfig.VERSION_CODE)
+    fun appVersion_isBumpedTo1_4_5_4() {
+        assertEquals("1.4.5.4", BuildConfig.VERSION_NAME)
+        assertEquals(14, BuildConfig.VERSION_CODE)
     }
 
     @Test
@@ -176,7 +176,7 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun playProtectCompliance_manifestOmitsRequestInstallPackagesAndCleansStaleUpdates() {
+    fun inAppUpdater_manifestDeclaresInstallPermissionAndValidatesApkHelpers() {
         val appContext: Context = RuntimeEnvironment.getApplication()
         @Suppress("DEPRECATION")
         val pkgInfo = appContext.packageManager.getPackageInfo(
@@ -184,11 +184,11 @@ class UpdateAndAuthTest {
             PackageManager.GET_PERMISSIONS
         )
         val declared = pkgInfo.requestedPermissions?.toList().orEmpty()
-        assertFalse(declared.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES))
+        assertTrue(declared.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES))
         assertFalse(declared.contains(Manifest.permission.SYSTEM_ALERT_WINDOW))
         assertFalse(declared.contains(Manifest.permission.FOREGROUND_SERVICE))
 
-        val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
+        val updatesDir = GitHubUpdateManager.updatesDir(appContext)
         val staleApk = File(updatesDir, "WayStone39-1.0.apk").apply { writeText("stale") }
         val stalePart = File(updatesDir, "WayStone39-1.1.apk.part").apply { writeText("part") }
         assertTrue(staleApk.exists())
@@ -197,6 +197,43 @@ class UpdateAndAuthTest {
         GitHubUpdateManager.cleanupStaleDownloadedApks(appContext, currentVersion = BuildConfig.VERSION_NAME)
         assertFalse(staleApk.exists())
         assertFalse(stalePart.exists())
+
+        val candidateRelease = GitHubUpdateManager.parseVersionJsonInfo(
+            """
+            {
+              "versionName": "1.5.0",
+              "versionCode": 99,
+              "apkUrl": "releases/WayStone39-v1.5.0.apk"
+            }
+            """.trimIndent(),
+            branch = "main"
+        )!!
+        val resolvedApk = GitHubUpdateManager.resolveApkCacheFile(appContext, candidateRelease)
+        assertEquals("WayStone39-v1.5.0.apk", resolvedApk.name)
+        assertEquals(updatesDir.absolutePath, resolvedApk.parentFile?.absolutePath)
+
+        // Small text file is rejected as invalid APK; >=64KB ZIP magic passes structural check
+        resolvedApk.writeText("not-an-apk")
+        assertFalse(GitHubUpdateManager.isValidApkFile(resolvedApk))
+
+        val validStub = ByteArray(70 * 1024)
+        validStub[0] = 0x50
+        validStub[1] = 0x4B
+        validStub[2] = 0x03
+        validStub[3] = 0x04
+        resolvedApk.writeBytes(validStub)
+        assertTrue(GitHubUpdateManager.isValidApkFile(resolvedApk))
+        assertEquals(64, GitHubUpdateManager.sha256Hex(resolvedApk).length)
+
+        val installIntent = GitHubUpdateManager.buildInstallApkIntent(appContext, resolvedApk)
+        assertEquals(android.content.Intent.ACTION_VIEW, installIntent.action)
+        assertEquals("application/vnd.android.package-archive", installIntent.type)
+        assertEquals("${appContext.packageName}.fileprovider", installIntent.data?.authority)
+
+        val permIntent = GitHubUpdateManager.buildInstallPermissionIntent(appContext)
+        assertEquals(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, permIntent.action)
+
+        resolvedApk.delete()
     }
 
     @Test

@@ -1,12 +1,17 @@
-{
-  "versionName": "1.4.5.2",
-  "versionCode": 12,
-  "tagName": "v1.4.5.2",
-  "title": "WayStone39 v1.4.5.2",
-  "notes": "Aggiornamento WayStone39 v1.4.5.2: mini-finestra PiP senza permesso Mostra sopra altre app.",
-  "apkUrl": "releases/WayStone39-v1.4.5.2.apk",
-  "apkParts": [],
-  "releaseUrl": "https://github.com/susamogus5251/WayStone39",
-  "apkSizeBytes": 0,
-  "apkSha256": ""
-}
+  {
+    "versionName": "1.4.5.4",
+    "versionCode": 14,
+    "tagName": "v1.4.5.4",
+    "title": "WayStone39 v1.4.5.4",
+    "notes": "Nuova versione WayStone39 v1.4.5.4 disponibile su GitHub Releases.",
+    "apkUrl": "releases/WayStone39-v1.4.5.4.apk",
+    "apkParts": [
+      "releases/parts/WayStone39-v1.4.5.4.apk.p01",
+"releases/parts/WayStone39-v1.4.5.4.apk.p02",
+"releases/parts/WayStone39-v1.4.5.4.apk.p03",
+"releases/parts/WayStone39-v1.4.5.4.apk.p04"
+    ],
+    "releaseUrl": "https://github.com/susamogus5251/WayStone39",
+    "apkSizeBytes": 48688616,
+    "apkSha256": "df9c7781b1e4f14f879c84c32d3b3bdda064fee1497c0d748d1bf7d57b8f1f0d"
+  }

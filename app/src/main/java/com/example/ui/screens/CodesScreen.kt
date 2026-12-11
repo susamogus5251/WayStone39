@@ -40,6 +40,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
@@ -125,6 +126,7 @@ fun CodesScreen(
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
     val isRecheckingAi by viewModel.isRecheckingAi.collectAsStateWithLifecycle()
+    val recheckingParcelId by viewModel.recheckingParcelId.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(CodesFilter.ALL) }
@@ -449,6 +451,7 @@ fun CodesScreen(
                         onEdit = { editingParcel = parcel },
                         onInspectImage = { inspectingParcel = parcel },
                         isRecheckingAi = isRecheckingAi,
+                        isThisParcelRechecking = isRecheckingAi && recheckingParcelId == parcel.id,
                         onRetryWithAi = {
                             sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
                             viewModel.retryParcelWithAi(parcel)
@@ -496,6 +499,7 @@ fun CodesScreen(
                         onEdit = { editingParcel = parcel },
                         onInspectImage = { inspectingParcel = parcel },
                         isRecheckingAi = isRecheckingAi,
+                        isThisParcelRechecking = isRecheckingAi && recheckingParcelId == parcel.id,
                         onRetryWithAi = {
                             sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
                             viewModel.retryParcelWithAi(parcel)
@@ -637,6 +641,7 @@ private fun SavedParcelRowCard(
     showCheckbox: Boolean,
     isSelected: Boolean,
     isRecheckingAi: Boolean,
+    isThisParcelRechecking: Boolean,
     onToggleSelect: () -> Unit,
     onToggleTrunk: () -> Unit,
     onChangeType: (String) -> Unit,
@@ -781,30 +786,42 @@ private fun SavedParcelRowCard(
                         label = { Text("Baule", fontSize = 11.sp, softWrap = false) }
                     )
                 }
+            }
 
-                if (parcel.scanImagePath.isNotBlank() || isMissingAddress) {
-                    FilledTonalButton(
-                        onClick = onRetryWithAi,
-                        enabled = !isRecheckingAi,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        colors = if (isMissingAddress) {
-                            ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                            )
-                        } else {
-                            ButtonDefaults.filledTonalButtonColors()
-                        },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("retry_parcel_ai_button_${parcel.id}")
-                    ) {
-                        Icon(AppIcons.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("2° AI", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, softWrap = false, maxLines = 1)
-                    }
+            FilledTonalButton(
+                onClick = onRetryWithAi,
+                enabled = !isRecheckingAi,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                colors = if (isMissingAddress) {
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                    )
+                } else {
+                    ButtonDefaults.filledTonalButtonColors()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("retry_parcel_ai_button_${parcel.id}")
+            ) {
+                if (isThisParcelRechecking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(AppIcons.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                 }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (isThisParcelRechecking) "2° tentativo AI in corso..." else "2° tentativo AI su questo codice",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    softWrap = false,
+                    maxLines = 1
+                )
             }
         }
     }

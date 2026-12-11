@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.waystone39.k7m2x9"
     minSdk = 24
     targetSdk = 36
-    versionCode = 12
-    versionName = "1.4.5.2"
+    versionCode = 14
+    versionName = "1.4.5.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
