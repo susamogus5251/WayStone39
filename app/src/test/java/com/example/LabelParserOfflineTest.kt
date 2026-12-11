@@ -387,4 +387,83 @@ class LabelParserOfflineTest {
         assertEquals("Giulia Rossi", res.recipientName)
         assertEquals("", res.code39)
     }
+
+    @Test
+    fun `header-only corporate sender above unlabelled recipient does not swallow recipient address`() {
+        val raw = """
+            MITTENTE: Amazon EU S.r.l.
+            *8800112233445*
+            Giulia Bianchi
+            Via Garibaldi 42
+            10122 Torino TO
+            Tel: 347 1234567
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("8800112233445", res.code39)
+        assertEquals("Via Garibaldi 42, 10122 Torino TO", res.address)
+        assertEquals("Giulia Bianchi", res.recipientName)
+        assertEquals("347 1234567", res.phoneNumber)
+
+        // Same case even without barcode divider or blank lines
+        val noDivider = """
+            MITTENTE:
+            Amazon EU S.r.l.
+            Mario Rossi
+            Via Roma 10
+            10121 Torino TO
+        """.trimIndent()
+        val res2 = aiService.parseTextOffline(noDivider)
+        assertEquals("Via Roma 10, 10121 Torino TO", res2.address)
+        assertEquals("Mario Rossi", res2.recipientName)
+    }
+
+    @Test
+    fun `split cap and city lines and trailing city-before-cap phone clutter still parse full address`() {
+        val splitCapFirst = """
+            Elena Conti
+            Via Po 15
+            10124
+            Torino TO
+        """.trimIndent()
+        assertEquals("Via Po 15, 10124 Torino TO", aiService.parseTextOffline(splitCapFirst).address)
+
+        val splitCityFirst = """
+            Marco Verdi
+            Corso Francia 200
+            Torino (TO)
+            10145
+        """.trimIndent()
+        assertEquals("Corso Francia 200, 10145 Torino (TO)", aiService.parseTextOffline(splitCityFirst).address)
+
+        val trailingPhoneAfterCityCap = """
+            Luca Neri
+            Via Lagrange 8
+            Torino (TO) 10123 - Tel: 333 1234567
+        """.trimIndent()
+        val res3 = aiService.parseTextOffline(trailingPhoneAfterCityCap)
+        assertEquals("Via Lagrange 8, 10123 Torino (TO)", res3.address)
+        assertEquals("333 1234567", res3.phoneNumber)
+    }
+
+    @Test
+    fun `sole commercial recipient with Srl and implicit street with scala interno keep address`() {
+        val srlRecipient = """
+            Studio Beta S.r.l.
+            Via Roma 10
+            10121 Torino TO
+            011 9988776
+        """.trimIndent()
+        val res = aiService.parseTextOffline(srlRecipient)
+        assertEquals("Via Roma 10, 10121 Torino TO", res.address)
+
+        val implicitWithScala = """
+            Francesca Neri
+            Garibaldi 18 scala B int 4
+            10122 Torino TO
+        """.trimIndent()
+        val res2 = aiService.parseTextOffline(implicitWithScala)
+        assertEquals("Garibaldi 18 scala B int 4, 10122 Torino TO", res2.address)
+        assertEquals("Francesca Neri", res2.recipientName)
+    }
 }

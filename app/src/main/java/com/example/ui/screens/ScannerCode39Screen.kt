@@ -135,6 +135,7 @@ import com.example.ai.LiveCameraHighlight
 import com.example.ai.LiveDetectionKind
 import com.example.ai.WayStoneAiService
 import com.example.data.local.DeliveryStopEntity
+import com.example.data.local.WayStoneRepository
 import com.example.ui.BatchCropSpec
 import com.example.ui.WayStoneViewModel
 import com.example.ui.components.AppIcons
@@ -181,6 +182,9 @@ private fun resolveSafePhotoPickerMaxItems(): Int {
 fun ScannerCode39Screen(
     viewModel: WayStoneViewModel,
     onEditorVisibilityChanged: (Boolean) -> Unit = {},
+    onNavigateToCodes: () -> Unit = {},
+    onNavigateToRoute: () -> Unit = {},
+    handlePendingContactLocally: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -188,6 +192,7 @@ fun ScannerCode39Screen(
     val scope = rememberCoroutineScope()
     val activeScanResult by viewModel.activeScanResult.collectAsStateWithLifecycle()
     val draft by viewModel.scannerDraft.collectAsStateWithLifecycle()
+    val allParcels by viewModel.allParcels.collectAsStateWithLifecycle()
     val batchQueueCount by viewModel.batchQueueCount.collectAsStateWithLifecycle()
     val batchProgress by viewModel.batchProgress.collectAsStateWithLifecycle()
     val pendingContact by viewModel.pendingContactSuggestion.collectAsStateWithLifecycle()
@@ -195,6 +200,13 @@ fun ScannerCode39Screen(
     val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
     val isUserSignedIn by viewModel.isUserSignedIn.collectAsStateWithLifecycle()
     val isRecheckingAi by viewModel.isRecheckingAi.collectAsStateWithLifecycle()
+
+    val todayKey = remember { WayStoneRepository.todayKey() }
+    val todayParcels = remember(allParcels, todayKey) {
+        allParcels.filter { it.dayKey == todayKey }
+    }
+    val todayCount = todayParcels.size
+    val latestTodayParcel = todayParcels.firstOrNull()
 
     var showCameraBatch by remember { mutableStateOf(false) }
     var galleryCropQueue by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
@@ -287,6 +299,71 @@ fun ScannerCode39Screen(
                         softWrap = false,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+        }
+
+        // Direct Shortcut Bar -> Tab Codici (always clear and 1-tap away)
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable {
+                        sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                        onNavigateToCodes()
+                    }
+                    .testTag("scanner_go_to_codes_button")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    WayStoneArtIcon(
+                        icon = WayStoneIcon.CODICI,
+                        contentDescription = "Vai alla tab Codici",
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (todayCount > 0) "Codici salvati oggi: $todayCount" else "Vai alla tab Codici",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (latestTodayParcel != null) {
+                                "Ultimo: ${latestTodayParcel.code39} • ${latestTodayParcel.parcelName}"
+                            } else {
+                                "Tocca qui per aprire i codici e le etichette scansionate"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondary,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = "Apri Codici →",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondary,
+                            softWrap = false,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
         }
@@ -501,11 +578,51 @@ fun ScannerCode39Screen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Scatta o seleziona dalla galleria (fino a 200 foto): ogni scansione viene salvata subito nei Codici di oggi.",
+                            text = if (todayCount > 0) {
+                                "Hai $todayCount codici salvati oggi. Apri la tab Codici per gestirli o avviare il 2° tentativo AI."
+                            } else {
+                                "Scatta o seleziona dalla galleria (fino a 200 foto): ogni scansione viene salvata subito nei Codici di oggi."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
+                        if (todayCount > 0) {
+                            Spacer(Modifier.height(14.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Button(
+                                    onClick = {
+                                        sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                        onNavigateToCodes()
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1.2f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("scanner_empty_go_to_codes_button")
+                                ) {
+                                    Text("Apri Codici ($todayCount)", fontWeight = FontWeight.Bold, softWrap = false, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                        onNavigateToRoute()
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(0.9f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("scanner_empty_go_to_route_button")
+                                ) {
+                                    Text("Apri Giro", softWrap = false, maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -924,6 +1041,20 @@ fun ScannerCode39Screen(
                             }
                         }
 
+                    }
+                }
+            }
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                             Switch(
                                 checked = draft.addToActiveRoute,
@@ -942,6 +1073,7 @@ fun ScannerCode39Screen(
                                 } else {
                                     viewModel.saveCurrentScannerDraft()
                                     sfx.playSfx(WayStoneSfx.DELIVERY_DING)
+                                    onNavigateToCodes()
                                 }
                             },
                             shape = RoundedCornerShape(14.dp),
@@ -955,7 +1087,7 @@ fun ScannerCode39Screen(
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = if (draft.savedParcelId != null) {
-                                    if (draft.addToActiveRoute) "Conferma e aggiungi al giro" else "Conferma e chiudi"
+                                    if (draft.addToActiveRoute) "Conferma e vai ai Codici" else "Salva e vai ai Codici"
                                 } else {
                                     "Salva Codice CODE39"
                                 },
@@ -1024,25 +1156,27 @@ fun ScannerCode39Screen(
         )
     }
 
-    pendingContact?.let { suggestion ->
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissContactSuggestion() },
-            title = { Text("Salvare in Rubrica?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Numero rilevato durante la scansione:")
-                    Text("Nome: ${suggestion.name}", fontWeight = FontWeight.SemiBold)
-                    Text("Telefono: ${suggestion.phoneNumber}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    if (suggestion.address.isNotBlank()) Text("Indirizzo: ${suggestion.address}")
+    if (handlePendingContactLocally) {
+        pendingContact?.let { suggestion ->
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissContactSuggestion() },
+                title = { Text("Salvare in Rubrica?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Numero rilevato durante la scansione:")
+                        Text("Nome: ${suggestion.name}", fontWeight = FontWeight.SemiBold)
+                        Text("Telefono: ${suggestion.phoneNumber}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        if (suggestion.address.isNotBlank()) Text("Indirizzo: ${suggestion.address}")
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { viewModel.confirmSaveContactSuggestion() }) { Text("Salva in Rubrica") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissContactSuggestion() }) { Text("No, solo codice") }
                 }
-            },
-            confirmButton = {
-                Button(onClick = { viewModel.confirmSaveContactSuggestion() }) { Text("Salva in Rubrica") }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.dismissContactSuggestion() }) { Text("No, solo codice") }
-            }
-        )
+            )
+        }
     }
 
     if (showDraftImageInspector && draft.scanImagePath.isNotBlank()) {
@@ -1906,10 +2040,11 @@ private fun MultiImageCropQueueDialog(
     var sqTop by remember(currentBitmap) { mutableFloatStateOf(0f) }
     var sqSide by remember(currentBitmap) { mutableFloatStateOf(0f) }
     var initializedForKey by remember(currentBitmap) { mutableStateOf(false) }
+    var hasUserAdjustedCrop by remember(currentBitmap) { mutableStateOf(false) }
 
     LaunchedEffect(imageRect, currentBitmap) {
         if (imageRect.width > 1f && imageRect.height > 1f && !initializedForKey) {
-            val initialSide = (min(imageRect.width, imageRect.height) * 0.78f).coerceAtLeast(
+            val initialSide = (min(imageRect.width, imageRect.height) * 0.94f).coerceAtLeast(
                 min(minSquareSidePx, min(imageRect.width, imageRect.height))
             )
             sqSide = initialSide
@@ -1920,7 +2055,7 @@ private fun MultiImageCropQueueDialog(
     }
 
     fun cropCurrentSquare(): Bitmap {
-        if (currentBitmap.isRecycled || imageRect.width <= 1f || imageRect.height <= 1f || sqSide <= 1f) {
+        if (currentBitmap.isRecycled || imageRect.width <= 1f || imageRect.height <= 1f || sqSide <= 1f || !hasUserAdjustedCrop) {
             return currentBitmap
         }
         val xFrac = ((sqLeft - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
@@ -2064,6 +2199,7 @@ private fun MultiImageCropQueueDialog(
                                     onDragCancel = { dragMode = CropDragMode.NONE },
                                     onDrag = { change, drag ->
                                         change.consume()
+                                        hasUserAdjustedCrop = true
                                         pointerPos += drag
                                         val targetCorner = pointerPos + grabOffset
                                         if (imageRect.width <= 1f || imageRect.height <= 1f) return@detectDragGestures
@@ -2240,7 +2376,12 @@ private fun MultiImageCropQueueDialog(
                                 .heightIn(min = 48.dp)
                                 .testTag("confirm_crop_button")
                         ) {
-                            Text("Analizza Ritaglio", softWrap = false, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (hasUserAdjustedCrop) "Analizza Ritaglio" else "Analizza foto intera",
+                                softWrap = false,
+                                maxLines = 1,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -2306,6 +2447,7 @@ private fun MultiUriBatchCropDialog(
     var sqTop by remember(currentUri) { mutableFloatStateOf(0f) }
     var sqSide by remember(currentUri) { mutableFloatStateOf(0f) }
     var initializedForKey by remember(currentUri) { mutableStateOf(false) }
+    var hasUserAdjustedCrop by remember(currentUri) { mutableStateOf(false) }
 
     LaunchedEffect(imageRect, currentUri, loadedBitmap) {
         if (loadedBitmap != null && !loadedBitmap!!.isRecycled && imageRect.width > 1f && imageRect.height > 1f && !initializedForKey) {
@@ -2316,8 +2458,9 @@ private fun MultiUriBatchCropDialog(
                 sqSide = (savedSpec.wFrac * imageRect.width).coerceAtLeast(
                     min(minSquareSidePx, min(imageRect.width, imageRect.height))
                 )
+                hasUserAdjustedCrop = true
             } else {
-                val initialSide = (min(imageRect.width, imageRect.height) * 0.78f).coerceAtLeast(
+                val initialSide = (min(imageRect.width, imageRect.height) * 0.94f).coerceAtLeast(
                     min(minSquareSidePx, min(imageRect.width, imageRect.height))
                 )
                 sqSide = initialSide
@@ -2469,6 +2612,7 @@ private fun MultiUriBatchCropDialog(
                                         onDragCancel = { dragMode = CropDragMode.NONE },
                                         onDrag = { change, drag ->
                                             change.consume()
+                                            hasUserAdjustedCrop = true
                                             pointerPos += drag
                                             val targetCorner = pointerPos + grabOffset
                                             if (imageRect.width <= 1f || imageRect.height <= 1f) return@detectDragGestures
@@ -2650,7 +2794,7 @@ private fun MultiUriBatchCropDialog(
                     }
                     Button(
                         onClick = {
-                            if (uris.size == 1 || cropSpecs.containsKey(safeIndex)) {
+                            if (hasUserAdjustedCrop || cropSpecs.containsKey(safeIndex)) {
                                 captureCurrentSpec()?.let { cropSpecs[safeIndex] = it }
                             }
                             onStartBatch(cropSpecs.toMap(), addToRoute)
@@ -2662,7 +2806,11 @@ private fun MultiUriBatchCropDialog(
                             .testTag("confirm_crop_button")
                     ) {
                         Text(
-                            text = if (uris.size > 1) "Analizza tutte (${uris.size})" else "Analizza Ritaglio",
+                            text = when {
+                                uris.size > 1 -> "Analizza tutte (${uris.size})"
+                                hasUserAdjustedCrop || cropSpecs.containsKey(safeIndex) -> "Analizza Ritaglio"
+                                else -> "Analizza foto intera"
+                            },
                             softWrap = false,
                             maxLines = 1,
                             fontWeight = FontWeight.Bold

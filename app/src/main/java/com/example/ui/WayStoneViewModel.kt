@@ -3090,7 +3090,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     var savedImagePath = ""
                     try {
                         bmp = withContext(Dispatchers.IO) {
-                            decodeBoundedBitmapForBatch(appContext, uri, cropSpecs[index], maxDim = 1280)
+                            decodeBoundedBitmapForBatch(appContext, uri, cropSpecs[index], maxDim = 1600)
                         }
                         if (bmp == null) {
                             failed++
@@ -3252,6 +3252,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
                 if (firstPhoneSuggestion != null) {
                     _pendingContactSuggestion.value = firstPhoneSuggestion
+                }
+                if (total > 1 && (processed + failed) > 0) {
+                    _selectedSection.value = NavSection.CODES
                 }
                 _actionState.value = if (failed > 0) {
                     AsyncActionState.Success("Scansione completata: $processed lette, $failed salvate con foto per correzione manuale.")
@@ -3556,6 +3559,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
                 if (firstPhoneSuggestion != null) {
                     _pendingContactSuggestion.value = firstPhoneSuggestion
+                }
+                if (total > 1 && (processed + failed) > 0) {
+                    _selectedSection.value = NavSection.CODES
                 }
                 _actionState.value = if (failed > 0) {
                     AsyncActionState.Success("Scansione completata: $processed lette, $failed salvate con foto per correzione manuale.")

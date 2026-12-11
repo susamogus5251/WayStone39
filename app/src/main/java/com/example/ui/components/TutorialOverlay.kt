@@ -122,9 +122,9 @@ enum class AppTutorial(
             ),
             TutorialSlide(
                 artIcon = WayStoneIcon.ONLINE,
-                title = "OCR Locale, AI Gemini e 2° tentativo automatico",
-                description = "Usa i due pulsanti centrali per scegliere \"OCR Locale\" (funziona sempre senza login e offline) oppure \"AI Gemini\". Attiva \"2° tentativo AI automatico\" sotto ai selettori per far riprovare automaticamente l'AI se l'OCR o la prima lettura AI non rilevano un indirizzo valido. Ogni foto resta allegata alla fermata e al codice.",
-                highlightChips = listOf("OCR Locale", "AI Gemini", "2° tentativo AI automatico")
+                title = "OCR Locale, AI Gemini e passaggio ai Codici",
+                description = "Usa i due pulsanti centrali per scegliere \"OCR Locale\" (funziona sempre senza login e offline) oppure \"AI Gemini\". Ogni scansione viene salvata subito nella tab \"Codici\": puoi aprirla dalla barra in alto, dal riquadro \"Apri Codici\" o al termine dell'editor/batch, dove trovi anche il tasto dedicato \"2° tentativo AI\" per singolo codice.",
+                highlightChips = listOf("OCR Locale", "AI Gemini", "Apri Codici")
             )
         )
     ),
@@ -135,8 +135,8 @@ enum class AppTutorial(
             TutorialSlide(
                 artIcon = WayStoneIcon.CODE_BTN,
                 title = "Verificare i campi, 2° tentativo AI e salvare",
-                description = "Controlla \"Codice CODE39 (13 caratteri)\" (tocca i chip gialli per correggere caratteri ambigui) e verifica \"Indirizzo destinatario\". Se manca o va migliorato, premi \"2° tentativo AI su etichetta\" (anche dentro \"Foto originale allegata\"), oppure \"Imposta manualmente su mappa\". Imposta \"Pacco\"/\"Racc.\" e \"Nel baule\", esporta con \"Salva PNG\" e premi \"Salva Codice CODE39\" (o \"Conferma e aggiungi al giro\").",
-                highlightChips = listOf("2° tentativo AI", "Foto originale allegata", "Conferma e aggiungi al giro")
+                description = "Controlla \"Codice CODE39 (13 caratteri)\" (tocca i chip gialli per correggere caratteri ambigui) e verifica \"Indirizzo destinatario\". Se manca o va migliorato, premi \"2° tentativo AI su etichetta\" (anche dentro \"Foto originale allegata\"), oppure \"Imposta manualmente su mappa\". Imposta \"Pacco\"/\"Racc.\" e \"Nel baule\", esporta con \"Salva PNG\" e premi \"Salva Codice CODE39\" (o \"Conferma e vai ai Codici\") per passare all'elenco.",
+                highlightChips = listOf("2° tentativo AI", "Foto originale allegata", "Conferma e vai ai Codici")
             )
         )
     ),

@@ -227,4 +227,38 @@ class AiRecheckWorkflowTest {
             }.getOrDefault(false)
         }
     }
+
+    @Test
+    fun scannerScreen_shortcutAndSaveButtonRouteUserToCodesTab() {
+        val vm = WayStoneViewModel(app)
+        var codesNavCount = 0
+        var routeNavCount = 0
+
+        vm.updateScannerDraft {
+            it.copy(
+                isEditorOpen = true,
+                code39 = "8800112233445",
+                addressName = "Via Garibaldi 42, 10122 Torino TO"
+            )
+        }
+
+        composeRule.setContent {
+            WayStoneTheme(darkTheme = false) {
+                ScannerCode39Screen(
+                    viewModel = vm,
+                    onNavigateToCodes = { codesNavCount++ },
+                    onNavigateToRoute = { routeNavCount++ }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("scanner_go_to_codes_button").assertExists().performClick()
+        assertEquals(1, codesNavCount)
+
+        composeRule.onNode(hasScrollAction())
+            .performScrollToNode(hasTestTag("save_code39_button"))
+        composeRule.onNodeWithTag("save_code39_button").performClick()
+        assertEquals(2, codesNavCount)
+        assertEquals(0, routeNavCount)
+    }
 }

@@ -48,6 +48,7 @@ import com.example.auth.signOutGoogleAccount
 import com.example.crash.WayStoneCrashReporter
 import com.example.data.local.LocalAiSession
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.WayStoneRepository
 import com.example.navigation.WayStoneOverlayCoordinator
 import com.example.notifications.WayStoneNotificationHelper
 import com.example.ui.ApiKeySetupStage
@@ -62,7 +63,9 @@ import com.example.ui.components.FloatingContextualTutorialCard
 import com.example.ui.components.LearnedArchiveDialog
 import com.example.ui.components.PersonalAiKeyDialog
 import com.example.ui.components.PipNavigationOverlayCard
+import com.example.ui.components.WayStoneArtIcon
 import com.example.ui.components.WayStoneDrawerContent
+import com.example.ui.components.WayStoneIcon
 import com.example.ui.components.WayStoneTopBar
 import com.example.ui.components.shouldShowTutorial
 import com.example.ui.screens.CodesScreen
@@ -79,15 +82,21 @@ import com.example.util.DeviceHelpers
 import com.example.util.LocalWayStoneSound
 import com.example.util.WayStoneSfx
 import com.example.util.WayStoneSoundController
+import com.example.util.playSfx
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -97,8 +106,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import com.example.ui.components.AppIcons
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -106,7 +118,12 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -416,6 +433,8 @@ fun WayStoneApp(
     val selectedSection by viewModel.selectedSection.collectAsStateWithLifecycle()
     val actionState by viewModel.actionState.collectAsStateWithLifecycle()
     val stopsWithParcels by viewModel.stopsWithParcels.collectAsStateWithLifecycle()
+    val allParcels by viewModel.allParcels.collectAsStateWithLifecycle()
+    val pendingContact by viewModel.pendingContactSuggestion.collectAsStateWithLifecycle()
     val activeScanResult by viewModel.activeScanResult.collectAsStateWithLifecycle()
     val isUserSignedIn by viewModel.isUserSignedIn.collectAsStateWithLifecycle()
     val currentUserEmail by viewModel.currentUserEmail.collectAsStateWithLifecycle()
@@ -430,6 +449,11 @@ fun WayStoneApp(
     val learnedAddresses by viewModel.learnedAddresses.collectAsStateWithLifecycle()
     val showLearnedArchiveDialog by viewModel.showLearnedArchiveDialog.collectAsStateWithLifecycle()
     val lastArchiveMergeResult by viewModel.lastArchiveMergeResult.collectAsStateWithLifecycle()
+
+    val todayKey = remember { WayStoneRepository.todayKey() }
+    val todayCodesCount = remember(allParcels, todayKey) {
+        allParcels.count { it.dayKey == todayKey }
+    }
 
     LaunchedEffect(selectedSection) {
         WayStoneCrashReporter.recordScreen(selectedSection.name)
@@ -785,9 +809,25 @@ fun WayStoneApp(
                                 )
                             }
                     ) {
+                        WayStoneQuickNavBar(
+                            selectedSection = selectedSection,
+                            pendingStopsCount = pendingStops.size,
+                            todayCodesCount = todayCodesCount,
+                            onSelectSection = { section -> viewModel.selectSection(section) }
+                        )
+
                         AnimatedVisibility(visible = actionState !is AsyncActionState.Idle) {
                             ActionStatusBanner(
                                 state = actionState,
+                                actionLabel = if (selectedSection == NavSection.SCANNER && actionState is AsyncActionState.Success) {
+                                    "Apri Codici"
+                                } else null,
+                                onAction = if (selectedSection == NavSection.SCANNER && actionState is AsyncActionState.Success) {
+                                    {
+                                        viewModel.clearActionState()
+                                        viewModel.selectSection(NavSection.CODES)
+                                    }
+                                } else null,
                                 onDismiss = { viewModel.clearActionState() }
                             )
                         }
@@ -806,7 +846,10 @@ fun WayStoneApp(
                                         )
                                         NavSection.SCANNER -> ScannerCode39Screen(
                                             viewModel = viewModel,
-                                            onEditorVisibilityChanged = { scannerEditorOpen = it }
+                                            onEditorVisibilityChanged = { scannerEditorOpen = it },
+                                            onNavigateToCodes = { viewModel.selectSection(NavSection.CODES) },
+                                            onNavigateToRoute = { viewModel.selectSection(NavSection.ROUTE) },
+                                            handlePendingContactLocally = false
                                         )
                                         NavSection.CODES -> CodesScreen(
                                             viewModel = viewModel,
@@ -908,11 +951,129 @@ fun WayStoneApp(
             )
         }
     }
+
+    pendingContact?.let { suggestion ->
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissContactSuggestion() },
+                title = { Text("Salvare in Rubrica?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Numero rilevato durante la scansione:")
+                        Text("Nome: ${suggestion.name}", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Telefono: ${suggestion.phoneNumber}",
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (suggestion.address.isNotBlank()) Text("Indirizzo: ${suggestion.address}")
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { viewModel.confirmSaveContactSuggestion() }) { Text("Salva in Rubrica") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissContactSuggestion() }) { Text("No, solo codice") }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun WayStoneQuickNavBar(
+    selectedSection: NavSection,
+    pendingStopsCount: Int,
+    todayCodesCount: Int,
+    onSelectSection: (NavSection) -> Unit
+) {
+    val sfx = LocalWayStoneSound.current
+    val items = listOf(
+        Triple(
+            NavSection.ROUTE,
+            if (pendingStopsCount > 0) "Giro ($pendingStopsCount)" else "Giro",
+            WayStoneIcon.GIRO
+        ),
+        Triple(NavSection.SCANNER, "Scansione", WayStoneIcon.SCANSIONE),
+        Triple(
+            NavSection.CODES,
+            if (todayCodesCount > 0) "Codici ($todayCodesCount)" else "Codici",
+            WayStoneIcon.CODICI
+        )
+    )
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Column {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                items.forEach { (section, label, icon) ->
+                    val selected = selectedSection == section
+                    Surface(
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                if (!selected) {
+                                    sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                    onSelectSection(section)
+                                }
+                            }
+                            .testTag("quick_nav_${section.name.lowercase()}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                        ) {
+                            WayStoneArtIcon(
+                                icon = icon,
+                                contentDescription = label,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+        }
+    }
 }
 
 @Composable
 private fun ActionStatusBanner(
     state: AsyncActionState,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val (bg, fg) = when (state) {
@@ -967,6 +1128,22 @@ private fun ActionStatusBanner(
                 color = fg,
                 modifier = Modifier.weight(1f)
             )
+            if (actionLabel != null && onAction != null && state is AsyncActionState.Success) {
+                TextButton(
+                    onClick = onAction,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("banner_go_to_codes_button")
+                ) {
+                    Text(
+                        text = actionLabel,
+                        fontWeight = FontWeight.Bold,
+                        color = fg,
+                        softWrap = false
+                    )
+                }
+            }
             if (state !is AsyncActionState.Loading) {
                 IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                     Icon(

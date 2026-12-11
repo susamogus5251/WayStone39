@@ -1,14 +1,14 @@
 {
-  "versionName": "1.4.5.7",
-  "versionCode": 17,
-  "tagName": "v1.4.5.7",
-  "title": "WayStone39 v1.4.5.7",
-  "notes": "Thinking mode AI riservato esclusivamente al 2° tentativo per singolo codice e OCR offline potenziato ad alta precisione.",
-  "apkUrl": "https://github.com/susamogus5251/WayStone39/releases/download/v1.4.5.7/WayStone39-v1.4.5.7.apk",
+  "versionName": "1.4.5.8",
+  "versionCode": 18,
+  "tagName": "v1.4.5.8",
+  "title": "WayStone39 v1.4.5.8",
+  "notes": "Fix riconoscimento indirizzi in OCR locale e AI Gemini, ritaglio foto intera di default e passaggio diretto da Scansione a Codici.",
+  "apkUrl": "https://github.com/susamogus5251/WayStone39/releases/download/v1.4.5.8/WayStone39-v1.4.5.8.apk",
   "fallbackApkUrls": [
-    "https://github.com/susamogus5251/WayStone39/releases/download/v1.4.5.7/WayStone39-v1.4.5.7-release.apk",
+    "https://github.com/susamogus5251/WayStone39/releases/download/v1.4.5.8/WayStone39-v1.4.5.8-release.apk",
     "https://github.com/susamogus5251/WayStone39/releases/latest/download/WayStone39-latest.apk"
   ],
   "apkParts": [],
-  "releaseUrl": "https://github.com/susamogus5251/WayStone39/releases/tag/v1.4.5.7"
+  "releaseUrl": "https://github.com/susamogus5251/WayStone39/releases/tag/v1.4.5.8"
 }
