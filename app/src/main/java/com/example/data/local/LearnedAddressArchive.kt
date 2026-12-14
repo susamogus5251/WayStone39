@@ -85,6 +85,14 @@ object AddressNormalizer {
             .trim()
     }
 
+    fun stripCivicSuffixFromKey(normalizedKey: String): String {
+        if (normalizedKey.isBlank()) return ""
+        return normalizedKey
+            .replace(Regex("(?i)(\\b\\d{1,4})\\s*(?:/\\s*[a-z]{1,2}|\\s+(?:bis|ter|rosso|nero))\\b"), "$1")
+            .replace(multiSpaceRegex, " ")
+            .trim()
+    }
+
     fun cleanDisplayAddress(rawAddress: String): String {
         return rawAddress.replace(multiSpaceRegex, " ").trim()
     }

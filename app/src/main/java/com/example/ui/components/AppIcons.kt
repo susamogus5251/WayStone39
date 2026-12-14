@@ -763,4 +763,22 @@ object AppIcons {
             curveTo(18.01f, 19.86f, 21f, 16.28f, 21f, 12f); curveTo(21f, 7.72f, 18.01f, 4.14f, 14f, 3.23f); close()
         }
     }
+
+    val Flag: ImageVector by lazy {
+        icon("Flag") {
+            moveTo(14.4f, 6f); lineTo(14f, 4f); horizontalLineTo(5f); verticalLineTo(21f); horizontalLineTo(7f)
+            verticalLineTo(14f); horizontalLineTo(12.6f); lineTo(13f, 16f); horizontalLineTo(20f); verticalLineTo(6f)
+            horizontalLineTo(14.4f); close()
+        }
+    }
+
+    val OutlinedFlag: ImageVector by lazy {
+        icon("OutlinedFlag") {
+            moveTo(14f, 6f); lineTo(13.6f, 4f); horizontalLineTo(5f); verticalLineTo(21f); horizontalLineTo(7f)
+            verticalLineTo(14f); horizontalLineTo(12.4f); lineTo(12.8f, 16f); horizontalLineTo(20f); verticalLineTo(6f)
+            horizontalLineTo(14f); close()
+            moveTo(18f, 14f); horizontalLineTo(14.4f); lineTo(14f, 12f); horizontalLineTo(7f); verticalLineTo(6f)
+            horizontalLineTo(12.2f); lineTo(12.6f, 8f); horizontalLineTo(18f); verticalLineTo(14f); close()
+        }
+    }
 }

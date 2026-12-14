@@ -1,10 +1,9 @@
 package com.example
 
-import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.pm.PackageManager
+import android.content.Intent
 import com.example.auth.findActivity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.UserPreferences
@@ -29,6 +28,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.security.MessageDigest
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
@@ -55,67 +55,9 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun appVersion_isBumpedTo1_4_5_8() {
-        assertEquals("1.4.5.8", BuildConfig.VERSION_NAME)
-        assertEquals(18, BuildConfig.VERSION_CODE)
-    }
-
-    @Test
-    fun geminiModels_reserveThinkingModeForSecondAttemptOnly() {
-        assertEquals("gemini-3.5-flash", com.example.ai.GEMINI_PRIMARY_MODEL)
-        assertEquals("gemini-3.5-flash-lite", com.example.ai.GEMINI_FALLBACK_MODEL)
-        assertEquals("MINIMAL", com.example.ai.WayStoneAiService.thinkingLevelForBudget(0))
-        assertEquals("LOW", com.example.ai.WayStoneAiService.thinkingLevelForBudget(256))
-        assertEquals("MEDIUM", com.example.ai.WayStoneAiService.thinkingLevelForBudget(512))
-        assertEquals("HIGH", com.example.ai.WayStoneAiService.thinkingLevelForBudget(1024))
-
-        // Pass-1 label scan & geocoding must disable thinking mode ("MINIMAL")
-        val firstPassMode = com.example.ai.WayStoneAiService.AiCallMode.FIRST_PASS_LABEL_SCAN
-        assertFalse(firstPassMode.useThinkingMode)
-        assertEquals("MINIMAL", firstPassMode.primaryThinkingLevel)
-        assertEquals("MINIMAL", firstPassMode.fallbackThinkingLevel)
-
-        val firstPassCfg = com.example.ai.WayStoneAiService.buildGeminiGenerationConfigJson(
-            maxOutputTokens = firstPassMode.maxOutputTokens,
-            useThinkingMode = firstPassMode.useThinkingMode,
-            thinkingLevel = firstPassMode.primaryThinkingLevel
-        )
-        assertEquals("MINIMAL", firstPassCfg.getJSONObject("thinkingConfig").getString("thinkingLevel"))
-        assertEquals("application/json", firstPassCfg.getString("responseMimeType"))
-        assertEquals(1024, firstPassCfg.getInt("maxOutputTokens"))
-
-        val geocodeMode = com.example.ai.WayStoneAiService.AiCallMode.GEOCODE_FALLBACK
-        assertFalse(geocodeMode.useThinkingMode)
-        assertEquals("gemini-3.5-flash-lite", geocodeMode.primaryModel)
-        assertEquals("MINIMAL", geocodeMode.primaryThinkingLevel)
-        assertEquals("MINIMAL", geocodeMode.fallbackThinkingLevel)
-
-        // Only 2nd-attempt recheck enables active thinking mode, with sufficient token headroom
-        val recheckImgMode = com.example.ai.WayStoneAiService.AiCallMode.SECOND_ATTEMPT_RECHECK_IMAGE
-        assertTrue(recheckImgMode.useThinkingMode)
-        assertEquals("HIGH", recheckImgMode.primaryThinkingLevel)
-        assertEquals("MEDIUM", recheckImgMode.fallbackThinkingLevel)
-        assertTrue(recheckImgMode.maxOutputTokens >= 4096)
-
-        val recheckImgCfg = com.example.ai.WayStoneAiService.buildGeminiGenerationConfigJson(
-            maxOutputTokens = recheckImgMode.maxOutputTokens,
-            useThinkingMode = recheckImgMode.useThinkingMode,
-            thinkingLevel = recheckImgMode.primaryThinkingLevel
-        )
-        assertEquals("HIGH", recheckImgCfg.getJSONObject("thinkingConfig").getString("thinkingLevel"))
-        assertFalse(recheckImgCfg.has("temperature"))
-
-        val recheckTxtMode = com.example.ai.WayStoneAiService.AiCallMode.SECOND_ATTEMPT_RECHECK_TEXT
-        assertTrue(recheckTxtMode.useThinkingMode)
-        assertEquals("MEDIUM", recheckTxtMode.primaryThinkingLevel)
-        assertTrue(recheckTxtMode.maxOutputTokens >= 2048)
-
-        // HTTP 400 non-key errors should still allow model fallback; auth/key errors fail immediately
-        assertTrue(com.example.ai.WayStoneAiService.isNonTransientAiKeyHttpError(401, ""))
-        assertTrue(com.example.ai.WayStoneAiService.isNonTransientAiKeyHttpError(403, "Forbidden"))
-        assertTrue(com.example.ai.WayStoneAiService.isNonTransientAiKeyHttpError(400, "API key not valid. Please pass a valid API key."))
-        assertFalse(com.example.ai.WayStoneAiService.isNonTransientAiKeyHttpError(400, "Invalid JSON payload received. Unknown name thinkingConfig"))
-        assertFalse(com.example.ai.WayStoneAiService.isNonTransientAiKeyHttpError(429, "Quota exceeded"))
+    fun appVersion_isBumpedTo1_4_3() {
+        assertEquals("1.4.3", BuildConfig.VERSION_NAME)
+        assertEquals(8, BuildConfig.VERSION_CODE)
     }
 
     @Test
@@ -234,64 +176,36 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun inAppUpdater_manifestDeclaresInstallPermissionAndValidatesApkHelpers() {
+    fun apkValidationAndInstallIntent_verifyZipMagicSha256AndFileProviderUri() {
         val appContext: Context = RuntimeEnvironment.getApplication()
-        @Suppress("DEPRECATION")
-        val pkgInfo = appContext.packageManager.getPackageInfo(
-            appContext.packageName,
-            PackageManager.GET_PERMISSIONS
-        )
-        val declared = pkgInfo.requestedPermissions?.toList().orEmpty()
-        assertTrue(declared.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES))
-        assertFalse(declared.contains(Manifest.permission.SYSTEM_ALERT_WINDOW))
-        assertFalse(declared.contains(Manifest.permission.FOREGROUND_SERVICE))
-
         val updatesDir = GitHubUpdateManager.updatesDir(appContext)
-        val staleApk = File(updatesDir, "WayStone39-1.0.apk").apply { writeText("stale") }
-        val stalePart = File(updatesDir, "WayStone39-1.1.apk.part").apply { writeText("part") }
-        assertTrue(staleApk.exists())
-        assertTrue(stalePart.exists())
+        val validApk = File(updatesDir, "WayStone39-1.3.apk")
+        val apkBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04) + ByteArray(64) { 0x2A }
+        validApk.writeBytes(apkBytes)
 
-        GitHubUpdateManager.cleanupStaleDownloadedApks(appContext, currentVersion = BuildConfig.VERSION_NAME)
-        assertFalse(staleApk.exists())
-        assertFalse(stalePart.exists())
+        val expectedSha = MessageDigest.getInstance("SHA-256")
+            .digest(apkBytes)
+            .joinToString("") { "%02x".format(it) }
 
-        val candidateRelease = GitHubUpdateManager.parseVersionJsonInfo(
-            """
-            {
-              "versionName": "1.5.0",
-              "versionCode": 99,
-              "apkUrl": "releases/WayStone39-v1.5.0.apk"
-            }
-            """.trimIndent(),
-            branch = "main"
-        )!!
-        val resolvedApk = GitHubUpdateManager.resolveApkCacheFile(appContext, candidateRelease)
-        assertEquals("WayStone39-v1.5.0.apk", resolvedApk.name)
-        assertEquals(updatesDir.absolutePath, resolvedApk.parentFile?.absolutePath)
+        assertTrue(GitHubUpdateManager.isValidApkFile(validApk, apkBytes.size.toLong(), expectedSha))
+        assertFalse(GitHubUpdateManager.isValidApkFile(validApk, apkBytes.size.toLong(), "0000badsha"))
 
-        // Small text file is rejected as invalid APK; >=64KB ZIP magic passes structural check
-        resolvedApk.writeText("not-an-apk")
-        assertFalse(GitHubUpdateManager.isValidApkFile(resolvedApk))
+        val htmlErrorFile = File(updatesDir, "error.apk")
+        htmlErrorFile.writeText("<html><body>GitHub 404 Not Found</body></html>")
+        assertFalse(GitHubUpdateManager.isValidApkFile(htmlErrorFile))
 
-        val validStub = ByteArray(70 * 1024)
-        validStub[0] = 0x50
-        validStub[1] = 0x4B
-        validStub[2] = 0x03
-        validStub[3] = 0x04
-        resolvedApk.writeBytes(validStub)
-        assertTrue(GitHubUpdateManager.isValidApkFile(resolvedApk))
-        assertEquals(64, GitHubUpdateManager.sha256Hex(resolvedApk).length)
-
-        val installIntent = GitHubUpdateManager.buildInstallApkIntent(appContext, resolvedApk)
-        assertEquals(android.content.Intent.ACTION_VIEW, installIntent.action)
+        val installIntent = GitHubUpdateManager.buildInstallApkIntent(appContext, validApk)
+        assertEquals(Intent.ACTION_VIEW, installIntent.action)
         assertEquals("application/vnd.android.package-archive", installIntent.type)
+        assertTrue((installIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+        assertEquals("content", installIntent.data?.scheme)
         assertEquals("${appContext.packageName}.fileprovider", installIntent.data?.authority)
+        assertNotNull(installIntent.clipData)
+        assertEquals(1, installIntent.clipData!!.itemCount)
+        assertEquals(installIntent.data, installIntent.clipData!!.getItemAt(0).uri)
 
-        val permIntent = GitHubUpdateManager.buildInstallPermissionIntent(appContext)
-        assertEquals(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, permIntent.action)
-
-        resolvedApk.delete()
+        validApk.delete()
+        htmlErrorFile.delete()
     }
 
     @Test
@@ -618,10 +532,11 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun updateMetadata_reportsVersionDiffSafelyForBrowserDownload() {
-        val release = GitHubUpdateManager.parseGradleVersionInfo("versionName = \"2.0.0\"", "main")
-        assertNotNull(release)
-        assertTrue(GitHubUpdateManager.isCandidateNewer(release!!, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
+    fun apkCompatibilityCheck_detectsMissingFile() {
+        val appContext: Context = RuntimeEnvironment.getApplication()
+        val updatesDir = GitHubUpdateManager.updatesDir(appContext)
+        val missing = File(updatesDir, "does-not-exist.apk")
+        assertNotNull(GitHubUpdateManager.inspectDownloadedApkCompatibility(appContext, missing))
     }
 
     @Test
@@ -708,34 +623,5 @@ class UpdateAndAuthTest {
         repo.markPersonalApiKeySetupDone(uidB, true)
         assertTrue(repo.observePersonalApiKeySetupDone(uidB).first())
         assertEquals("", repo.observePersonalApiKey(uidB).first())
-    }
-
-    @Test
-    fun localAiSession_activatesWithPersonalKeyAndClearsCleanly() = runBlocking {
-        val appContext: Context = RuntimeEnvironment.getApplication()
-        val repo = PreferencesRepository(appContext)
-        repo.clearLocalAiSession()
-
-        val initial = repo.localAiSessionFlow.first()
-        assertFalse(initial.isActive)
-
-        val uid = repo.activateLocalAiSession(
-            apiKey = "AIzaSyLocalSessionKey987654321",
-            accountLabel = "corriere@gmail.com"
-        )
-        assertTrue(uid.startsWith("local_"))
-
-        val active = repo.localAiSessionFlow.first()
-        assertTrue(active.isActive)
-        assertEquals(uid, active.uid)
-        assertEquals("corriere@gmail.com", active.email)
-        assertEquals("corriere", active.displayName)
-        assertEquals("AIzaSyLocalSessionKey987654321", repo.observePersonalApiKey(uid).first())
-        assertTrue(repo.observePersonalApiKeySetupDone(uid).first())
-
-        repo.clearLocalAiSession()
-        val cleared = repo.localAiSessionFlow.first()
-        assertFalse(cleared.isActive)
-        assertEquals("", cleared.uid)
     }
 }

@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -52,10 +51,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -152,9 +149,7 @@ fun RouteScreen(
     val hasPersonalApiKey by viewModel.hasPersonalApiKey.collectAsStateWithLifecycle()
     val learnedAddresses by viewModel.learnedAddresses.collectAsStateWithLifecycle()
     val isRecheckingAi by viewModel.isRecheckingAi.collectAsStateWithLifecycle()
-    val recheckingStopId by viewModel.recheckingStopId.collectAsStateWithLifecycle()
     val aiRecheckProgress by viewModel.aiRecheckProgress.collectAsStateWithLifecycle()
-    val isOptimizingRoute by viewModel.isOptimizingRoute.collectAsStateWithLifecycle()
 
     val isVoiceListening by viewModel.voiceHelper.isSessionActive.collectAsStateWithLifecycle()
     val lastHeardSpeech by viewModel.voiceHelper.lastHeardText.collectAsStateWithLifecycle()
@@ -172,9 +167,23 @@ fun RouteScreen(
     var pendingEditedAddressForMapPin by remember { mutableStateOf<String?>(null) }
     var inspectingStopItem by remember { mutableStateOf<StopWithParcels?>(null) }
     var showMapsSourcesExpanded by remember { mutableStateOf(false) }
-    var showReenablePickerDialog by remember { mutableStateOf(false) }
 
-    val pipSupported = remember(context) { DeviceHelpers.supportsPictureInPicture(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasOverlayPermission by remember { mutableStateOf(DeviceHelpers.hasOverlayPermission(context)) }
+    var hasAccessibilityAutoConfirm by remember {
+        mutableStateOf(DeviceHelpers.isMapsAutoConfirmAccessibilityEnabled(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOverlayPermission = DeviceHelpers.hasOverlayPermission(context)
+                hasAccessibilityAutoConfirm = DeviceHelpers.isMapsAutoConfirmAccessibilityEnabled(context)
+                viewModel.ensureOverlayRunningIfEligible()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -225,17 +234,7 @@ fun RouteScreen(
     }
 
     val pendingStops = stopsWithParcels.filter { !it.stop.isDelivered }
-    val deliveredStops = remember(stopsWithParcels) {
-        stopsWithParcels
-            .filter { it.stop.isDelivered }
-            .sortedWith(
-                compareByDescending<StopWithParcels> { it.stop.deliveredAt ?: 0L }
-                    .thenByDescending { it.stop.id }
-            )
-    }
     val unfoundCount = stopsWithParcels.count { !it.stop.isAddressFound }
-    val flaggedCount = stopsWithParcels.count { it.stop.needsAiRecheck }
-    val unflaggedUnfoundCount = stopsWithParcels.count { !it.stop.isAddressFound && !it.stop.needsAiRecheck }
     val totalPacchi = stopsWithParcels.sumOf { it.pacchiCount }
     val totalRaccomandate = stopsWithParcels.sumOf { it.raccomandateCount }
 
@@ -257,510 +256,410 @@ fun RouteScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
-            contentPadding = PaddingValues(
-                bottom = if (isNavigating && activePopupStop != null) 156.dp else 64.dp
-            ),
+            contentPadding = PaddingValues(bottom = 24.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // 1. Hero Map Preview with overlapping rounded sheet cap (granular items below keep LazyColumn scroll-to-node exact)
-            item(key = "hero_map") {
-                Box(
+            // 1. Hero Map Preview (full-bleed width filling top-to-sheet edge)
+            item {
+                InAppMapPreview(
+                    stops = stopsWithParcels,
+                    icyRoads = icyRoads,
+                    startLat = currentRoute?.startLat,
+                    startLng = currentRoute?.startLng,
+                    endLat = currentRoute?.endLat,
+                    endLng = currentRoute?.endLng,
+                    userLocation = userLocation,
+                    isOnline = prefs.isOnlineMode,
+                    isDarkTheme = prefs.isDarkMode,
+                    onCenterOnUserRequest = { requestCenterOnUser() },
+                    routePolyline = routePolyline,
+                    routeVersion = currentRoute?.lastOptimizedAt ?: 0L,
+                    activeStopId = if (isNavigating) activePopupStop?.stop?.id else null,
+                    cornerRadius = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(262.dp)
+                        .height(260.dp)
+                )
+            }
+
+            // 2. Rounded-Top Sheet Container overlapping bottom edge of map
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .offset(y = (-18).dp)
                 ) {
-                    InAppMapPreview(
-                        stops = stopsWithParcels,
-                        icyRoads = icyRoads,
-                        startLat = currentRoute?.startLat,
-                        startLng = currentRoute?.startLng,
-                        endLat = currentRoute?.endLat,
-                        endLng = currentRoute?.endLng,
-                        userLocation = userLocation,
-                        isOnline = prefs.isOnlineMode,
-                        isDarkTheme = prefs.isDarkMode,
-                        onCenterOnUserRequest = { requestCenterOnUser() },
-                        routePolyline = routePolyline,
-                        routeVersion = currentRoute?.lastOptimizedAt ?: 0L,
-                        activeStopId = if (isNavigating) activePopupStop?.stop?.id else null,
-                        cornerRadius = 0.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(258.dp)
-                            .align(Alignment.TopCenter)
-                    )
-                    Surface(
-                        color = MaterialTheme.colorScheme.background,
-                        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(22.dp)
-                            .align(Alignment.BottomCenter)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
+                        // Subtle sheet drag handle pill
                         Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(42.dp)
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.outline)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. Bordered AI Optimize card
-            item(key = "optimize_card") {
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
-                                viewModel.optimizeCurrentRoute()
-                            }
-                            .testTag("optimize_route_button")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
-                        ) {
-                            Icon(
-                                AppIcons.AltRoute,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = if (needsReoptimize) {
-                                    "Fermate corrette! Tocca qui per ricalcolare strada più veloce e breve."
-                                } else {
-                                    "Ottimizza su strade più veloci e brevi (aggira strade bloccate)."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (!isUserSignedIn) {
-                item(key = "login_banner") {
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                    viewModel.openLoginRequiredDialog()
-                                }
-                                .testTag("login_required_banner")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.AccountCircle,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = "Senza login: mappe online, routing stradale e widget Maps attivi. Accedi con Google solo per l'AI.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    onClick = {
-                                        sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                        viewModel.openLoginRequiredDialog()
-                                    },
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) {
-                                    Text("Accedi", softWrap = false)
-                                }
-                            }
-                        }
-                    }
-                }
-            } else if (prefs.isOnlineMode && !hasPersonalApiKey) {
-                item(key = "personal_key_banner") {
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                    viewModel.openPersonalKeyDialog()
-                                }
-                                .testTag("personal_ai_key_prompt_banner")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = AppIcons.Key,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = "Collega la tua chiave Google AI Studio per scansioni AI con il tuo account (il percorso usa 0 token AI).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    onClick = {
-                                        sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                        viewModel.openPersonalKeyDialog()
-                                    },
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) {
-                                    Text("Imposta", softWrap = false)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Primary 2-column action dock (Nuova fermata | Scansiona)
-            item(key = "primary_actions") {
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Button(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                showAddStopDialog = true
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("add_stop_button")
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Nuova fermata", softWrap = false, maxLines = 1, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.width(6.dp))
-                            WayStoneArtIcon(
-                                icon = WayStoneIcon.FERMATA_PIN,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.SCAN_SHUTTER)
-                                onNavigateToScanner()
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("quick_scan_button")
-                        ) {
-                            WayStoneArtIcon(
-                                icon = WayStoneIcon.CODE_BTN,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Scansiona", softWrap = false, maxLines = 1, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-
-            // Unified Route summary, route switcher & configuration card
-            item(key = "route_metrics_card") {
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
-                    RouteMetricsAndConfigCard(
-                        route = currentRoute,
-                        routes = routes,
-                        prefs = prefs,
-                        pendingCount = pendingStops.size,
-                        totalCount = stopsWithParcels.size,
-                        totalPacchi = totalPacchi,
-                        totalRaccomandate = totalRaccomandate,
-                        totalRemainingMinutes = totalRemainingMinutes,
-                        etaFormatted = etaFormatted,
-                        learnedCount = learnedAddresses.size,
-                        showRoutesList = showRoutesList,
-                        showConfig = showConfigPanel,
-                        onToggleRoutesList = {
-                            sfx.playSfx(if (!showRoutesList) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
-                            showRoutesList = !showRoutesList
-                        },
-                        onToggleConfig = {
-                            sfx.playSfx(if (!showConfigPanel) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
-                            showConfigPanel = !showConfigPanel
-                        },
-                        onNewRoute = {
-                            sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                            showNewRouteDialog = true
-                        },
-                        onSelectRoute = {
-                            sfx.playSfx(WayStoneSfx.NAV_SELECT)
-                            viewModel.switchRoute(it)
-                        },
-                        onArchiveRoute = {
-                            sfx.playSfx(WayStoneSfx.DELIVERY_DING)
-                            viewModel.archiveCurrentRouteNow()
-                        },
-                        onDeleteRoute = { r ->
-                            sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
-                            viewModel.deleteRoute(r)
-                        },
-                        onOpenLearnedArchive = {
-                            sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                            viewModel.openLearnedArchiveDialog()
-                        },
-                        onUpdateConfig = { name, start, end, useGps ->
-                            if (useGps) requestCenterOnUser()
-                            viewModel.updateCurrentRouteConfig(name, start, end, useGps)
-                        },
-                        onUpdateAvgStopMinutes = { viewModel.setAvgStopMinutes(it) },
-                        onUpdateAutoArchive = { enabled, h, m -> viewModel.setAutoArchive(enabled, h, m) }
-                    )
-                }
-            }
-
-            // Navigation + Voice Helper card
-            item(key = "nav_voice_controls") {
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
-                    NavigationAndVoiceControlBar(
-                        isNavigating = isNavigating,
-                        preferredNavEngine = prefs.preferredNavEngine,
-                        floatingOverlayEnabled = prefs.floatingOverlayEnabled,
-                        pipSupported = pipSupported,
-                        isVoiceListening = isVoiceListening,
-                        lastHeardSpeech = lastHeardSpeech,
-                        voiceError = voiceError,
-                        activeStop = activePopupStop,
-                        hasPendingStops = pendingStops.isNotEmpty(),
-                        isOptimizingRoute = isOptimizingRoute,
-                        deliveredCount = deliveredStops.size,
-                        onSelectNavEngine = { engine -> viewModel.setPreferredNavEngine(engine) },
-                        onToggleFloatingOverlay = { enabled -> viewModel.setFloatingOverlayEnabled(enabled) },
-                        onShowOverlayNow = { viewModel.requestFloatingPipWidget(openMapsIfActive = true) },
-                        onStartNavigation = { viewModel.startInAppNavigation(announce = true) },
-                        onOpenMultiStopGoogleMaps = {
-                            val waypoints = pendingStops.mapNotNull { item ->
-                                val lat = item.stop.latitude
-                                val lng = item.stop.longitude
-                                if (lat != null && lng != null) lat to lng else null
-                            }
-                            val fallbackAddr = pendingStops.firstOrNull()?.stop?.address.orEmpty()
-                            DeviceHelpers.openMultiStopRouteInGoogleMaps(
-                                context = context,
-                                waypoints = waypoints,
-                                destinationAddressFallback = fallbackAddr
-                            )
-                        },
-                        onStopNavigation = { viewModel.stopInAppNavigation() },
-                        onToggleVoice = { toggleVoiceAssistant() },
-                        onConfirmDelivery = { viewModel.confirmActiveStopDelivery() },
-                        onPreviousStop = { viewModel.goToPreviousStop() },
-                        onNextStop = { viewModel.advanceToNextStop() },
-                        onReoptimizeFromHere = { viewModel.reoptimizeRouteFromCurrentLocation() },
-                        onReenableStopsClick = {
-                            if (deliveredStops.size == 1) {
-                                viewModel.reenableStop(deliveredStops.first().stop)
-                            } else if (deliveredStops.size > 1) {
-                                showReenablePickerDialog = true
-                            }
-                        }
-                    )
-                }
-            }
-
-            if (mapsSources.isNotEmpty()) {
-                item(key = "maps_sources") {
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
-                        GoogleMapsAttributionCard(
-                            sources = mapsSources,
-                            expanded = showMapsSourcesExpanded,
-                            onToggleExpand = {
-                                sfx.playSfx(if (!showMapsSourcesExpanded) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
-                                showMapsSourcesExpanded = !showMapsSourcesExpanded
-                            }
+                                .align(Alignment.CenterHorizontally)
+                                .width(42.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.outline)
                         )
-                    }
-                }
-            }
 
-            if (unfoundCount > 0 || flaggedCount > 0 || isRecheckingAi) {
-                item(key = "ai_recheck_banner") {
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
+                        // Bordered AI Optimize card (matching Screenshot 1)
                         Surface(
-                            color = if (unfoundCount > 0) {
-                                MaterialTheme.colorScheme.errorContainer
-                            } else {
-                                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f)
-                            },
+                            color = MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (unfoundCount > 0) {
-                                    MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
-                                } else {
-                                    MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
-                                }
-                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("route_ai_recheck_banner")
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                    viewModel.optimizeCurrentRoute()
+                                }
+                                .testTag("optimize_route_button")
                         ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(12.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+                            ) {
+                                Icon(
+                                    AppIcons.AltRoute,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = if (needsReoptimize) {
+                                        "Fermate corrette! Tocca qui per ricalcolare strada più veloce e breve."
+                                    } else {
+                                        "Ottimizza su strade più veloci e brevi (aggira strade bloccate)."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        if (!isUserSignedIn) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { viewModel.openLoginRequiredDialog() }
+                                    .testTag("login_required_banner")
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                 ) {
                                     Icon(
-                                        imageVector = if (unfoundCount > 0) Icons.Filled.Warning else AppIcons.Flag,
+                                        imageVector = Icons.Filled.AccountCircle,
                                         contentDescription = null,
-                                        tint = if (unfoundCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(Modifier.width(10.dp))
                                     Text(
-                                        text = when {
-                                            unfoundCount > 0 && flaggedCount > 0 ->
-                                                "$unfoundCount indirizzi non trovati ($flaggedCount flaggate per AI). Puoi flaggare qualsiasi fermata per un 2° tentativo."
-                                            unfoundCount > 0 ->
-                                                "$unfoundCount indirizzi non trovati in cima: tocca 'Posiziona su mappa' o chiedi un 2° tentativo AI."
-                                            else ->
-                                                "$flaggedCount fermate flaggate per ricontrollo AI."
-                                        },
+                                        text = "Senza login: mappe online, routing stradale e widget Maps attivi. Accedi con Google solo per l'AI.",
                                         style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (unfoundCount > 0) {
-                                            MaterialTheme.colorScheme.onErrorContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onTertiaryContainer
-                                        },
                                         modifier = Modifier.weight(1f)
                                     )
-                                }
-
-                                val recheckProg = aiRecheckProgress
-                                if (recheckProg != null && recheckProg.total > 0) {
-                                    val fraction = (recheckProg.processed.toFloat() / recheckProg.total.toFloat()).coerceIn(0f, 1f)
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(
-                                            text = "Ricontrollo AI: ${recheckProg.processed}/${recheckProg.total}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        LinearProgressIndicator(
-                                            progress = { fraction },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(4.dp))
-                                        )
+                                    TextButton(onClick = { viewModel.openLoginRequiredDialog() }) {
+                                        Text("Accedi", softWrap = false)
                                     }
                                 }
-
+                            }
+                        } else if (prefs.isOnlineMode && !hasPersonalApiKey) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { viewModel.openPersonalKeyDialog() }
+                                    .testTag("personal_ai_key_prompt_banner")
+                            ) {
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                 ) {
-                                    if (unflaggedUnfoundCount > 0) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
-                                                viewModel.flagAllUnfoundStopsForAiRecheck()
-                                            },
-                                            enabled = !isRecheckingAi,
-                                            shape = RoundedCornerShape(10.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                                .testTag("flag_unfound_ai_button")
-                                        ) {
-                                            Icon(AppIcons.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Flagga non trovati", fontSize = 12.sp, softWrap = false, maxLines = 1)
-                                        }
+                                    Icon(
+                                        imageVector = AppIcons.Key,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = "Collega la tua chiave Google AI Studio per scansioni AI con il tuo account (il percorso usa 0 token AI).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { viewModel.openPersonalKeyDialog() }) {
+                                        Text("Imposta", softWrap = false)
                                     }
-                                    if (flaggedCount > 0) {
-                                        Button(
-                                            onClick = {
-                                                sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
-                                                viewModel.recheckFlaggedStopsWithAi()
-                                            },
-                                            enabled = !isRecheckingAi,
-                                            shape = RoundedCornerShape(10.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                            modifier = Modifier
-                                                .weight(1.2f)
-                                                .heightIn(min = 48.dp)
-                                                .testTag("recheck_flagged_ai_button")
-                                        ) {
-                                            if (isRecheckingAi) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(15.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = MaterialTheme.colorScheme.onPrimary
-                                                )
+                                }
+                            }
+                        }
+
+                        // Primary 2-column action dock (Nuova fermata | Scansiona)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                    showAddStopDialog = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("add_stop_button")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Nuova fermata", softWrap = false, maxLines = 1, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.width(6.dp))
+                                WayStoneArtIcon(
+                                    icon = WayStoneIcon.FERMATA_PIN,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.SCAN_SHUTTER)
+                                    onNavigateToScanner()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("quick_scan_button")
+                            ) {
+                                WayStoneArtIcon(
+                                    icon = WayStoneIcon.CODE_BTN,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Scansiona", softWrap = false, maxLines = 1, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        // Unified Route summary, route switcher & configuration card
+                        RouteMetricsAndConfigCard(
+                            route = currentRoute,
+                            routes = routes,
+                            prefs = prefs,
+                            pendingCount = pendingStops.size,
+                            totalCount = stopsWithParcels.size,
+                            totalPacchi = totalPacchi,
+                            totalRaccomandate = totalRaccomandate,
+                            totalRemainingMinutes = totalRemainingMinutes,
+                            etaFormatted = etaFormatted,
+                            learnedCount = learnedAddresses.size,
+                            showRoutesList = showRoutesList,
+                            showConfig = showConfigPanel,
+                            onToggleRoutesList = {
+                                sfx.playSfx(if (!showRoutesList) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
+                                showRoutesList = !showRoutesList
+                            },
+                            onToggleConfig = {
+                                sfx.playSfx(if (!showConfigPanel) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
+                                showConfigPanel = !showConfigPanel
+                            },
+                            onNewRoute = {
+                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                showNewRouteDialog = true
+                            },
+                            onSelectRoute = {
+                                sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                                viewModel.switchRoute(it)
+                            },
+                            onArchiveRoute = { viewModel.archiveCurrentRouteNow() },
+                            onDeleteRoute = { r -> viewModel.deleteRoute(r) },
+                            onOpenLearnedArchive = {
+                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                viewModel.openLearnedArchiveDialog()
+                            },
+                            onUpdateConfig = { name, start, end, useGps ->
+                                if (useGps) requestCenterOnUser()
+                                viewModel.updateCurrentRouteConfig(name, start, end, useGps)
+                            },
+                            onUpdateAvgStopMinutes = { viewModel.setAvgStopMinutes(it) },
+                            onUpdateAutoArchive = { enabled, h, m -> viewModel.setAutoArchive(enabled, h, m) }
+                        )
+
+                        // Navigation + Voice Helper card
+                        NavigationAndVoiceControlBar(
+                            isNavigating = isNavigating,
+                            preferredNavEngine = prefs.preferredNavEngine,
+                            floatingOverlayEnabled = prefs.floatingOverlayEnabled,
+                            hasOverlayPermission = hasOverlayPermission,
+                            hasAccessibilityAutoConfirm = hasAccessibilityAutoConfirm,
+                            isVoiceListening = isVoiceListening,
+                            lastHeardSpeech = lastHeardSpeech,
+                            voiceError = voiceError,
+                            activeStop = activePopupStop,
+                            hasPendingStops = pendingStops.isNotEmpty(),
+                            onSelectNavEngine = { engine -> viewModel.setPreferredNavEngine(engine) },
+                            onToggleFloatingOverlay = { enabled -> viewModel.setFloatingOverlayEnabled(enabled) },
+                            onRequestOverlayPermission = { DeviceHelpers.openOverlayPermissionSettings(context) },
+                            onRequestAccessibilityAutoConfirm = { DeviceHelpers.openAccessibilitySettings(context) },
+                            onShowOverlayNow = { viewModel.ensureOverlayRunningIfEligible() },
+                            onStartNavigation = { viewModel.startInAppNavigation(announce = true) },
+                            onOpenMultiStopGoogleMaps = {
+                                val waypoints = pendingStops.mapNotNull { item ->
+                                    val lat = item.stop.latitude
+                                    val lng = item.stop.longitude
+                                    if (lat != null && lng != null) lat to lng else null
+                                }
+                                val fallbackAddr = pendingStops.firstOrNull()?.stop?.address.orEmpty()
+                                DeviceHelpers.openMultiStopRouteInGoogleMaps(
+                                    context = context,
+                                    waypoints = waypoints,
+                                    destinationAddressFallback = fallbackAddr
+                                )
+                            },
+                            onStopNavigation = { viewModel.stopInAppNavigation() },
+                            onToggleVoice = { toggleVoiceAssistant() },
+                            onConfirmDelivery = { viewModel.confirmActiveStopDelivery() },
+                            onPreviousStop = { viewModel.goToPreviousStop() },
+                            onNextStop = { viewModel.advanceToNextStop() }
+                        )
+
+                        if (mapsSources.isNotEmpty()) {
+                            GoogleMapsAttributionCard(
+                                sources = mapsSources,
+                                expanded = showMapsSourcesExpanded,
+                                onToggleExpand = { showMapsSourcesExpanded = !showMapsSourcesExpanded }
+                            )
+                        }
+
+                        if (unfoundCount > 0) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = "$unfoundCount indirizzi non trovati sono in cima. Toccali per posizionarli sulla mappa.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                        }
+
+                        val flaggedForAiCount = stopsWithParcels.count { it.stop.needsAiRecheck }
+                        if (flaggedForAiCount > 0 || unfoundCount > 0 || isRecheckingAi) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_recheck_banner")
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            imageVector = AppIcons.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = if (flaggedForAiCount > 0) {
+                                                "$flaggedForAiCount fermate flaggate per ricontrollo AI"
                                             } else {
-                                                Icon(AppIcons.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            }
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                text = if (isRecheckingAi) "AI..." else "Ricontrolla AI ($flaggedCount)",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                softWrap = false,
-                                                maxLines = 1
-                                            )
-                                        }
-                                        TextButton(
-                                            onClick = {
-                                                sfx.playSfx(WayStoneSfx.SOFT_POP)
-                                                viewModel.clearAllAiRecheckFlags()
+                                                "Ricontrollo AI fermate (tocca la bandierina sulle schede)"
                                             },
-                                            enabled = !isRecheckingAi,
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("clear_ai_flags_button")
-                                        ) {
-                                            Text("Azzera", fontSize = 12.sp, softWrap = false)
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    aiRecheckProgress?.let { prog ->
+                                        val pct = if (prog.total > 0) prog.processed.toFloat() / prog.total.toFloat() else 0f
+                                        LinearProgressIndicator(
+                                            progress = { pct },
+                                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+                                        )
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        if (flaggedForAiCount > 0) {
+                                            Button(
+                                                onClick = { viewModel.recheckFlaggedStopsWithAi() },
+                                                enabled = !isRecheckingAi,
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("recheck_flagged_ai_button")
+                                            ) {
+                                                Text(
+                                                    text = if (isRecheckingAi) "Ricontrollo..." else "Ricontrolla ($flaggedForAiCount) con AI",
+                                                    fontSize = 12.sp,
+                                                    softWrap = false,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = { viewModel.clearAllAiRecheckFlags() },
+                                                enabled = !isRecheckingAi,
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("clear_ai_flags_button")
+                                            ) {
+                                                Text("Azzera flag", fontSize = 12.sp, softWrap = false, maxLines = 1)
+                                            }
+                                        } else if (unfoundCount > 0) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.flagAllUnfoundStopsForAiRecheck() },
+                                                enabled = !isRecheckingAi,
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("flag_unfound_ai_button")
+                                            ) {
+                                                Icon(AppIcons.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Flagga non trovati", fontSize = 12.sp, softWrap = false, maxLines = 1)
+                                            }
                                         }
                                     }
                                 }
@@ -772,17 +671,11 @@ fun RouteScreen(
 
             // 3. Stops Checklist
             if (stopsWithParcels.isEmpty()) {
-                item(key = "empty_stops_card") {
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         EmptyStopsCard(
-                            onAddStop = {
-                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                showAddStopDialog = true
-                            },
-                            onScanLabel = {
-                                sfx.playSfx(WayStoneSfx.SCAN_SHUTTER)
-                                onNavigateToScanner()
-                            }
+                            onAddStop = { showAddStopDialog = true },
+                            onScanLabel = onNavigateToScanner
                         )
                     }
                 }
@@ -820,7 +713,6 @@ fun RouteScreen(
                                 viewModel.setStopParcelType(stopItem, newType)
                             },
                             onOpenGoogleMaps = {
-                                sfx.playSfx(WayStoneSfx.NAV_SELECT)
                                 DeviceHelpers.openInGoogleMaps(
                                     context = context,
                                     latitude = item.stop.latitude,
@@ -829,38 +721,18 @@ fun RouteScreen(
                                     navigationMode = false
                                 )
                             },
-                            onNavigatePreferred = {
-                                sfx.playSfx(WayStoneSfx.NAV_SELECT)
-                                viewModel.selectActiveStop(item)
-                            },
+                            onNavigatePreferred = { viewModel.selectActiveStop(item) },
                             preferredNavEngine = prefs.preferredNavEngine,
-                            isRecheckingAi = isRecheckingAi,
-                            isThisStopRechecking = isRecheckingAi && recheckingStopId == item.stop.id,
-                            onToggleAiRecheckFlag = {
-                                sfx.playSfx(WayStoneSfx.SOFT_POP)
+                            onInspectScanImage = { inspectingStopItem = item },
+                            onToggleAiFlag = {
+                                sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
                                 viewModel.toggleStopAiRecheckFlag(item.stop)
                             },
-                            onRecheckSingleStopWithAi = {
-                                sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
-                                viewModel.recheckSingleStopWithAi(item.stop, item.parcels)
-                            },
-                            onInspectScanImage = {
-                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                inspectingStopItem = item
-                            },
                             onFixOnMap = {
-                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
                                 pendingEditedAddressForMapPin = null
                                 stopToPickOnMap = item.stop
                             },
-                            onReenableStop = {
-                                sfx.playSfx(WayStoneSfx.NAV_SELECT)
-                                viewModel.reenableStop(item.stop)
-                            },
-                            onDeleteStop = {
-                                sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
-                                viewModel.deleteStop(item.stop)
-                            }
+                            onDeleteStop = { viewModel.deleteStop(item.stop) }
                         )
                     }
                 }
@@ -887,9 +759,7 @@ fun RouteScreen(
                 onClose = { viewModel.stopInAppNavigation() },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 24.dp)
+                    .padding(12.dp)
             )
         }
     }
@@ -946,14 +816,11 @@ fun RouteScreen(
             showParcelTypeSelector = true,
             isOnline = prefs.isOnlineMode,
             isRecheckingAi = isRecheckingAi,
+            onRetryWithAi = { viewModel.recheckSingleStopWithAi(targetItem.stop, targetItem.parcels) },
             onSearchAddress = { q -> viewModel.searchAddressLive(q) },
             onOpenMapPin = { currentAddr ->
                 pendingEditedAddressForMapPin = currentAddr
                 stopToPickOnMap = targetItem.stop
-            },
-            onRetryWithAi = {
-                sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
-                viewModel.recheckSingleStopWithAi(targetItem.stop, targetItem.parcels)
             },
             onSaveCorrections = { _, addr, rec, phone, details, parcelType, inTrunk, selLat, selLng ->
                 viewModel.correctScannedStopAndParcel(
@@ -1007,18 +874,6 @@ fun RouteScreen(
                 viewModel.createNewRoute(name, start, end)
                 showNewRouteDialog = false
             }
-        )
-    }
-
-    if (showReenablePickerDialog && deliveredStops.isNotEmpty()) {
-        ReenableStopPickerDialog(
-            deliveredStops = deliveredStops,
-            onReenableStop = { target ->
-                sfx.playSfx(WayStoneSfx.NAV_SELECT)
-                viewModel.reenableStop(target)
-                showReenablePickerDialog = false
-            },
-            onDismiss = { showReenablePickerDialog = false }
         )
     }
 }
@@ -1118,7 +973,6 @@ private fun RouteMetricsAndConfigCard(
     onUpdateAvgStopMinutes: (Int) -> Unit,
     onUpdateAutoArchive: (Boolean, Int, Int) -> Unit
 ) {
-    val sfx = LocalWayStoneSound.current
     val semantic = LocalWayStoneColors.current
     var nameInput by remember(route?.id, route?.name) { mutableStateOf(route?.name.orEmpty()) }
     var startInput by remember(route?.id, route?.startAddress) { mutableStateOf(route?.startAddress.orEmpty()) }
@@ -1270,10 +1124,7 @@ private fun RouteMetricsAndConfigCard(
                         )
                         Spacer(Modifier.width(6.dp))
                         IconButton(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.NAV_SELECT)
-                                onUpdateConfig(nameInput, startInput, endInput, true)
-                            },
+                            onClick = { onUpdateConfig(nameInput, startInput, endInput, true) },
                             modifier = Modifier.size(48.dp)
                         ) {
                             Icon(AppIcons.MyLocation, contentDescription = "Usa posizione attuale", tint = MaterialTheme.colorScheme.primary)
@@ -1292,23 +1143,11 @@ private fun RouteMetricsAndConfigCard(
                         Icon(AppIcons.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Durata media fermata:", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        IconButton(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.SOFT_POP)
-                                onUpdateAvgStopMinutes(prefs.avgStopMinutes - 1)
-                            },
-                            modifier = Modifier.size(48.dp)
-                        ) {
+                        IconButton(onClick = { onUpdateAvgStopMinutes(prefs.avgStopMinutes - 1) }, modifier = Modifier.size(48.dp)) {
                             Text("-", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         }
                         Text("${prefs.avgStopMinutes} min", style = MaterialTheme.typography.labelLarge)
-                        IconButton(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.SOFT_POP)
-                                onUpdateAvgStopMinutes(prefs.avgStopMinutes + 1)
-                            },
-                            modifier = Modifier.size(48.dp)
-                        ) {
+                        IconButton(onClick = { onUpdateAvgStopMinutes(prefs.avgStopMinutes + 1) }, modifier = Modifier.size(48.dp)) {
                             Text("+", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         }
                     }
@@ -1323,7 +1162,6 @@ private fun RouteMetricsAndConfigCard(
                         }
                         IconButton(
                             onClick = {
-                                sfx.playSfx(WayStoneSfx.SOFT_POP)
                                 archiveHour = (archiveHour + 1) % 24
                                 onUpdateAutoArchive(prefs.autoArchiveEnabled, archiveHour, archiveMinute)
                             },
@@ -1333,10 +1171,7 @@ private fun RouteMetricsAndConfigCard(
                         }
                         Switch(
                             checked = prefs.autoArchiveEnabled,
-                            onCheckedChange = {
-                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                onUpdateAutoArchive(it, archiveHour, archiveMinute)
-                            }
+                            onCheckedChange = { onUpdateAutoArchive(it, archiveHour, archiveMinute) }
                         )
                     }
                     Spacer(Modifier.height(8.dp))
@@ -1365,10 +1200,7 @@ private fun RouteMetricsAndConfigCard(
                     }
                     Spacer(Modifier.height(8.dp))
                     Button(
-                        onClick = {
-                            sfx.playSfx(WayStoneSfx.DELIVERY_DING)
-                            onUpdateConfig(nameInput, startInput, endInput, false)
-                        },
+                        onClick = { onUpdateConfig(nameInput, startInput, endInput, false) },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1389,7 +1221,6 @@ private fun GoogleMapsAttributionCard(
     onToggleExpand: () -> Unit
 ) {
     val context = LocalContext.current
-    val sfx = LocalWayStoneSound.current
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(14.dp),
@@ -1401,7 +1232,6 @@ private fun GoogleMapsAttributionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
                     .clickable(onClick = onToggleExpand)
             ) {
                 Icon(Icons.Filled.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
@@ -1419,12 +1249,8 @@ private fun GoogleMapsAttributionCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    sfx.playSfx(WayStoneSfx.NAV_SELECT)
-                                    DeviceHelpers.openUrl(context, src.uri)
-                                }
+                                .clickable { DeviceHelpers.openUrl(context, src.uri) }
                                 .padding(vertical = 4.dp, horizontal = 4.dp)
                         ) {
                             Text(
@@ -1451,16 +1277,17 @@ private fun NavigationAndVoiceControlBar(
     isNavigating: Boolean,
     preferredNavEngine: String,
     floatingOverlayEnabled: Boolean,
-    pipSupported: Boolean,
+    hasOverlayPermission: Boolean,
+    hasAccessibilityAutoConfirm: Boolean,
     isVoiceListening: Boolean,
     lastHeardSpeech: String,
     voiceError: String?,
     activeStop: StopWithParcels?,
     hasPendingStops: Boolean,
-    isOptimizingRoute: Boolean = false,
-    deliveredCount: Int = 0,
     onSelectNavEngine: (String) -> Unit,
     onToggleFloatingOverlay: (Boolean) -> Unit,
+    onRequestOverlayPermission: () -> Unit,
+    onRequestAccessibilityAutoConfirm: () -> Unit,
     onShowOverlayNow: () -> Unit,
     onStartNavigation: () -> Unit,
     onOpenMultiStopGoogleMaps: () -> Unit,
@@ -1468,12 +1295,10 @@ private fun NavigationAndVoiceControlBar(
     onToggleVoice: () -> Unit,
     onConfirmDelivery: () -> Unit,
     onPreviousStop: () -> Unit,
-    onNextStop: () -> Unit,
-    onReoptimizeFromHere: () -> Unit = {},
-    onReenableStopsClick: () -> Unit = {}
+    onNextStop: () -> Unit
 ) {
     val sfx = LocalWayStoneSound.current
-    var showMapsOptions by remember { mutableStateOf(false) }
+    var showMapsOptions by remember(hasOverlayPermission) { mutableStateOf(!hasOverlayPermission) }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1521,22 +1346,23 @@ private fun NavigationAndVoiceControlBar(
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(
                         1.dp,
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                        if (!hasOverlayPermission) MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                         val widgetStatus = when {
-                            !pipSupported -> "Mini-finestra PiP non disponibile"
-                            floatingOverlayEnabled -> "Mini-finestra PiP ON (nessun permesso)"
-                            else -> "Mini-finestra PiP OFF"
+                            !hasOverlayPermission -> "Overlay: Permesso mancante"
+                            floatingOverlayEnabled -> "Widget ON"
+                            else -> "Widget OFF"
                         }
+                        val autoConfirmStatus = if (hasAccessibilityAutoConfirm) "Auto-uscita ON" else "Auto-uscita OFF"
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
                                     sfx.playSfx(if (!showMapsOptions) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
@@ -1548,7 +1374,7 @@ private fun NavigationAndVoiceControlBar(
                             Icon(
                                 imageVector = AppIcons.Layers,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = if (!hasOverlayPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
@@ -1559,9 +1385,9 @@ private fun NavigationAndVoiceControlBar(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = widgetStatus,
+                                    text = "$widgetStatus • $autoConfirmStatus",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (!hasOverlayPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1585,19 +1411,42 @@ private fun NavigationAndVoiceControlBar(
                             ) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 
-                                if (pipSupported) {
+                                // 1. Floating Overlay status / toggle
+                                if (!hasOverlayPermission) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Consenti 'Mostra sopra altre app' per le frecce sopra Maps.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        FilledTonalButton(
+                                            onClick = {
+                                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                                onRequestOverlayPermission()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("grant_overlay_permission_button")
+                                        ) {
+                                            Text("Consenti", softWrap = false, fontSize = 12.sp)
+                                        }
+                                    }
+                                } else {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "Mini-finestra PiP su Google Maps",
+                                                text = "Widget flottante su Google Maps",
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                             Text(
-                                                text = "Controlli ◀ ✓ ▶ sopra Maps senza permessi speciali",
+                                                text = "Frecce ◀ ▶, voce e conferma restando su Maps",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1618,19 +1467,63 @@ private fun NavigationAndVoiceControlBar(
                                                 onShowOverlayNow()
                                             },
                                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("show_overlay_now_button")
+                                            modifier = Modifier.testTag("show_overlay_now_button")
                                         ) {
-                                            Text("Mostra mini-finestra PiP ora", fontSize = 12.sp, softWrap = false)
+                                            Text("Mostra widget flottante ora", fontSize = 12.sp, softWrap = false)
                                         }
                                     }
-                                } else {
-                                    Text(
-                                        text = "Usa i comandi ◀ ✓ ▶ nella notifica persistente mentre navighi su Google Maps.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                                // 2. Accessibility auto-confirm
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(
+                                        imageVector = if (hasAccessibilityAutoConfirm) Icons.Filled.CheckCircle else AppIcons.Directions,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
                                     )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Conferma automatica uscita su Maps",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = if (hasAccessibilityAutoConfirm) {
+                                                "Conferma da solo 'Uscire dalla navigazione?' al cambio meta."
+                                            } else {
+                                                "Attiva Accessibilità per confermare il popup di uscita al cambio meta."
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (!hasAccessibilityAutoConfirm) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                                                onRequestAccessibilityAutoConfirm()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("enable_maps_auto_confirm_button")
+                                        ) {
+                                            Text("Attiva", softWrap = false, fontSize = 12.sp)
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "Attivo",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.testTag("maps_auto_confirm_active_badge")
+                                        )
+                                    }
                                 }
 
                                 if (hasPendingStops) {
@@ -1643,7 +1536,6 @@ private fun NavigationAndVoiceControlBar(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
                                             .testTag("open_multistop_gmaps_button")
                                     ) {
                                         Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1733,72 +1625,6 @@ private fun NavigationAndVoiceControlBar(
                     }
                     Spacer(Modifier.width(6.dp))
                     Text(if (isVoiceListening) "Voce attiva" else "Voce guida", softWrap = false, maxLines = 1)
-                }
-            }
-
-            if (hasPendingStops || deliveredCount > 0) {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (hasPendingStops) {
-                        FilledTonalButton(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
-                                onReoptimizeFromHere()
-                            },
-                            enabled = !isOptimizingRoute,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("reoptimize_from_here_button")
-                        ) {
-                            if (isOptimizingRoute) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(AppIcons.AltRoute, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (isOptimizingRoute) "Ricalcolo..." else "Ricalcola da qui",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                softWrap = false,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                    if (deliveredCount > 0) {
-                        OutlinedButton(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.NAV_SELECT)
-                                onReenableStopsClick()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("control_reenable_stop_button")
-                        ) {
-                            Icon(AppIcons.Undo, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Riattiva ($deliveredCount)",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                softWrap = false,
-                                maxLines = 1
-                            )
-                        }
-                    }
                 }
             }
 
@@ -1899,9 +1725,7 @@ private fun NavigationAndVoiceControlBar(
                     },
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(vertical = 11.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -1919,8 +1743,6 @@ private fun StopChecklistCard(
     item: StopWithParcels,
     isSelectedStop: Boolean,
     preferredNavEngine: String,
-    isRecheckingAi: Boolean,
-    isThisStopRechecking: Boolean,
     onSelectStop: (() -> Unit)?,
     onToggleDelivered: () -> Unit,
     onToggleParcelTrunk: (ScannedParcelEntity) -> Unit,
@@ -1928,20 +1750,19 @@ private fun StopChecklistCard(
     onChangeStopParcelType: (StopWithParcels, String) -> Unit,
     onOpenGoogleMaps: () -> Unit,
     onNavigatePreferred: () -> Unit,
-    onToggleAiRecheckFlag: () -> Unit,
-    onRecheckSingleStopWithAi: () -> Unit,
     onInspectScanImage: (() -> Unit)?,
+    onToggleAiFlag: () -> Unit,
     onFixOnMap: () -> Unit,
-    onReenableStop: () -> Unit = {},
     onDeleteStop: () -> Unit
 ) {
     val stop = item.stop
     val semantic = LocalWayStoneColors.current
     val isUnfound = !stop.isAddressFound
+    val isFlaggedAi = stop.needsAiRecheck
 
     val borderStroke = when {
         isUnfound -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.error)
-        stop.needsAiRecheck -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.tertiary)
+        isFlaggedAi -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.tertiary)
         isSelectedStop -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
         stop.isDelivered -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -1998,6 +1819,23 @@ private fun StopChecklistCard(
                             color = MaterialTheme.colorScheme.error,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                    if (isFlaggedAi) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .padding(top = 2.dp, bottom = 2.dp)
+                                .testTag("stop_ai_flag_badge_${stop.id}")
+                        ) {
+                            Text(
+                                text = "DA RICONTROLLARE AI",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                     Text(
                         text = stop.address,
@@ -2168,94 +2006,9 @@ private fun StopChecklistCard(
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                FilterChip(
-                    selected = stop.needsAiRecheck,
-                    onClick = onToggleAiRecheckFlag,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (stop.needsAiRecheck) AppIcons.Flag else AppIcons.OutlinedFlag,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = if (stop.needsAiRecheck) "Flaggata AI" else "Flagga AI",
-                            fontSize = 11.sp,
-                            softWrap = false,
-                            maxLines = 1
-                        )
-                    },
-                    colors = if (stop.needsAiRecheck) {
-                        FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            selectedLeadingIconColor = MaterialTheme.colorScheme.tertiary
-                        )
-                    } else {
-                        FilterChipDefaults.filterChipColors()
-                    },
-                    modifier = Modifier.testTag("flag_stop_ai_button_${stop.id}")
-                )
-
-                FilledTonalButton(
-                    onClick = onRecheckSingleStopWithAi,
-                    enabled = !isRecheckingAi,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    colors = if (isUnfound || stop.needsAiRecheck) {
-                        ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                        )
-                    } else {
-                        ButtonDefaults.filledTonalButtonColors()
-                    },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("recheck_stop_ai_button_${stop.id}")
-                ) {
-                    if (isThisStopRechecking) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(15.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(AppIcons.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = if (isThisStopRechecking) "2° AI..." else "2° AI",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        softWrap = false,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (stop.isDelivered) {
-                    FilledTonalButton(
-                        onClick = onReenableStop,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("reenable_stop_button_${stop.id}")
-                    ) {
-                        Icon(AppIcons.Undo, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Riattiva fermata", softWrap = false, maxLines = 1, fontWeight = FontWeight.SemiBold)
-                    }
-                } else if (isUnfound) {
+                if (isUnfound) {
                     Button(
                         onClick = onFixOnMap,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
@@ -2305,6 +2058,18 @@ private fun StopChecklistCard(
                     ) {
                         Icon(Icons.Filled.Edit, contentDescription = "Correggi indirizzo, dettagli o tipo")
                     }
+                }
+                IconButton(
+                    onClick = onToggleAiFlag,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("stop_ai_flag_button_${stop.id}")
+                ) {
+                    Icon(
+                        imageVector = if (isFlaggedAi) AppIcons.Flag else AppIcons.OutlinedFlag,
+                        contentDescription = if (isFlaggedAi) "Rimuovi flag ricontrollo AI" else "Flagga per ricontrollo AI",
+                        tint = if (isFlaggedAi) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 IconButton(
                     onClick = onFixOnMap,
@@ -2357,26 +2122,14 @@ private fun ActiveDeliveryPopupBanner(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(
-                    onClick = {
-                        sfx.playSfx(WayStoneSfx.SOFT_POP)
-                        onToggleVoice()
-                    },
-                    modifier = Modifier.size(48.dp)
-                ) {
+                IconButton(onClick = onToggleVoice, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = if (isVoiceListening) AppIcons.Mic else AppIcons.MicOff,
                         contentDescription = "Microfono comandi vocali",
                         tint = if (isVoiceListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                TextButton(
-                    onClick = {
-                        sfx.playSfx(WayStoneSfx.MENU_CLOSE)
-                        onClose()
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Chiudi") }
+                TextButton(onClick = onClose) { Text("Chiudi") }
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -2404,8 +2157,7 @@ private fun ActiveDeliveryPopupBanner(
                         onOpenGoogleMaps()
                     },
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Icon(Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -2450,7 +2202,6 @@ private fun ActiveDeliveryPopupBanner(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
                         .testTag("popup_delivery_done_button")
                 ) {
                     Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -2517,22 +2268,10 @@ private fun EmptyStopsCard(
             )
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = onAddStop,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                ) {
+                OutlinedButton(onClick = onAddStop, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
                     Text("Inserisci", softWrap = false)
                 }
-                Button(
-                    onClick = onScanLabel,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                ) {
+                Button(onClick = onScanLabel, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
                     Text("Scansiona", softWrap = false)
                 }
             }
@@ -2551,7 +2290,6 @@ private fun AddManualStopDialog(
     onDismiss: () -> Unit,
     onConfirm: (String, String, String, String, Boolean, String, Double?, Double?) -> Unit
 ) {
-    val sfx = LocalWayStoneSound.current
     var address by remember { mutableStateOf("") }
     var recipient by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
@@ -2573,9 +2311,8 @@ private fun AddManualStopDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
-                .navigationBarsPadding()
                 .imePadding()
-                .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 26.dp)
+                .padding(horizontal = 10.dp, vertical = 10.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -2598,10 +2335,7 @@ private fun AddManualStopDialog(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.MENU_CLOSE)
-                                onDismiss()
-                            },
+                            onClick = onDismiss,
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("manual_stop_close_button")
@@ -2628,13 +2362,9 @@ private fun AddManualStopDialog(
                             },
                             onSearchAddress = onSearchAddress,
                             onCandidateSelected = { candidate ->
-                                sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
                                 pickedCoords = candidate.latitude to candidate.longitude
                             },
-                            onOpenMapPicker = {
-                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                showMapPicker = true
-                            },
+                            onOpenMapPicker = { showMapPicker = true },
                             isOnline = isOnline,
                             pinnedCoordinates = pickedCoords,
                             label = "Indirizzo completo (via, civico, città)",
@@ -2650,10 +2380,7 @@ private fun AddManualStopDialog(
                         ) {
                             SegmentedButton(
                                 selected = parcelType == "PACCO",
-                                onClick = {
-                                    sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
-                                    parcelType = "PACCO"
-                                },
+                                onClick = { parcelType = "PACCO" },
                                 shape = SegmentedButtonDefaults.itemShape(0, 2)
                             ) {
                                 Text("Pacco", softWrap = false)
@@ -2661,7 +2388,6 @@ private fun AddManualStopDialog(
                             SegmentedButton(
                                 selected = parcelType == "RACCOMANDATA",
                                 onClick = {
-                                    sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
                                     parcelType = "RACCOMANDATA"
                                     inTrunk = false
                                 },
@@ -2673,13 +2399,7 @@ private fun AddManualStopDialog(
 
                         if (parcelType == "PACCO") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(
-                                    checked = inTrunk,
-                                    onCheckedChange = {
-                                        sfx.playSfx(WayStoneSfx.SOFT_POP)
-                                        inTrunk = it
-                                    }
-                                )
+                                Checkbox(checked = inTrunk, onCheckedChange = { inTrunk = it })
                                 Text("Pacco nel baule")
                             }
                         }
@@ -2714,13 +2434,10 @@ private fun AddManualStopDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 18.dp)
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
                         OutlinedButton(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                showMapPicker = true
-                            },
+                            onClick = { showMapPicker = true },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2737,10 +2454,7 @@ private fun AddManualStopDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             TextButton(
-                                onClick = {
-                                    sfx.playSfx(WayStoneSfx.MENU_CLOSE)
-                                    onDismiss()
-                                },
+                                onClick = onDismiss,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
@@ -2818,7 +2532,6 @@ private fun NewRouteDialog(
     onDismiss: () -> Unit,
     onCreate: (String, String, String) -> Unit
 ) {
-    val sfx = LocalWayStoneSound.current
     var name by remember { mutableStateOf("") }
     var start by remember { mutableStateOf("") }
     var end by remember { mutableStateOf("") }
@@ -2827,179 +2540,13 @@ private fun NewRouteDialog(
         onDismissRequest = onDismiss,
         title = { Text("Crea nuovo giro") },
         text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nome giro (es. Zona Valle)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = start, onValueChange = { start = it }, label = { Text("Punto di partenza") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = end, onValueChange = { end = it }, label = { Text("Punto di arrivo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
-        confirmButton = {
-            Button(
-                onClick = { onCreate(name, start, end) },
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) { Text("Crea Giro") }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = {
-                    sfx.playSfx(WayStoneSfx.MENU_CLOSE)
-                    onDismiss()
-                },
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) { Text("Annulla") }
-        }
+        confirmButton = { Button(onClick = { onCreate(name, start, end) }) { Text("Crea Giro") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } }
     )
-}
-
-@Composable
-private fun ReenableStopPickerDialog(
-    deliveredStops: List<StopWithParcels>,
-    onReenableStop: (DeliveryStopEntity) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val sfx = LocalWayStoneSound.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxSize()
-                .systemBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 28.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                tonalElevation = 6.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp)
-                    .heightIn(max = 720.dp)
-                    .testTag("reenable_stop_picker_dialog")
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)
-                    ) {
-                        Text(
-                            text = "Riattiva una fermata",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.MENU_CLOSE)
-                                onDismiss()
-                            },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Filled.Close, contentDescription = "Chiudi")
-                        }
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
-                    ) {
-                        Text(
-                            text = "Seleziona la fermata saltata o consegnata per sbaglio per riportarla nel giro:",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        deliveredStops.forEach { item ->
-                            val stop = item.stop
-                            Surface(
-                                onClick = { onReenableStop(stop) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 52.dp)
-                                    .testTag("picker_reenable_stop_${stop.id}")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = AppIcons.Undo,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = stop.address.ifBlank { "Fermata senza indirizzo" },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val subtitle = buildString {
-                                            if (stop.recipientName.isNotBlank()) {
-                                                append(stop.recipientName)
-                                                append(" • ")
-                                            }
-                                            append("${item.pacchiCount}P ${item.raccomandateCount}R")
-                                        }
-                                        Text(
-                                            text = subtitle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-
-                    Row(
-                        horizontalArrangement = Arrangement.End,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp)
-                    ) {
-                        TextButton(
-                            onClick = {
-                                sfx.playSfx(WayStoneSfx.MENU_CLOSE)
-                                onDismiss()
-                            },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Text("Chiudi", softWrap = false)
-                        }
-                    }
-                }
-            }
-        }
-    }
 }

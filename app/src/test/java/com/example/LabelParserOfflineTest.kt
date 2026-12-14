@@ -324,146 +324,91 @@ class LabelParserOfflineTest {
     }
 
     @Test
-    fun `ocr lookalike repair fixes CAP digits street typos and city before CAP`() {
-        val raw = """
-            SPETT.LE:
-            Marco Bellini - Tel: 347 8899001
-            V1a Mazzini 15
-            1O122 Torino TO
-            *8800112233445*
-        """.trimIndent()
-
-        val res = aiService.parseTextOffline(raw)
-        assertEquals("Via Mazzini 15, 10122 Torino TO", res.address)
-        assertEquals("Marco Bellini", res.recipientName)
-        assertEquals("347 8899001", res.phoneNumber)
-        assertEquals("8800112233445", res.code39)
-
-        val cityFirst = aiService.parseTextOffline(
-            """
-            Elena Conti
-            Corso Francia 200
-            Torino (TO) 10145
-            """.trimIndent()
-        )
-        assertEquals("Corso Francia 200, 10145 Torino (TO)", cityFirst.address)
-    }
-
-    @Test
-    fun `blank line between CAP and street keeps full address paired and repairs UPU tracking`() {
-        val raw = """
-            RACCOMANDATA A.R.
-            Codice: RR12O4567B9IT
-            DESTINATARIO:
-            Luca Ferri
-            10121 Torino TO
-
-            Via Po 24
-        """.trimIndent()
-
-        val res = aiService.parseTextOffline(raw)
-        assertEquals("RACCOMANDATA", res.parcelType)
-        assertEquals("RR120456789IT", res.code39)
-        assertEquals("Via Po 24, 10121 Torino TO", res.address)
-        assertEquals("Luca Ferri", res.recipientName)
-    }
-
-    @Test
-    fun `spatial block ordering merges split horizontal street and civic fragments and rejects false code`() {
+    fun `spatial OCR reconstructs horizontal CAP and city fragments and preserves left-to-right column separation`() {
         val blocks = listOf(
-            listOf(
-                LiveOcrLineBox("Giulia Rossi", left = 40f, top = 80f, right = 220f, bottom = 104f),
-                LiveOcrLineBox("Via Roma", left = 40f, top = 112f, right = 140f, bottom = 136f),
-                LiveOcrLineBox("42/B", left = 152f, top = 113f, right = 200f, bottom = 136f),
-                LiveOcrLineBox("10121 Torino TO", left = 40f, top = 142f, right = 230f, bottom = 166f)
+            // Top-left sender block
+            WayStoneAiService.SpatialOcrBlock(
+                text = "MITTENTE:\nAmazon EU",
+                left = 20, top = 40, right = 260, bottom = 120,
+                lines = listOf(
+                    WayStoneAiService.SpatialOcrLine("MITTENTE:", 20, 40, 140, 62),
+                    WayStoneAiService.SpatialOcrLine("Amazon EU Srl", 20, 66, 220, 90),
+                    WayStoneAiService.SpatialOcrLine("Strada 5, 20089 Rozzano MI", 20, 94, 260, 118)
+                )
+            ),
+            // Recipient block with CAP and city printed side-by-side on the same Y band
+            WayStoneAiService.SpatialOcrBlock(
+                text = "DESTINATARIO:\nSara Fontana",
+                left = 300, top = 160, right = 740, bottom = 280,
+                lines = listOf(
+                    WayStoneAiService.SpatialOcrLine("DESTINATARIO:", 300, 160, 460, 185),
+                    WayStoneAiService.SpatialOcrLine("Sara Fontana", 300, 190, 500, 215),
+                    WayStoneAiService.SpatialOcrLine("Via Mazzini 14", 300, 220, 520, 245),
+                    WayStoneAiService.SpatialOcrLine("10123", 300, 250, 380, 275),
+                    WayStoneAiService.SpatialOcrLine("Torino TO", 395, 250, 520, 275)
+                )
             )
         )
 
-        val spatialText = WayStoneAiService.buildSpatialOcrTextFromBlocks(blocks)
-        assertTrue(spatialText.contains("Via Roma 42/B"))
-
-        val res = aiService.parseTextOffline(spatialText)
-        assertEquals("Via Roma 42/B, 10121 Torino TO", res.address)
-        assertEquals("Giulia Rossi", res.recipientName)
-        assertEquals("", res.code39)
+        val reconstructed = aiService.reconstructSpatialTextFromBlocks(blocks)
+        val res = aiService.parseTextOffline(reconstructed)
+        assertEquals("Via Mazzini 14, 10123 Torino TO", res.address)
+        assertEquals("Sara Fontana", res.recipientName)
     }
 
     @Test
-    fun `header-only corporate sender above unlabelled recipient does not swallow recipient address`() {
+    fun `OCR CAP typo recovery and split CAP plus city lines resolve full address`() {
         val raw = """
-            MITTENTE: Amazon EU S.r.l.
-            *8800112233445*
-            Giulia Bianchi
-            Via Garibaldi 42
-            10122 Torino TO
-            Tel: 347 1234567
+            DESTINATARIO:
+            Matteo Villa
+            Via Dante 22
+            I0121
+            Torino TO
+            Tel: 340 1122334
         """.trimIndent()
 
         val res = aiService.parseTextOffline(raw)
-        assertEquals("8800112233445", res.code39)
-        assertEquals("Via Garibaldi 42, 10122 Torino TO", res.address)
-        assertEquals("Giulia Bianchi", res.recipientName)
-        assertEquals("347 1234567", res.phoneNumber)
-
-        // Same case even without barcode divider or blank lines
-        val noDivider = """
-            MITTENTE:
-            Amazon EU S.r.l.
-            Mario Rossi
-            Via Roma 10
-            10121 Torino TO
-        """.trimIndent()
-        val res2 = aiService.parseTextOffline(noDivider)
-        assertEquals("Via Roma 10, 10121 Torino TO", res2.address)
-        assertEquals("Mario Rossi", res2.recipientName)
+        assertEquals("Via Dante 22, 10121 Torino TO", res.address)
+        assertEquals("Matteo Villa", res.recipientName)
     }
 
     @Test
-    fun `split cap and city lines and trailing city-before-cap phone clutter still parse full address`() {
-        val splitCapFirst = """
-            Elena Conti
-            Via Po 15
-            10124
-            Torino TO
-        """.trimIndent()
-        assertEquals("Via Po 15, 10124 Torino TO", aiService.parseTextOffline(splitCapFirst).address)
-
-        val splitCityFirst = """
-            Marco Verdi
-            Corso Francia 200
+    fun `address without CAP but with city and province recovers street and city cleanly`() {
+        val raw = """
+            DESTINATARIO:
+            Chiara Gallo
+            Corso Francia 100
             Torino (TO)
-            10145
+            335 7788990
         """.trimIndent()
-        assertEquals("Corso Francia 200, 10145 Torino (TO)", aiService.parseTextOffline(splitCityFirst).address)
 
-        val trailingPhoneAfterCityCap = """
-            Luca Neri
-            Via Lagrange 8
-            Torino (TO) 10123 - Tel: 333 1234567
-        """.trimIndent()
-        val res3 = aiService.parseTextOffline(trailingPhoneAfterCityCap)
-        assertEquals("Via Lagrange 8, 10123 Torino (TO)", res3.address)
-        assertEquals("333 1234567", res3.phoneNumber)
+        val res = aiService.parseTextOffline(raw)
+        assertTrue("Expected Corso Francia 100, Torino in '${res.address}'", res.address.contains("Corso Francia 100"))
+        assertTrue("Expected Torino in '${res.address}'", res.address.contains("Torino"))
     }
 
     @Test
-    fun `sole commercial recipient with Srl and implicit street with scala interno keep address`() {
-        val srlRecipient = """
-            Studio Beta S.r.l.
-            Via Roma 10
-            10121 Torino TO
-            011 9988776
+    fun `inline intercom note on street line moves to details and keeps street clean`() {
+        val raw = """
+            Lorenzo Ferri
+            Via Po 15 - Citofono Ferri Scala A
+            10124 Torino TO
         """.trimIndent()
-        val res = aiService.parseTextOffline(srlRecipient)
-        assertEquals("Via Roma 10, 10121 Torino TO", res.address)
 
-        val implicitWithScala = """
-            Francesca Neri
-            Garibaldi 18 scala B int 4
-            10122 Torino TO
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("Via Po 15, 10124 Torino TO", res.address)
+        assertTrue("Expected Citofono note in '${res.details}'", res.details.contains("Citofono Ferri", ignoreCase = true))
+    }
+
+    @Test
+    fun `fused civic number on street separates cleanly`() {
+        val raw = """
+            Paola Rizzo
+            Via Roma12
+            10121 Torino TO
         """.trimIndent()
-        val res2 = aiService.parseTextOffline(implicitWithScala)
-        assertEquals("Garibaldi 18 scala B int 4, 10122 Torino TO", res2.address)
-        assertEquals("Francesca Neri", res2.recipientName)
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("Via Roma 12, 10121 Torino TO", res.address)
     }
 }

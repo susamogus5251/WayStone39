@@ -92,13 +92,19 @@ class TutorialSystemTest {
         assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("Posiziona su mappa"))
         assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("OK, Conferma"))
         assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("Archivio coordinate"))
+        assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("bandierina"))
+        assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("Flagga non trovati"))
+        assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("Ricontrolla"))
 
         assertTrue(textFor(AppTutorial.SCANNER_INTRO).contains("Scatta foto"))
         assertTrue(textFor(AppTutorial.SCANNER_INTRO).contains("Galleria (200)"))
         assertTrue(textFor(AppTutorial.SCANNER_INTRO).contains("OCR Locale"))
         assertTrue(textFor(AppTutorial.SCANNER_INTRO).contains("AI Gemini"))
+        assertTrue(textFor(AppTutorial.SCANNER_INTRO).contains("2° tentativo auto con AI"))
 
         assertTrue(textFor(AppTutorial.SCANNER_EDITOR_TIPS).contains("Foto originale allegata"))
+        assertTrue(textFor(AppTutorial.SCANNER_EDITOR_TIPS).contains("2° tentativo AI"))
+        assertTrue(textFor(AppTutorial.SCANNER_EDITOR_TIPS).contains("Ricontrolla con AI (2° tentativo)"))
         assertTrue(textFor(AppTutorial.SCANNER_EDITOR_TIPS).contains("Salva PNG"))
         assertTrue(textFor(AppTutorial.SCANNER_EDITOR_TIPS).contains("Salva Codice CODE39"))
 

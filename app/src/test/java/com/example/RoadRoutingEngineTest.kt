@@ -212,4 +212,59 @@ class RoadRoutingEngineTest {
         assertEquals(45.0703, candidate!!.latitude, 1e-4)
         assertEquals(7.6869, candidate.longitude, 1e-4)
     }
+
+    @Test
+    fun buildItalianGeocodeQueriesGeneratesProgressiveFallbackVariants() {
+        val queries = RoadRoutingEngine.buildItalianGeocodeQueries("V.le Europa 12/A, IT-10121 Torino (TO), Italia")
+        assertTrue(queries.isNotEmpty())
+        assertTrue(queries[0].startsWith("Viale Europa 12/A"))
+        assertFalse(queries[0].contains("Italia"))
+        assertTrue(queries.any { it.contains("Viale Europa 12, 10121 Torino") })
+        assertTrue(queries.any { it == "Viale Europa, Torino" || it == "Viale Europa, 10121 Torino" })
+    }
+
+    @Test
+    fun normalizeItalianAddressHandlesOcrTyposAndFusedCivics() {
+        assertEquals("Via Garibaldi 18, 10122 Torino", RoadRoutingEngine.normalizeItalianAddress("V1a Garibaldi18, 10122 Torino, Italia"))
+        assertEquals("Piazzetta Reale 3", RoadRoutingEngine.normalizeItalianAddress("P.tta Reale 3"))
+        assertEquals("Largo Brescia 4", RoadRoutingEngine.normalizeItalianAddress("Lgo Brescia 4"))
+    }
+
+    @Test
+    fun formatPhotonCandidateExtractsFeatureCoordinatesAndFiltersForeignCountries() {
+        val validFeature = JSONObject(
+            """
+            {
+              "geometry": { "type": "Point", "coordinates": [7.6869, 45.0703] },
+              "properties": {
+                "countrycode": "IT",
+                "street": "Via Roma",
+                "housenumber": "12",
+                "postcode": "10121",
+                "city": "Torino"
+              }
+            }
+            """.trimIndent()
+        )
+        val candidate = RoadRoutingEngine.formatPhotonCandidate(validFeature)
+        assertNotNull(candidate)
+        assertEquals("Via Roma 12, 10121 Torino", candidate?.displayAddress)
+        assertEquals("Photon OSM", candidate?.sourceLabel)
+        assertEquals(45.0703, candidate!!.latitude, 1e-4)
+        assertEquals(7.6869, candidate.longitude, 1e-4)
+
+        val foreignFeature = JSONObject(
+            """
+            {
+              "geometry": { "type": "Point", "coordinates": [-73.985, 40.748] },
+              "properties": {
+                "countrycode": "US",
+                "street": "Via Roma",
+                "city": "New York"
+              }
+            }
+            """.trimIndent()
+        )
+        assertEquals(null, RoadRoutingEngine.formatPhotonCandidate(foreignFeature))
+    }
 }

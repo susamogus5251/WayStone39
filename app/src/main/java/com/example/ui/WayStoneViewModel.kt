@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.util.Log
@@ -34,7 +36,6 @@ import com.example.data.local.DuplicateContactPair
 import com.example.data.local.IcyRoadEntity
 import com.example.data.local.LearnedAddressArchiveCodec
 import com.example.data.local.LearnedAddressEntity
-import com.example.data.local.LocalAiSession
 import com.example.data.local.PhoneContactEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.ScanImageStorage
@@ -42,11 +43,9 @@ import com.example.data.local.ScannedParcelEntity
 import com.example.data.local.UserPreferences
 import com.example.data.local.WayStoneDatabase
 import com.example.data.local.WayStoneRepository
-import com.example.navigation.RouteReoptimizeOutcome
-import com.example.navigation.RouteReoptimizer
-import com.example.navigation.TandemNavCommand
 import com.example.navigation.WayStoneOverlayCoordinator
 import com.example.notifications.WayStoneNotificationHelper
+import com.example.overlay.FloatingNavOverlayService
 import com.example.update.GitHubUpdateManager
 import com.example.update.UpdateCheckState
 import com.example.update.UpdateInstallState
@@ -86,7 +85,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import java.io.File
 import java.util.Calendar
@@ -243,13 +241,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     private val firebaseAuth: FirebaseAuth? = safeFirebaseAuth(application)
 
-    private data class EffectiveAuthUser(
-        val uid: String,
-        val email: String,
-        val displayName: String,
-        val isFirebase: Boolean
-    )
-
     private val authUserFlow = callbackFlow {
         val auth = firebaseAuth
         if (auth == null) {
@@ -265,54 +256,22 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private val effectiveUserFlow: StateFlow<EffectiveAuthUser?> = combine(
-        authUserFlow,
-        prefsRepo.localAiSessionFlow
-    ) { firebaseUser, localSession ->
-        when {
-            firebaseUser != null -> EffectiveAuthUser(
-                uid = firebaseUser.uid,
-                email = firebaseUser.email.orEmpty(),
-                displayName = firebaseUser.displayName.orEmpty(),
-                isFirebase = true
-            )
-            localSession.isActive -> EffectiveAuthUser(
-                uid = localSession.uid,
-                email = localSession.email,
-                displayName = localSession.displayName,
-                isFirebase = false
-            )
-            else -> null
-        }
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.Eagerly,
-        firebaseAuth?.currentUser?.let {
-            EffectiveAuthUser(
-                uid = it.uid,
-                email = it.email.orEmpty(),
-                displayName = it.displayName.orEmpty(),
-                isFirebase = true
-            )
-        }
-    )
-
-    val isUserSignedIn: StateFlow<Boolean> = effectiveUserFlow
+    val isUserSignedIn: StateFlow<Boolean> = authUserFlow
         .map { it != null }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, firebaseAuth?.currentUser != null)
 
-    val currentUserEmail: StateFlow<String> = effectiveUserFlow
+    val currentUserEmail: StateFlow<String> = authUserFlow
         .map { it?.email.orEmpty() }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, firebaseAuth?.currentUser?.email.orEmpty())
 
-    val currentUserDisplayName: StateFlow<String> = effectiveUserFlow
+    val currentUserDisplayName: StateFlow<String> = authUserFlow
         .map { it?.displayName.orEmpty() }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, firebaseAuth?.currentUser?.displayName.orEmpty())
 
-    val personalApiKey: StateFlow<String> = effectiveUserFlow
+    val personalApiKey: StateFlow<String> = authUserFlow
         .map { it?.uid.orEmpty() }
         .distinctUntilChanged()
         .flatMapLatest { uid ->
@@ -324,7 +283,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         .map { it.isNotBlank() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    val apiKeySetupStage: StateFlow<ApiKeySetupStage> = effectiveUserFlow
+    val apiKeySetupStage: StateFlow<ApiKeySetupStage> = authUserFlow
         .map { it?.uid.orEmpty() }
         .distinctUntilChanged()
         .flatMapLatest { uid ->
@@ -433,7 +392,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     val scannerDraft: StateFlow<ScannerDraftState> = _scannerDraft.asStateFlow()
 
     private var draftSyncJob: Job? = null
-    private var singleScanJob: Job? = null
     private var batchScanJob: Job? = null
     private var aiRecheckJob: Job? = null
     private var updateCheckJob: Job? = null
@@ -458,12 +416,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     private val _isRecheckingAi = MutableStateFlow(false)
     val isRecheckingAi: StateFlow<Boolean> = _isRecheckingAi.asStateFlow()
 
-    private val _recheckingParcelId = MutableStateFlow<Long?>(null)
-    val recheckingParcelId: StateFlow<Long?> = _recheckingParcelId.asStateFlow()
-
-    private val _recheckingStopId = MutableStateFlow<Long?>(null)
-    val recheckingStopId: StateFlow<Long?> = _recheckingStopId.asStateFlow()
-
     private val _aiRecheckProgress = MutableStateFlow<BatchScanProgress?>(null)
     val aiRecheckProgress: StateFlow<BatchScanProgress?> = _aiRecheckProgress.asStateFlow()
 
@@ -485,16 +437,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     private val _needsReoptimizeAfterFix = MutableStateFlow(false)
     val needsReoptimizeAfterFix: StateFlow<Boolean> = _needsReoptimizeAfterFix.asStateFlow()
 
-    private val _isOptimizingRoute = MutableStateFlow(false)
-    val isOptimizingRoute: StateFlow<Boolean> = _isOptimizingRoute.asStateFlow()
-
-    private var routeOptimizeJob: Job? = null
-
     private val _destinationReachedEvent = MutableSharedFlow<StopWithParcels>(extraBufferCapacity = 4)
     val destinationReachedEvent: SharedFlow<StopWithParcels> = _destinationReachedEvent.asSharedFlow()
-
-    private val _enterPipModeEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
-    val enterPipModeEvent: SharedFlow<Unit> = _enterPipModeEvent.asSharedFlow()
 
     private val _arrivedAtStopId = MutableStateFlow<Long?>(null)
     val arrivedAtStopId: StateFlow<Long?> = _arrivedAtStopId.asStateFlow()
@@ -570,15 +514,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             WayStoneOverlayCoordinator.voiceToggleRequests.collect {
                 setVoiceCommandsListening(!voiceHelper.isSessionActive.value)
-            }
-        }
-        viewModelScope.launch {
-            WayStoneOverlayCoordinator.tandemNavCommands.collect { command ->
-                when (command) {
-                    TandemNavCommand.PREV -> goToPreviousStop()
-                    TandemNavCommand.DONE -> confirmActiveStopDelivery()
-                    TandemNavCommand.NEXT -> advanceToNextStop()
-                }
             }
         }
     }
@@ -756,31 +691,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         _showPersonalKeyDialog.value = false
     }
 
-    fun activateLocalAiSession(apiKey: String, accountLabel: String = "") {
-        val cleaned = apiKey.trim()
-        if (cleaned.isEmpty()) return
-        viewModelScope.launch {
-            prefsRepo.activateLocalAiSession(cleaned, accountLabel)
-            _showLoginRequiredDialog.value = false
-            _showPersonalKeyDialog.value = false
-            _actionState.value = AsyncActionState.Success("Funzioni AI attivate con la tua chiave Gemini personale.")
-        }
-    }
-
-    fun clearLocalAiSession() {
-        viewModelScope.launch {
-            prefsRepo.clearLocalAiSession()
-        }
-    }
-
     fun savePersonalApiKey(apiKey: String) {
-        val uid = effectiveUserFlow.value?.uid.orEmpty()
+        val uid = firebaseAuth?.currentUser?.uid.orEmpty()
         if (uid.isBlank()) return
         viewModelScope.launch {
             prefsRepo.setPersonalApiKey(uid, apiKey)
             _showPersonalKeyDialog.value = false
             _actionState.value = if (apiKey.trim().isNotBlank()) {
-                AsyncActionState.Success("Chiave Google AI Studio salvata per il tuo account.")
+                AsyncActionState.Success("Chiave Google AI Studio salvata per il tuo account Google.")
             } else {
                 AsyncActionState.Success("Chiave Google AI Studio rimossa.")
             }
@@ -788,7 +706,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun completeSetupWithPersonalApiKey(apiKey: String) {
-        val uid = effectiveUserFlow.value?.uid.orEmpty()
+        val uid = firebaseAuth?.currentUser?.uid.orEmpty()
         if (uid.isBlank()) return
         val cleaned = apiKey.trim()
         if (cleaned.isEmpty()) return
@@ -796,12 +714,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             prefsRepo.setPersonalApiKey(uid, cleaned)
             prefsRepo.markPersonalApiKeySetupDone(uid, true)
             _showPersonalKeyDialog.value = false
-            _actionState.value = AsyncActionState.Success("Chiave Google AI Studio salvata per il tuo account.")
+            _actionState.value = AsyncActionState.Success("Chiave Google AI Studio salvata per il tuo account Google.")
         }
     }
 
     fun skipPersonalApiKeySetup() {
-        val uid = effectiveUserFlow.value?.uid.orEmpty()
+        val uid = firebaseAuth?.currentUser?.uid.orEmpty()
         if (uid.isBlank()) return
         viewModelScope.launch {
             prefsRepo.markPersonalApiKeySetupDone(uid, true)
@@ -813,6 +731,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             prefsRepo.setPreferredNavEngine(engine)
             if (engine != "GOOGLE_MAPS") {
                 WayStoneOverlayCoordinator.stopTandemNav()
+                FloatingNavOverlayService.stop(getApplication())
             } else if (_isNavigatingRoute.value && preferences.value.floatingOverlayEnabled) {
                 ensureOverlayRunningIfEligible()
             }
@@ -824,6 +743,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             prefsRepo.setFloatingOverlayEnabled(enabled)
             if (!enabled) {
                 WayStoneOverlayCoordinator.stopTandemNav()
+                FloatingNavOverlayService.stop(getApplication())
             } else if (_isNavigatingRoute.value && preferences.value.preferredNavEngine == "GOOGLE_MAPS") {
                 ensureOverlayRunningIfEligible()
             }
@@ -836,55 +756,24 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         if (prefs.preferredNavEngine == "GOOGLE_MAPS" &&
             prefs.floatingOverlayEnabled &&
             _isNavigatingRoute.value &&
-            DeviceHelpers.supportsPictureInPicture(app)
+            DeviceHelpers.hasOverlayPermission(app)
         ) {
             val activeId = _showDeliveryPopupForStop.value?.stop?.id
                 ?: stopsWithParcels.value.firstOrNull { !it.stop.isDelivered }?.stop?.id
             WayStoneOverlayCoordinator.startTandemNav(activeId)
-        }
-    }
-
-    fun requestFloatingPipWidget(openMapsIfActive: Boolean = true) {
-        val prefs = preferences.value
-        val app = getApplication<Application>()
-        if (prefs.preferredNavEngine != "GOOGLE_MAPS" || !prefs.floatingOverlayEnabled) return
-        val active = _showDeliveryPopupForStop.value
-            ?: stopsWithParcels.value.firstOrNull { !it.stop.isDelivered }
-        if (_isNavigatingRoute.value) {
-            WayStoneOverlayCoordinator.startTandemNav(active?.stop?.id)
-        }
-        val canPip = DeviceHelpers.supportsPictureInPicture(app)
-        val alreadyInPip = WayStoneOverlayCoordinator.isOverlayServiceRunning.value
-        if (canPip && !alreadyInPip) {
-            _enterPipModeEvent.tryEmit(Unit)
-        }
-        if (openMapsIfActive && active != null) {
-            if (canPip && !alreadyInPip) {
-                viewModelScope.launch {
-                    delay(180L)
-                    DeviceHelpers.openInGoogleMaps(
-                        context = app,
-                        latitude = active.stop.latitude,
-                        longitude = active.stop.longitude,
-                        address = active.stop.address,
-                        navigationMode = true
-                    )
-                }
-            } else {
-                DeviceHelpers.openInGoogleMaps(
-                    context = app,
-                    latitude = active.stop.latitude,
-                    longitude = active.stop.longitude,
-                    address = active.stop.address,
-                    navigationMode = true
-                )
-            }
+            FloatingNavOverlayService.start(app)
         }
     }
 
     fun setUseAiScan(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setUseAiScan(enabled)
+        }
+    }
+
+    fun setAutoAiFallbackOnMissingAddress(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setAutoAiFallbackOnMissingAddress(enabled)
         }
     }
 
@@ -950,12 +839,26 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun checkForUpdatesManually() {
-        checkForUpdates(isManual = true)
+        checkForUpdates(isManual = true, autoInstallIfAvailable = false)
     }
 
-    private fun checkForUpdates(isManual: Boolean) {
+    fun checkAndAutoInstallUpdates(hostContext: Context = getApplication()) {
+        val current = _updateCheckState.value
+        if (current is UpdateCheckState.UpdateAvailable && current.release.hasDirectApk) {
+            downloadAndInstallUpdate(hostContext)
+            return
+        }
+        checkForUpdates(isManual = true, autoInstallIfAvailable = true, hostContext = hostContext)
+    }
+
+    private fun checkForUpdates(
+        isManual: Boolean,
+        autoInstallIfAvailable: Boolean = false,
+        hostContext: Context = getApplication()
+    ) {
         updateCheckJob?.cancel()
         updateCheckJob = viewModelScope.launch {
+            _updateInstallState.value = UpdateInstallState.Idle
             _updateCheckState.value = UpdateCheckState.Checking(0.05f, "Avvio controllo GitHub...")
             val result = GitHubUpdateManager.checkForUpdates { progress, message ->
                 _updateCheckState.value = UpdateCheckState.Checking(progress, message)
@@ -963,9 +866,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             _updateCheckState.value = result
             when (result) {
                 is UpdateCheckState.UpdateAvailable -> {
-                    if (_updateInstallState.value is UpdateInstallState.Error) {
-                        _updateInstallState.value = UpdateInstallState.Idle
-                    }
                     prefsRepo.recordUpdateCheckResult(
                         checkedAt = result.checkedAt,
                         latestVersion = result.release.versionName,
@@ -980,14 +880,15 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         versionLabel = result.release.tagName.ifBlank { result.release.versionName },
                         releaseUrl = result.release.htmlUrl
                     )
-                    if (isManual) {
+                    if (autoInstallIfAvailable && result.release.hasDirectApk) {
+                        downloadAndInstallUpdate(hostContext)
+                    } else if (isManual) {
                         _actionState.value = AsyncActionState.Success(
                             "Nuova versione ${result.release.tagName} trovata (${result.release.sourceLabel})."
                         )
                     }
                 }
                 is UpdateCheckState.UpToDate -> {
-                    _updateInstallState.value = UpdateInstallState.Idle
                     prefsRepo.recordUpdateCheckResult(
                         checkedAt = result.checkedAt,
                         latestVersion = result.latestTag,
@@ -1014,115 +915,120 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun downloadAndInstallUpdate(hostContext: Context = getApplication()) {
-        if (updateDownloadJob?.isActive == true) return
-        val currentAvailable = (_updateCheckState.value as? UpdateCheckState.UpdateAvailable)?.release
+        val currentCheck = _updateCheckState.value as? UpdateCheckState.UpdateAvailable ?: return
+        val release = currentCheck.release
+        val app = getApplication<Application>()
+
+        if (!release.hasDirectApk) {
+            DeviceHelpers.openUrl(app, release.htmlUrl.ifBlank { GitHubUpdateManager.RELEASES_PAGE_URL })
+            return
+        }
+
+        updateDownloadJob?.cancel()
         updateDownloadJob = viewModelScope.launch {
-            val release = currentAvailable ?: run {
-                _updateCheckState.value = UpdateCheckState.Checking(0.1f, "Verifica aggiornamento su GitHub...")
-                val checked = GitHubUpdateManager.checkForUpdates { p, msg ->
-                    _updateCheckState.value = UpdateCheckState.Checking(p, msg)
-                }
-                _updateCheckState.value = checked
-                when (checked) {
-                    is UpdateCheckState.UpdateAvailable -> checked.release
-                    is UpdateCheckState.UpToDate -> {
-                        _updateInstallState.value = UpdateInstallState.Idle
-                        _actionState.value = AsyncActionState.Success(
-                            "WayStone39 è già aggiornato (v${checked.currentVersion})."
-                        )
-                        return@launch
-                    }
-                    is UpdateCheckState.Error -> {
-                        _updateInstallState.value = UpdateInstallState.Error(checked.message)
-                        _actionState.value = AsyncActionState.Error(checked.message)
-                        return@launch
-                    }
-                    else -> return@launch
-                }
-            }
-
-            _updateInstallState.value = UpdateInstallState.Downloading(
-                progress = 0.02f,
-                downloadedBytes = 0L,
-                totalBytes = release.apkSizeBytes,
-                statusMessage = "Avvio download pacchetto v${release.versionName}..."
-            )
-
-            val downloadResult = GitHubUpdateManager.downloadReleaseApk(
-                context = hostContext.applicationContext,
-                release = release
-            ) { progress, downloadedBytes, totalBytes, statusMessage ->
+            try {
                 _updateInstallState.value = UpdateInstallState.Downloading(
-                    progress = progress,
-                    downloadedBytes = downloadedBytes,
-                    totalBytes = totalBytes,
-                    statusMessage = statusMessage
+                    progress = 0.02f,
+                    downloadedBytes = 0L,
+                    totalBytes = release.apkSizeBytes,
+                    statusMessage = "Connessione al download GitHub..."
+                )
+                val apkFile = GitHubUpdateManager.downloadReleaseApk(
+                    context = app,
+                    release = release
+                ) { progress, downloaded, total, message ->
+                    _updateInstallState.value = UpdateInstallState.Downloading(
+                        progress = progress,
+                        downloadedBytes = downloaded,
+                        totalBytes = total,
+                        statusMessage = message
+                    )
+                }
+
+                val compatibilityError = GitHubUpdateManager.inspectDownloadedApkCompatibility(app, apkFile)
+                if (compatibilityError != null) {
+                    apkFile.delete()
+                    _updateInstallState.value = UpdateInstallState.Error(
+                        message = compatibilityError,
+                        release = release
+                    )
+                    return@launch
+                }
+
+                if (GitHubUpdateManager.canRequestPackageInstalls(app)) {
+                    _updateInstallState.value = UpdateInstallState.ReadyToInstall(release, apkFile.absolutePath)
+                    val launched = GitHubUpdateManager.launchApkInstaller(hostContext, apkFile)
+                    if (!launched) {
+                        _updateInstallState.value = UpdateInstallState.Error(
+                            message = "Impossibile avviare l'installer Android. Prova ad aprire la release su GitHub.",
+                            release = release
+                        )
+                    }
+                } else {
+                    _updateInstallState.value = UpdateInstallState.NeedsUnknownSourcesPermission(
+                        release = release,
+                        apkFilePath = apkFile.absolutePath
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("WayStoneViewModel", "Update APK download failed", e)
+                _updateInstallState.value = UpdateInstallState.Error(
+                    message = e.localizedMessage ?: "Errore durante il download dell'APK da GitHub.",
+                    release = release
                 )
             }
-
-            downloadResult.fold(
-                onSuccess = { apkFile ->
-                    if (!GitHubUpdateManager.canRequestPackageInstalls(hostContext)) {
-                        _updateInstallState.value = UpdateInstallState.NeedsUnknownSourcesPermission(
-                            apkFile = apkFile,
-                            release = release
-                        )
-                    } else {
-                        _updateInstallState.value = UpdateInstallState.ReadyToInstall(
-                            apkFile = apkFile,
-                            release = release
-                        )
-                        val launched = GitHubUpdateManager.launchApkInstaller(hostContext, apkFile)
-                        if (!launched) {
-                            _actionState.value = AsyncActionState.Error(
-                                "Pacchetto scaricato: tocca 'Installa aggiornamento ora' per completare."
-                            )
-                        }
-                    }
-                },
-                onFailure = { error ->
-                    val msg = error.localizedMessage ?: "Download aggiornamento non riuscito."
-                    _updateInstallState.value = UpdateInstallState.Error(msg, release)
-                    _actionState.value = AsyncActionState.Error(msg)
-                }
-            )
         }
     }
 
     fun onUnknownSourcesPermissionReturned(hostContext: Context = getApplication()) {
-        val current = _updateInstallState.value
-        val (apkFile, release) = when (current) {
-            is UpdateInstallState.NeedsUnknownSourcesPermission -> current.apkFile to current.release
-            is UpdateInstallState.ReadyToInstall -> current.apkFile to current.release
+        val app = getApplication<Application>()
+        val state = _updateInstallState.value
+        val (release, apkPath) = when (state) {
+            is UpdateInstallState.NeedsUnknownSourcesPermission -> state.release to state.apkFilePath
+            is UpdateInstallState.ReadyToInstall -> state.release to state.apkFilePath
             else -> return
         }
-        if (GitHubUpdateManager.canRequestPackageInstalls(hostContext)) {
-            _updateInstallState.value = UpdateInstallState.ReadyToInstall(apkFile, release)
-            GitHubUpdateManager.launchApkInstaller(hostContext, apkFile)
+        val apkFile = java.io.File(apkPath)
+        if (!apkFile.exists()) {
+            _updateInstallState.value = UpdateInstallState.Idle
+            downloadAndInstallUpdate(hostContext)
+            return
+        }
+        if (GitHubUpdateManager.canRequestPackageInstalls(app)) {
+            _updateInstallState.value = UpdateInstallState.ReadyToInstall(release, apkPath)
+            val launched = GitHubUpdateManager.launchApkInstaller(hostContext, apkFile)
+            if (!launched) {
+                _updateInstallState.value = UpdateInstallState.Error(
+                    message = "Impossibile avviare l'installer Android.",
+                    release = release
+                )
+            }
+        } else {
+            _updateInstallState.value = UpdateInstallState.NeedsUnknownSourcesPermission(release, apkPath)
         }
     }
 
     fun retryInstallApk(hostContext: Context = getApplication()) {
-        val current = _updateInstallState.value
-        val (apkFile, release) = when (current) {
-            is UpdateInstallState.ReadyToInstall -> current.apkFile to current.release
-            is UpdateInstallState.NeedsUnknownSourcesPermission -> current.apkFile to current.release
-            else -> return
-        }
-        if (!GitHubUpdateManager.canRequestPackageInstalls(hostContext)) {
-            _updateInstallState.value = UpdateInstallState.NeedsUnknownSourcesPermission(apkFile, release)
+        val app = getApplication<Application>()
+        val state = _updateInstallState.value as? UpdateInstallState.ReadyToInstall ?: return
+        val apkFile = java.io.File(state.apkFilePath)
+        if (!apkFile.exists()) {
+            downloadAndInstallUpdate(hostContext)
             return
         }
-        _updateInstallState.value = UpdateInstallState.ReadyToInstall(apkFile, release)
-        val launched = GitHubUpdateManager.launchApkInstaller(hostContext, apkFile)
-        if (!launched) {
-            _actionState.value = AsyncActionState.Error("Impossibile avviare il programma di installazione Android.")
+        if (GitHubUpdateManager.canRequestPackageInstalls(app)) {
+            val launched = GitHubUpdateManager.launchApkInstaller(hostContext, apkFile)
+            if (!launched) {
+                _updateInstallState.value = UpdateInstallState.Error(
+                    message = "Impossibile avviare l'installer Android.",
+                    release = state.release
+                )
+            }
+        } else {
+            _updateInstallState.value = UpdateInstallState.NeedsUnknownSourcesPermission(state.release, state.apkFilePath)
         }
-    }
-
-    fun openGitHubReleasePage(hostContext: Context = getApplication()) {
-        val currentCheck = _updateCheckState.value as? UpdateCheckState.UpdateAvailable
-        GitHubUpdateManager.openReleaseInBrowser(hostContext, currentCheck?.release)
     }
 
     fun markTutorialSeen(tutorialId: String) {
@@ -1397,8 +1303,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     latitude = lat,
                     longitude = lng,
                     isAddressFound = true,
-                    mapsSourceTitle = "MANUAL_PIN",
-                    needsAiRecheck = false
+                    mapsSourceTitle = "MANUAL_PIN"
                 )
             )
             _needsReoptimizeAfterFix.value = true
@@ -1490,8 +1395,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     latitude = lat,
                     longitude = lng,
                     isAddressFound = found,
-                    mapsSourceTitle = sourceTitle,
-                    needsAiRecheck = if (found) false else stop.needsAiRecheck
+                    mapsSourceTitle = sourceTitle
                 )
             )
             if (parcels.isNotEmpty()) {
@@ -1613,8 +1517,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                                 latitude = if (hasOverrideCoords) overrideLat else if (addrChanged) null else linkedStop.latitude,
                                 longitude = if (hasOverrideCoords) overrideLng else if (addrChanged) null else linkedStop.longitude,
                                 isAddressFound = if (hasOverrideCoords) true else if (addrChanged) false else linkedStop.isAddressFound,
-                                mapsSourceTitle = if (hasOverrideCoords) "MANUAL_PIN" else linkedStop.mapsSourceTitle,
-                                needsAiRecheck = if (hasOverrideCoords) false else if (addrChanged) false else linkedStop.needsAiRecheck
+                                mapsSourceTitle = if (hasOverrideCoords) "MANUAL_PIN" else linkedStop.mapsSourceTitle
                             )
                         )
                         if (!hasOverrideCoords && isRealAddress && (addrChanged || !linkedStop.isAddressFound)) {
@@ -1634,96 +1537,116 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         addr.ifBlank { type.lowercase(Locale.ITALIAN) }
 
     fun optimizeCurrentRoute() {
-        runRouteOptimization(fromCurrentPosition = false)
-    }
-
-    fun reoptimizeRouteFromCurrentLocation() {
-        runRouteOptimization(fromCurrentPosition = true)
-    }
-
-    private fun runRouteOptimization(fromCurrentPosition: Boolean) {
-        if (_isOptimizingRoute.value) return
-        WayStoneCrashReporter.recordAction(
-            if (fromCurrentPosition) "Ricalcolo giro da posizione attuale" else "Ottimizzazione giro"
-        )
-        routeOptimizeJob?.cancel()
-        routeOptimizeJob = viewModelScope.launch {
+        WayStoneCrashReporter.recordAction("Ottimizzazione giro")
+        viewModelScope.launch {
             val route = currentRoute.value ?: return@launch
-            val app = getApplication<Application>()
+            val rawStops = repository.getStopsForRouteOnce(route.id)
+            if (rawStops.isEmpty()) {
+                _actionState.value = AsyncActionState.Error("Aggiungi almeno una fermata prima di ottimizzare.")
+                return@launch
+            }
+            val icyRoads = repository.getActiveIcyRoadsOnce()
             val isOnline = preferences.value.isOnlineMode
-            _isOptimizingRoute.value = true
             _actionState.value = AsyncActionState.Loading(
-                when {
-                    fromCurrentPosition && isOnline ->
-                        "Ricalcolo percorso dalla posizione attuale (evitando strade bloccate)..."
-                    fromCurrentPosition ->
-                        "Ricalcolo percorso offline dalla posizione attuale..."
-                    isOnline ->
-                        "Calcolo percorso stradale più veloce e breve (evitando strade bloccate)..."
-                    else ->
-                        "Ottimizzazione percorso stradale offline..."
-                }
+                if (isOnline) "Calcolo percorso stradale più veloce e breve (evitando strade bloccate)..."
+                else "Ottimizzazione percorso stradale offline..."
             )
             try {
-                val hasLocPerm = ContextCompat.checkSelfPermission(
-                    app,
-                    Manifest.permission.ACCESS_FINE_LOCATION
-                ) == PackageManager.PERMISSION_GRANTED || ContextCompat.checkSelfPermission(
-                    app,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                ) == PackageManager.PERMISSION_GRANTED
-
-                val freshUserCoords = if (fromCurrentPosition && hasLocPerm) {
-                    withTimeoutOrNull(2_500L) {
-                        DeviceHelpers.getCurrentCoordinates(app)
-                    }?.also { _userLocation.value = it } ?: _userLocation.value
-                } else {
-                    _userLocation.value
-                }
-
-                when (
-                    val outcome = RouteReoptimizer.optimizeOrReoptimize(
-                        context = app,
-                        repository = repository,
-                        aiService = aiService,
-                        route = route,
-                        isOnline = isOnline,
-                        personalApiKey = effectivePersonalApiKey(),
-                        userLat = freshUserCoords?.latitude,
-                        userLng = freshUserCoords?.longitude,
-                        fromCurrentPosition = fromCurrentPosition,
-                        activeStopFallback = _showDeliveryPopupForStop.value?.stop
-                    )
-                ) {
-                    is RouteReoptimizeOutcome.NoStops -> {
-                        _actionState.value = AsyncActionState.Error(outcome.reason)
+                // Prioritize learned/imported local coordinates before invoking geocoder/routing
+                val enrichedStops = rawStops.map { s ->
+                    if (s.mapsSourceTitle == "MANUAL_PIN" || AddressNormalizer.isPlaceholderAddress(s.address)) {
+                        s
+                    } else {
+                        val learned = repository.findLearnedCoordinate(s.address, incrementUsage = false)
+                        if (learned != null) {
+                            val needsApply = !s.isAddressFound ||
+                                s.latitude == null ||
+                                s.longitude == null ||
+                                kotlin.math.abs(s.latitude - learned.latitude) > 1e-5 ||
+                                kotlin.math.abs(s.longitude - learned.longitude) > 1e-5
+                            if (needsApply) {
+                                repository.findLearnedCoordinate(s.address, incrementUsage = true)
+                                s.copy(
+                                    latitude = learned.latitude,
+                                    longitude = learned.longitude,
+                                    isAddressFound = true,
+                                    mapsSourceTitle = "LEARNED"
+                                )
+                            } else s
+                        } else s
                     }
-                    is RouteReoptimizeOutcome.Success -> {
-                        _mapsSources.value = outcome.result.mapsSources
-                        _needsReoptimizeAfterFix.value = false
+                }
+                val enrichedById = enrichedStops.associateBy { it.id }
 
-                        val parcelsByStop = currentRouteParcels.value.groupBy { it.stopId }
-                        val newFirstTarget = outcome.nextTargetStop?.let { target ->
-                            StopWithParcels(target, parcelsByStop[target.id].orEmpty())
-                        }
-                        if (fromCurrentPosition && _isNavigatingRoute.value && newFirstTarget != null) {
-                            _showDeliveryPopupForStop.value = newFirstTarget
-                            launchStopTarget(
-                                target = newFirstTarget,
-                                announceInApp = preferences.value.preferredNavEngine != "GOOGLE_MAPS"
-                            )
-                        }
+                val result = aiService.optimizeRoute(
+                    context = getApplication(),
+                    startAddress = route.startAddress,
+                    startLat = route.startLat,
+                    startLng = route.startLng,
+                    endAddress = route.endAddress,
+                    endLat = route.endLat,
+                    endLng = route.endLng,
+                    stops = enrichedStops,
+                    icyRoads = icyRoads,
+                    isOnline = isOnline,
+                    userLat = _userLocation.value?.latitude,
+                    userLng = _userLocation.value?.longitude,
+                    personalApiKey = effectivePersonalApiKey()
+                )
 
-                        val unfoundCount = outcome.updatedPendingStops.count { !it.isAddressFound }
-                        _actionState.value = AsyncActionState.Success(
-                            if (unfoundCount > 0) {
-                                "${outcome.result.summary} ($unfoundCount fermate evidenziate in cima da piazzare sulla mappa)"
-                            } else {
-                                outcome.result.summary
-                            }
+                val byId = result.orderedStops.associateBy { it.stopId }
+                val updatedStops = rawStops.map { orig ->
+                    val base = enrichedById[orig.id] ?: orig
+                    val out = byId[orig.id]
+                    if (out != null) {
+                        base.copy(
+                            orderIndex = out.orderIndex,
+                            latitude = out.latitude,
+                            longitude = out.longitude,
+                            isAddressFound = out.isAddressFound,
+                            iceWarning = out.iceWarning,
+                            address = out.normalizedAddress ?: base.address,
+                            needsAiRecheck = base.needsAiRecheck || !out.isAddressFound
                         )
-                    }
+                    } else base
                 }
+                repository.updateStops(updatedStops)
+
+                val sourcesArr = JSONArray()
+                result.mapsSources.forEach { src ->
+                    sourcesArr.put(
+                        org.json.JSONObject().apply {
+                            put("title", src.title)
+                            put("uri", src.uri)
+                            put("placeId", src.placeId)
+                        }
+                    )
+                }
+
+                repository.updateRoute(
+                    route.copy(
+                        startLat = result.startLat,
+                        startLng = result.startLng,
+                        endLat = result.endLat,
+                        endLng = result.endLng,
+                        estimatedDriveMinutes = result.estimatedDriveMinutes,
+                        optimizationSummary = result.summary,
+                        mapsSourcesJson = sourcesArr.toString(),
+                        routePolylineJson = RoadRoutingEngine.encodeRoutePolyline(result.routePolyline),
+                        lastOptimizedAt = System.currentTimeMillis()
+                    )
+                )
+                _mapsSources.value = result.mapsSources
+                _needsReoptimizeAfterFix.value = false
+
+                val unfoundCount = updatedStops.count { !it.isAddressFound }
+                _actionState.value = AsyncActionState.Success(
+                    if (unfoundCount > 0) {
+                        "${result.summary} ($unfoundCount fermate evidenziate in cima da piazzare sulla mappa)"
+                    } else {
+                        result.summary
+                    }
+                )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Route optimization timeout", e)
                 _actionState.value = AsyncActionState.Error(
@@ -1736,43 +1659,19 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 _actionState.value = AsyncActionState.Error(
                     e.localizedMessage ?: "Errore durante l'ottimizzazione del percorso."
                 )
-            } finally {
-                _isOptimizingRoute.value = false
             }
-        }
-    }
-
-    fun reenableStop(stop: DeliveryStopEntity, selectIfNavigating: Boolean = true) {
-        WayStoneCrashReporter.recordAction("Riattiva fermata ${stop.id}")
-        viewModelScope.launch {
-            val updated = repository.reenableStop(stop.id) ?: stop.copy(
-                isDelivered = false,
-                deliveredAt = null
-            ).also { repository.updateStop(it) }
-            val parcels = currentRouteParcels.value.filter { it.stopId == updated.id }
-            val item = StopWithParcels(updated, parcels)
-            if (selectIfNavigating && _isNavigatingRoute.value) {
-                _showDeliveryPopupForStop.value = item
-                launchStopTarget(
-                    target = item,
-                    announceInApp = false
-                )
-            }
-            refreshPersistentNotification()
-            _actionState.value = AsyncActionState.Success(
-                "Fermata riattivata: ${updated.address.ifBlank { "#${updated.id}" }}"
-            )
         }
     }
 
     fun toggleStopDelivered(stop: DeliveryStopEntity) {
         viewModelScope.launch {
             val nowDelivered = !stop.isDelivered
-            val updatedStop = stop.copy(
-                isDelivered = nowDelivered,
-                deliveredAt = if (nowDelivered) System.currentTimeMillis() else null
+            repository.updateStop(
+                stop.copy(
+                    isDelivered = nowDelivered,
+                    deliveredAt = if (nowDelivered) System.currentTimeMillis() else null
+                )
             )
-            repository.updateStop(updatedStop)
             if (nowDelivered && _isNavigatingRoute.value) {
                 val nextPending = stopsWithParcels.value.firstOrNull {
                     it.stop.id != stop.id && !it.stop.isDelivered && it.stop.isAddressFound
@@ -1786,12 +1685,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     }
                 } else {
                     stopInAppNavigation()
-                }
-            } else if (!nowDelivered && _isNavigatingRoute.value && _showDeliveryPopupForStop.value == null) {
-                val parcels = currentRouteParcels.value.filter { it.stopId == updatedStop.id }
-                _showDeliveryPopupForStop.value = StopWithParcels(updatedStop, parcels)
-                if (preferences.value.preferredNavEngine == "GOOGLE_MAPS") {
-                    WayStoneOverlayCoordinator.startTandemNav(updatedStop.id)
                 }
             }
         }
@@ -1980,7 +1873,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             else -> stop.mapsSourceTitle
         }
 
-        val finalIsAddressFound = isNowFound || (stop.isAddressFound && !addrChanged)
         val updatedStop = stop.copy(
             address = finalAddress,
             recipientName = finalRecipient,
@@ -1988,9 +1880,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             notes = finalDetails,
             latitude = resolvedLat ?: stop.latitude,
             longitude = resolvedLng ?: stop.longitude,
-            isAddressFound = finalIsAddressFound,
+            isAddressFound = isNowFound || (stop.isAddressFound && !addrChanged),
             mapsSourceTitle = finalSourceTitle,
-            needsAiRecheck = !finalIsAddressFound
+            needsAiRecheck = !(isNowFound || addrChanged)
         )
         repository.updateStop(updatedStop)
 
@@ -2104,16 +1996,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         aiRecheckJob?.cancel()
         aiRecheckJob = viewModelScope.launch {
             _isRecheckingAi.value = true
-            _recheckingStopId.value = stop.id
             _actionState.value = AsyncActionState.Loading("2° tentativo AI in corso per '${stop.address}'...")
             try {
                 val freshStop = repository.getStopById(stop.id) ?: stop
                 val ok = executeAiRecheckForStop(freshStop, parcels, apiKey)
-                val reloaded = repository.getStopById(stop.id)
-                _actionState.value = when {
-                    ok -> AsyncActionState.Success("2° tentativo AI riuscito: '${reloaded?.address ?: freshStop.address}' aggiornato e localizzato!")
-                    reloaded?.isAddressFound == true -> AsyncActionState.Success("Ricontrollo AI completato per '${reloaded.address}'.")
-                    else -> AsyncActionState.Error("2° tentativo AI completato: indirizzo non ancora localizzato su mappa.")
+                _actionState.value = if (ok) {
+                    AsyncActionState.Success("2° tentativo AI riuscito: indirizzo aggiornato e localizzato!")
+                } else {
+                    AsyncActionState.Success("2° tentativo AI completato: verifica o posiziona su mappa se manca il civico.")
                 }
             } catch (e: MissingPersonalAiKeyException) {
                 _showPersonalKeyDialog.value = true
@@ -2127,7 +2017,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             } finally {
                 if (aiRecheckJob === coroutineContext[Job]) {
                     _isRecheckingAi.value = false
-                    _recheckingStopId.value = null
                 }
             }
         }
@@ -2136,8 +2025,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     fun retryScannerDraftWithAi() {
         val apiKey = requireAiRecheckPrereqs() ?: return
         val draft = _scannerDraft.value
-        if (draft.scanImagePath.isBlank() && draft.addressName.isBlank() && draft.code39.isBlank()) {
-            _actionState.value = AsyncActionState.Error("Scatta una foto o inserisci codice/indirizzo prima del 2° tentativo AI.")
+        if (draft.scanImagePath.isBlank() && draft.addressName.isBlank()) {
+            _actionState.value = AsyncActionState.Error("Scatta una foto o inserisci almeno un indirizzo prima del 2° tentativo AI.")
             return
         }
         WayStoneCrashReporter.recordAction("2° tentativo AI in Editor CODE39")
@@ -2233,12 +2122,10 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         aiRecheckJob?.cancel()
         aiRecheckJob = viewModelScope.launch {
             _isRecheckingAi.value = true
-            _recheckingParcelId.value = parcel.id
-            _actionState.value = AsyncActionState.Loading("2° tentativo AI su codice ${parcel.code39.ifBlank { parcel.parcelName }}...")
+            _actionState.value = AsyncActionState.Loading("2° tentativo AI su etichetta salvata...")
             var bitmap: Bitmap? = null
             try {
                 val freshParcel = repository.getParcelById(parcel.id) ?: parcel
-                _recheckingParcelId.value = freshParcel.id
                 bitmap = if (freshParcel.scanImagePath.isNotBlank()) {
                     withContext(Dispatchers.IO) {
                         ScanImageStorage.decodeBoundedBitmap(freshParcel.scanImagePath, maxDim = 1440)
@@ -2339,7 +2226,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
                 if (aiRecheckJob === coroutineContext[Job]) {
                     _isRecheckingAi.value = false
-                    _recheckingParcelId.value = null
                 }
             }
         }
@@ -2391,6 +2277,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         arrivedChimeStopIds.clear()
         voiceHelper.stopListening()
         WayStoneOverlayCoordinator.stopTandemNav()
+        FloatingNavOverlayService.stop(getApplication())
     }
 
     fun selectActiveStop(item: StopWithParcels) {
@@ -2496,29 +2383,17 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         val app = getApplication<Application>()
         if (prefs.preferredNavEngine == "GOOGLE_MAPS") {
             WayStoneOverlayCoordinator.startTandemNav(target.stop.id)
-            val usePip = prefs.floatingOverlayEnabled && DeviceHelpers.supportsPictureInPicture(app)
-            val alreadyInPip = WayStoneOverlayCoordinator.isOverlayServiceRunning.value
-            if (usePip && !alreadyInPip) {
-                _enterPipModeEvent.tryEmit(Unit)
-                viewModelScope.launch {
-                    delay(180L)
-                    DeviceHelpers.openInGoogleMaps(
-                        context = app,
-                        latitude = target.stop.latitude,
-                        longitude = target.stop.longitude,
-                        address = target.stop.address,
-                        navigationMode = true
-                    )
-                }
-            } else {
-                DeviceHelpers.openInGoogleMaps(
-                    context = app,
-                    latitude = target.stop.latitude,
-                    longitude = target.stop.longitude,
-                    address = target.stop.address,
-                    navigationMode = true
-                )
+            WayStoneOverlayCoordinator.armMapsExitAutoConfirm()
+            if (prefs.floatingOverlayEnabled && DeviceHelpers.hasOverlayPermission(app)) {
+                FloatingNavOverlayService.start(app)
             }
+            DeviceHelpers.openInGoogleMaps(
+                context = app,
+                latitude = target.stop.latitude,
+                longitude = target.stop.longitude,
+                address = target.stop.address,
+                navigationMode = true
+            )
         }
         if (announceInApp) {
             announceStop(target)
@@ -2608,7 +2483,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                                     latitude = learned.latitude,
                                     longitude = learned.longitude,
                                     isAddressFound = true,
-                                    mapsSourceTitle = "LEARNED"
+                                    mapsSourceTitle = "LEARNED",
+                                    needsAiRecheck = false
                                 )
                             )
                         }
@@ -2632,7 +2508,8 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             currentStop.copy(
                                 latitude = loc.first,
                                 longitude = loc.second,
-                                isAddressFound = true
+                                isAddressFound = true,
+                                needsAiRecheck = false
                             )
                         )
                     }
@@ -2668,32 +2545,22 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
         var targetRouteId = existing.routeId
         var targetStopId = existing.stopId
-        val hasManualCoords = draft.manualLat != null && draft.manualLng != null && hasRealAddress
         if (targetStopId != null && hasRealAddress) {
             val linkedStop = repository.getStopById(targetStopId)
-            val coordsChanged = linkedStop != null && hasManualCoords && (
-                linkedStop.latitude != draft.manualLat ||
-                    linkedStop.longitude != draft.manualLng ||
-                    !linkedStop.isAddressFound
-                )
-            if (linkedStop != null && (!linkedStop.address.equals(cleanAddress, ignoreCase = true) || coordsChanged)) {
+            if (linkedStop != null && !linkedStop.address.equals(cleanAddress, ignoreCase = true)) {
                 repository.updateStop(
                     linkedStop.copy(
                         address = cleanAddress,
                         recipientName = draft.recipientName.trim().ifBlank { linkedStop.recipientName },
                         phoneNumber = draft.phoneNumber.trim().ifBlank { linkedStop.phoneNumber },
                         notes = draft.details.trim().ifBlank { linkedStop.notes },
-                        latitude = if (hasManualCoords) draft.manualLat else null,
-                        longitude = if (hasManualCoords) draft.manualLng else null,
-                        isAddressFound = hasManualCoords,
-                        mapsSourceTitle = if (hasManualCoords) "MANUAL_PIN" else linkedStop.mapsSourceTitle,
-                        needsAiRecheck = !hasManualCoords && !hasRealAddress,
+                        latitude = null,
+                        longitude = null,
+                        isAddressFound = false,
                         scanImagePath = linkedStop.scanImagePath.ifBlank { existing.scanImagePath }
                     )
                 )
-                if (!hasManualCoords) {
-                    geocodeAndPinStopInBackground(linkedStop.id, cleanAddress)
-                }
+                geocodeAndPinStopInBackground(linkedStop.id, cleanAddress)
             }
         } else if (targetStopId == null && draft.addToActiveRoute && hasRealAddress) {
             val route = currentRoute.value ?: repository.ensureInitialRoute()
@@ -2707,16 +2574,10 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 inTrunk = if (draft.parcelType == "PACCO") draft.inTrunk else false,
                 details = draft.details,
                 ambiguousPositions = encodedAmbiguous,
-                latitude = if (hasManualCoords) draft.manualLat else null,
-                longitude = if (hasManualCoords) draft.manualLng else null,
-                mapsSourceTitle = if (hasManualCoords) "MANUAL_PIN" else "",
-                scanImagePath = existing.scanImagePath,
-                needsAiRecheck = false
+                scanImagePath = existing.scanImagePath
             )
             targetRouteId = route.id
-            if (!hasManualCoords) {
-                geocodeAndPinStopInBackground(targetStopId, cleanAddress)
-            }
+            geocodeAndPinStopInBackground(targetStopId, cleanAddress)
         }
 
         repository.updateParcel(
@@ -2778,93 +2639,58 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         return targetStopId to parcelId
     }
 
-    private data class ScanWithFallbackOutcome(
-        val result: LabelScanResult,
-        val resolvedLat: Double?,
-        val resolvedLng: Double?,
-        val mapsSourceTitle: String,
-        val usedSecondAttempt: Boolean
-    )
-
-    private suspend fun analyzeWithOptionalSecondAiAttempt(
-        bitmap: Bitmap,
-        useCloudAi: Boolean,
-        primaryApiKey: String,
-        prefs: UserPreferences,
-        onSecondAttemptStarting: () -> Unit = {}
-    ): ScanWithFallbackOutcome {
-        val primaryRes = aiService.analyzeLabelImage(bitmap, useCloudAi, primaryApiKey)
-        val primaryAddr = primaryRes.address.trim()
-        val primaryHasRealAddr = primaryAddr.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(primaryAddr)
-
-        val learned = if (primaryHasRealAddr) {
-            repository.findLearnedCoordinate(primaryAddr)
-        } else null
-
-        // Never trigger automatic 2nd-attempt AI fallback globally:
-        // the 2nd AI attempt is invoked strictly on demand per individual code/stop button tap.
-        return ScanWithFallbackOutcome(
-            result = primaryRes,
-            resolvedLat = learned?.latitude,
-            resolvedLng = learned?.longitude,
-            mapsSourceTitle = if (learned != null) "LEARNED" else "",
-            usedSecondAttempt = false
-        )
-    }
-
     fun analyzeSingleCroppedBitmap(bitmap: Bitmap, forceCloudAi: Boolean? = null) {
-        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
-            _actionState.value = AsyncActionState.Error("Immagine non valida o già chiusa.")
-            return
-        }
         WayStoneCrashReporter.recordAction("Analisi singola etichetta")
-        singleScanJob?.cancel()
-        singleScanJob = viewModelScope.launch {
+        viewModelScope.launch {
+            val prefs = preferences.value
+            val useCloudAi = forceCloudAi ?: (isUserSignedIn.value && prefs.isOnlineMode && prefs.useAiScan)
+            if (useCloudAi && !isUserSignedIn.value) {
+                _showLoginRequiredDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    getApplication<Application>().getString(R.string.google_sign_in_message)
+                )
+                return@launch
+            }
+            if (useCloudAi && !prefs.isOnlineMode) {
+                _actionState.value = AsyncActionState.Error(
+                    "Attiva la modalità Online nel menu per l'AI Gemini, oppure scegli OCR Locale."
+                )
+                return@launch
+            }
+            val apiKey = if (useCloudAi) effectivePersonalApiKey() else ""
+            if (useCloudAi && apiKey.isBlank()) {
+                _showPersonalKeyDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    "Configura la tua chiave Google AI Studio nel menu (o seleziona OCR Locale)."
+                )
+                return@launch
+            }
             val appContext = getApplication<Application>()
-            var savedImagePath = ""
+            val savedImagePath = withContext(Dispatchers.IO) {
+                ScanImageStorage.saveScanBitmap(appContext, bitmap)
+            }.orEmpty()
+            _actionState.value = AsyncActionState.Loading(
+                if (useCloudAi) "Analisi AI Gemini etichetta e ricostruzione CODE39..."
+                else "Lettura OCR locale in corso..."
+            )
             try {
-                val prefs = preferences.value
-                val useCloudAi = forceCloudAi ?: (isUserSignedIn.value && prefs.isOnlineMode && prefs.useAiScan)
-                if (useCloudAi && !isUserSignedIn.value) {
-                    _showLoginRequiredDialog.value = true
-                    _actionState.value = AsyncActionState.Error(
-                        appContext.getString(R.string.google_sign_in_message)
-                    )
-                    return@launch
+                val firstPass = aiService.analyzeLabelImage(bitmap, useCloudAi, apiKey)
+                val firstHasAddress = firstPass.address.trim().let {
+                    it.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(it)
                 }
-                if (useCloudAi && !prefs.isOnlineMode) {
-                    _actionState.value = AsyncActionState.Error(
-                        "Attiva la modalità Online nel menu per l'AI Gemini, oppure scegli OCR Locale."
+                val result = if (!firstHasAddress &&
+                    prefs.autoAiFallbackOnMissingAddress &&
+                    isUserSignedIn.value &&
+                    prefs.isOnlineMode &&
+                    effectivePersonalApiKey().isNotBlank()
+                ) {
+                    _actionState.value = AsyncActionState.Loading(
+                        "Indirizzo assente: 2° tentativo AI sull'etichetta..."
                     )
-                    return@launch
+                    maybeRunAutoAiSecondAttempt(bitmap, firstPass)
+                } else {
+                    firstPass
                 }
-                val apiKey = if (useCloudAi) effectivePersonalApiKey() else ""
-                if (useCloudAi && apiKey.isBlank()) {
-                    _showPersonalKeyDialog.value = true
-                    _actionState.value = AsyncActionState.Error(
-                        "Configura la tua chiave Google AI Studio nel menu (o seleziona OCR Locale)."
-                    )
-                    return@launch
-                }
-                savedImagePath = withContext(Dispatchers.IO) {
-                    ScanImageStorage.saveScanBitmap(appContext, bitmap)
-                }.orEmpty()
-                _actionState.value = AsyncActionState.Loading(
-                    if (useCloudAi) "Analisi AI Gemini etichetta e ricostruzione CODE39..."
-                    else "Lettura OCR locale in corso..."
-                )
-                val outcome = analyzeWithOptionalSecondAiAttempt(
-                    bitmap = bitmap,
-                    useCloudAi = useCloudAi,
-                    primaryApiKey = apiKey,
-                    prefs = prefs,
-                    onSecondAttemptStarting = {
-                        _actionState.value = AsyncActionState.Loading(
-                            "Indirizzo mancante/non trovato: 2° tentativo AI in corso..."
-                        )
-                    }
-                )
-                val result = outcome.result
                 val cleanCode = result.code39.uppercase(Locale.ROOT).trim().ifBlank { "0000000000000" }
                 val cleanAddress = result.address.trim()
                 val hasRealAddress = cleanAddress.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(cleanAddress)
@@ -2885,13 +2711,10 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         inTrunk = false,
                         details = result.details,
                         ambiguousPositions = result.encodeAmbiguous(),
-                        latitude = outcome.resolvedLat,
-                        longitude = outcome.resolvedLng,
-                        mapsSourceTitle = outcome.mapsSourceTitle,
                         scanImagePath = savedImagePath,
-                        needsAiRecheck = !hasRealAddress || (outcome.usedSecondAttempt && outcome.resolvedLat == null)
+                        needsAiRecheck = !hasRealAddress
                     )
-                    if (hasRealAddress && outcome.resolvedLat == null) {
+                    if (hasRealAddress) {
                         geocodeAndPinStopInBackground(targetStopId, cleanAddress)
                     }
                 }
@@ -2932,20 +2755,14 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     details = result.details,
                     ambiguousChars = result.ambiguousChars,
                     addToActiveRoute = addToRoute,
-                    scanImagePath = savedImagePath,
-                    manualLat = outcome.resolvedLat,
-                    manualLng = outcome.resolvedLng
+                    scanImagePath = savedImagePath
                 )
                 _actionState.value = AsyncActionState.Success(
                     when {
-                        outcome.usedSecondAttempt && hasRealAddress && outcome.resolvedLat != null ->
-                            "2° tentativo AI riuscito: indirizzo trovato, localizzato e salvato!"
-                        outcome.usedSecondAttempt && hasRealAddress ->
-                            "2° tentativo AI ha estratto '$cleanAddress'. Verifica o posiziona su mappa."
                         targetStopId != null && hasRealAddress && result.code39.isNotBlank() ->
                             "Salvato nei Codici di oggi e aggiunto alla mappa del giro!"
                         targetStopId != null && !hasRealAddress ->
-                            "Indirizzo non rilevato: foto salvata per la correzione o 2° tentativo AI."
+                            "Indirizzo non rilevato: foto salvata per la correzione manuale."
                         targetStopId != null ->
                             "Etichetta salvata e aggiunta alla mappa. Verifica il CODE39."
                         result.code39.isNotBlank() ->
@@ -3003,10 +2820,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             e.localizedMessage ?: "Errore analisi immagine."
                         }
                     )
-                }
-            } finally {
-                if (!bitmap.isRecycled) {
-                    bitmap.recycle()
                 }
             }
         }
@@ -3080,7 +2893,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             var lastResult: LabelScanResult? = null
             var lastSavedId: Long? = null
             var lastImagePath = ""
-            var lastResolvedCoords: Pair<Double, Double>? = null
             val appContext = getApplication<Application>()
 
             try {
@@ -3090,7 +2902,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     var savedImagePath = ""
                     try {
                         bmp = withContext(Dispatchers.IO) {
-                            decodeBoundedBitmapForBatch(appContext, uri, cropSpecs[index], maxDim = 1600)
+                            decodeBoundedBitmapForBatch(appContext, uri, cropSpecs[index], maxDim = 1280)
                         }
                         if (bmp == null) {
                             failed++
@@ -3100,22 +2912,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             }.orEmpty()
                             lastImagePath = savedImagePath
 
-                            val outcome = analyzeWithOptionalSecondAiAttempt(
-                                bitmap = bmp,
-                                useCloudAi = useCloudAi,
-                                primaryApiKey = apiKey,
-                                prefs = prefs,
-                                onSecondAttemptStarting = {
-                                    _actionState.value = AsyncActionState.Loading(
-                                        "Scansione multipla (${index + 1}/$total): 2° tentativo AI..."
-                                    )
-                                }
-                            )
-                            val res = outcome.result
+                            val firstPass = aiService.analyzeLabelImage(bmp, useCloudAi, apiKey)
+                            val res = maybeRunAutoAiSecondAttempt(bmp, firstPass)
                             lastResult = res
-                            lastResolvedCoords = if (outcome.resolvedLat != null && outcome.resolvedLng != null) {
-                                outcome.resolvedLat to outcome.resolvedLng
-                            } else null
                             val cleanAddress = res.address.trim()
                             val hasRealAddress = cleanAddress.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(cleanAddress)
                             val addressName = if (hasRealAddress) {
@@ -3136,13 +2935,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                                     inTrunk = false,
                                     details = res.details,
                                     ambiguousPositions = res.encodeAmbiguous(),
-                                    latitude = outcome.resolvedLat,
-                                    longitude = outcome.resolvedLng,
-                                    mapsSourceTitle = outcome.mapsSourceTitle,
+                                    latitude = null,
+                                    longitude = null,
                                     scanImagePath = savedImagePath,
-                                    needsAiRecheck = !hasRealAddress || (outcome.usedSecondAttempt && outcome.resolvedLat == null)
+                                    needsAiRecheck = !hasRealAddress
                                 )
-                                if (hasRealAddress && outcome.resolvedLat == null) {
+                                if (hasRealAddress) {
                                     geocodeAndPinStopInBackground(stopId, cleanAddress)
                                 }
                                 lastSavedId = repository.insertStandaloneParcel(
@@ -3242,9 +3040,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         details = lastResult?.details.orEmpty(),
                         ambiguousChars = lastResult?.ambiguousChars.orEmpty(),
                         addToActiveRoute = addDirectlyToRoute,
-                        scanImagePath = lastImagePath,
-                        manualLat = lastResolvedCoords?.first,
-                        manualLng = lastResolvedCoords?.second
+                        scanImagePath = lastImagePath
                     )
                 } else {
                     _activeScanResult.value = null
@@ -3252,9 +3048,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
                 if (firstPhoneSuggestion != null) {
                     _pendingContactSuggestion.value = firstPhoneSuggestion
-                }
-                if (total > 1 && (processed + failed) > 0) {
-                    _selectedSection.value = NavSection.CODES
                 }
                 _actionState.value = if (failed > 0) {
                     AsyncActionState.Success("Scansione completata: $processed lette, $failed salvate con foto per correzione manuale.")
@@ -3313,9 +3106,10 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     sampleSize *= 2
                 }
                 val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize.coerceAtLeast(1) }
-                context.contentResolver.openInputStream(uri)?.use { stream ->
+                val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
                     BitmapFactory.decodeStream(stream, null, decodeOpts)
                 }
+                applyExifOrientationIfNeeded(context, uri, decoded)
             }
         }
 
@@ -3345,6 +3139,85 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun applyExifOrientationIfNeeded(context: Context, uri: Uri, bitmap: Bitmap?): Bitmap? {
+        if (bitmap == null || bitmap.isRecycled) return bitmap
+        val orientation = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> return bitmap
+        }
+        return runCatching {
+            val matrix = Matrix().apply { postRotate(degrees) }
+            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            if (rotated !== bitmap && !bitmap.isRecycled) bitmap.recycle()
+            rotated
+        }.getOrElse { bitmap }
+    }
+
+    private suspend fun maybeRunAutoAiSecondAttempt(
+        bitmap: Bitmap,
+        firstPass: LabelScanResult
+    ): LabelScanResult {
+        val cleanFirstAddr = firstPass.address.trim()
+        val hasValidFirstAddr = cleanFirstAddr.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(cleanFirstAddr)
+        if (hasValidFirstAddr) return firstPass
+
+        val prefs = preferences.value
+        if (!prefs.autoAiFallbackOnMissingAddress || !isUserSignedIn.value || !prefs.isOnlineMode) {
+            return firstPass
+        }
+        val key = effectivePersonalApiKey()
+        if (key.isBlank()) return firstPass
+
+        val nearLat = _userLocation.value?.latitude ?: currentRoute.value?.startLat
+        val nearLng = _userLocation.value?.longitude ?: currentRoute.value?.startLng
+        return try {
+            val retry = aiService.recheckLabelOrAddressWithAi(
+                bitmap = bitmap,
+                previousAddress = cleanFirstAddr,
+                previousRecipient = firstPass.recipientName,
+                previousPhone = firstPass.phoneNumber,
+                previousDetails = firstPass.details,
+                previousCode39 = firstPass.code39,
+                isUnlocatedOnMap = true,
+                nearLat = nearLat,
+                nearLng = nearLng,
+                personalApiKey = key
+            )
+            val retryAddr = retry.address.trim()
+            val retryHasValidAddr = retryAddr.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(retryAddr)
+            firstPass.copy(
+                code39 = firstPass.code39.ifBlank { retry.code39 },
+                ambiguousChars = if (firstPass.ambiguousChars.isNotEmpty()) firstPass.ambiguousChars else retry.ambiguousChars,
+                parcelType = if (firstPass.parcelType == "RACCOMANDATA" || retry.parcelType == "RACCOMANDATA") {
+                    "RACCOMANDATA"
+                } else {
+                    firstPass.parcelType
+                },
+                address = if (retryHasValidAddr) retryAddr else firstPass.address,
+                recipientName = retry.recipientName.trim().ifBlank { firstPass.recipientName },
+                phoneNumber = retry.phoneNumber.trim().ifBlank { firstPass.phoneNumber },
+                details = retry.details.trim().ifBlank { firstPass.details },
+                usedOnlineAi = true
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Auto AI 2nd attempt failed gracefully; keeping pass-1 scan result", e)
+            firstPass
+        }
+    }
+
     fun processBatchCaptures(
         bitmaps: List<Bitmap>,
         addDirectlyToRoute: Boolean,
@@ -3354,38 +3227,37 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         WayStoneCrashReporter.recordAction("Scansione batch fotocamera (${bitmaps.size} scatti)")
         batchScanJob?.cancel()
         batchScanJob = viewModelScope.launch {
-            try {
-                val prefs = preferences.value
-                val useCloudAi = forceCloudAi ?: (isUserSignedIn.value && prefs.isOnlineMode && prefs.useAiScan)
-                if (useCloudAi && !isUserSignedIn.value) {
-                    _batchQueueCount.value = 0
-                    _batchProgress.value = null
-                    _showLoginRequiredDialog.value = true
-                    _actionState.value = AsyncActionState.Error(
-                        getApplication<Application>().getString(R.string.google_sign_in_message)
-                    )
-                    return@launch
-                }
-                if (useCloudAi && !prefs.isOnlineMode) {
-                    _batchQueueCount.value = 0
-                    _batchProgress.value = null
-                    _actionState.value = AsyncActionState.Error(
-                        "Attiva la modalità Online nel menu per l'AI Gemini, oppure scegli OCR Locale."
-                    )
-                    return@launch
-                }
-                val apiKey = if (useCloudAi) effectivePersonalApiKey() else ""
-                if (useCloudAi && apiKey.isBlank()) {
-                    _batchQueueCount.value = 0
-                    _batchProgress.value = null
-                    _showPersonalKeyDialog.value = true
-                    _actionState.value = AsyncActionState.Error(
-                        "Configura la tua chiave Google AI Studio nel menu (o seleziona OCR Locale)."
-                    )
-                    return@launch
-                }
+            val prefs = preferences.value
+            val useCloudAi = forceCloudAi ?: (isUserSignedIn.value && prefs.isOnlineMode && prefs.useAiScan)
+            if (useCloudAi && !isUserSignedIn.value) {
+                _batchQueueCount.value = 0
+                _batchProgress.value = null
+                _showLoginRequiredDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    getApplication<Application>().getString(R.string.google_sign_in_message)
+                )
+                return@launch
+            }
+            if (useCloudAi && !prefs.isOnlineMode) {
+                _batchQueueCount.value = 0
+                _batchProgress.value = null
+                _actionState.value = AsyncActionState.Error(
+                    "Attiva la modalità Online nel menu per l'AI Gemini, oppure scegli OCR Locale."
+                )
+                return@launch
+            }
+            val apiKey = if (useCloudAi) effectivePersonalApiKey() else ""
+            if (useCloudAi && apiKey.isBlank()) {
+                _batchQueueCount.value = 0
+                _batchProgress.value = null
+                _showPersonalKeyDialog.value = true
+                _actionState.value = AsyncActionState.Error(
+                    "Configura la tua chiave Google AI Studio nel menu (o seleziona OCR Locale)."
+                )
+                return@launch
+            }
 
-                val route = currentRoute.value ?: repository.ensureInitialRoute()
+            val route = currentRoute.value ?: repository.ensureInitialRoute()
             val total = bitmaps.size
             _batchQueueCount.value = total
             _batchProgress.value = BatchScanProgress(processed = 0, total = total, failed = 0)
@@ -3396,7 +3268,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             var lastResult: LabelScanResult? = null
             var lastSavedId: Long? = null
             var lastImagePath = ""
-            var lastResolvedCoords: Pair<Double, Double>? = null
             val appContext = getApplication<Application>()
 
             try {
@@ -3409,22 +3280,9 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         }.orEmpty()
                         lastImagePath = savedImagePath
 
-                        val outcome = analyzeWithOptionalSecondAiAttempt(
-                            bitmap = bmp,
-                            useCloudAi = useCloudAi,
-                            primaryApiKey = apiKey,
-                            prefs = prefs,
-                            onSecondAttemptStarting = {
-                                _actionState.value = AsyncActionState.Loading(
-                                    "Scansione multipla (${index + 1}/$total): 2° tentativo AI..."
-                                )
-                            }
-                        )
-                        val res = outcome.result
+                        val firstPass = aiService.analyzeLabelImage(bmp, useCloudAi, apiKey)
+                        val res = maybeRunAutoAiSecondAttempt(bmp, firstPass)
                         lastResult = res
-                        lastResolvedCoords = if (outcome.resolvedLat != null && outcome.resolvedLng != null) {
-                            outcome.resolvedLat to outcome.resolvedLng
-                        } else null
                         val cleanAddress = res.address.trim()
                         val hasRealAddress = cleanAddress.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(cleanAddress)
                         val addressName = if (hasRealAddress) {
@@ -3445,13 +3303,12 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                                 inTrunk = false,
                                 details = res.details,
                                 ambiguousPositions = res.encodeAmbiguous(),
-                                latitude = outcome.resolvedLat,
-                                longitude = outcome.resolvedLng,
-                                mapsSourceTitle = outcome.mapsSourceTitle,
+                                latitude = null,
+                                longitude = null,
                                 scanImagePath = savedImagePath,
-                                needsAiRecheck = !hasRealAddress || (outcome.usedSecondAttempt && outcome.resolvedLat == null)
+                                needsAiRecheck = !hasRealAddress
                             )
-                            if (hasRealAddress && outcome.resolvedLat == null) {
+                            if (hasRealAddress) {
                                 geocodeAndPinStopInBackground(stopId, cleanAddress)
                             }
                             lastSavedId = repository.insertStandaloneParcel(
@@ -3549,9 +3406,7 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         details = lastResult?.details.orEmpty(),
                         ambiguousChars = lastResult?.ambiguousChars.orEmpty(),
                         addToActiveRoute = addDirectlyToRoute,
-                        scanImagePath = lastImagePath,
-                        manualLat = lastResolvedCoords?.first,
-                        manualLng = lastResolvedCoords?.second
+                        scanImagePath = lastImagePath
                     )
                 } else {
                     _activeScanResult.value = null
@@ -3559,9 +3414,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
                 if (firstPhoneSuggestion != null) {
                     _pendingContactSuggestion.value = firstPhoneSuggestion
-                }
-                if (total > 1 && (processed + failed) > 0) {
-                    _selectedSection.value = NavSection.CODES
                 }
                 _actionState.value = if (failed > 0) {
                     AsyncActionState.Success("Scansione completata: $processed lette, $failed salvate con foto per correzione manuale.")
@@ -3584,11 +3436,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 if (batchScanJob === coroutineContext[Job]) {
                     _batchQueueCount.value = 0
                     _batchProgress.value = null
-                }
-            }
-            } finally {
-                bitmaps.forEach { bmp ->
-                    if (!bmp.isRecycled) bmp.recycle()
                 }
             }
         }
@@ -3945,53 +3792,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun addDrawnIcyZone(
-        strokes: List<List<Pair<Double, Double>>>,
-        brushRadiusMeters: Double,
-        notes: String
-    ) {
-        val cleaned = strokes.mapNotNull { stroke ->
-            val pts = stroke.filter { (lat, lng) ->
-                AddressNormalizer.isValidCoordinatePair(lat, lng)
-            }
-            if (pts.isEmpty()) null else pts
-        }
-        if (cleaned.isEmpty()) return
-
-        val allPts = cleaned.flatten()
-        val firstPt = allPts.first()
-        val lastPt = allPts.last()
-        val clampedRadius = brushRadiusMeters.coerceIn(30.0, 400.0)
-        val encodedJson = RoadRoutingEngine.encodeBrushStrokes(cleaned)
-        if (encodedJson.isBlank()) return
-
-        val label = notes.trim().ifBlank {
-            "Area mappa (${clampedRadius.toInt()} m)"
-        }
-        val subtitle = "Disegnata (${allPts.size} punti)"
-
-        viewModelScope.launch {
-            repository.insertIcyRoad(
-                IcyRoadEntity(
-                    pointA = label,
-                    pointB = subtitle,
-                    notes = notes.trim(),
-                    latA = firstPt.first,
-                    lngA = firstPt.second,
-                    latB = lastPt.first,
-                    lngB = lastPt.second,
-                    isActive = true,
-                    zoneType = "BRUSH",
-                    brushRadiusMeters = clampedRadius,
-                    zonePointsJson = encodedJson
-                )
-            )
-            _actionState.value = AsyncActionState.Success(
-                "Zona bloccata salvata (pennello ${clampedRadius.toInt()} m)."
-            )
-        }
-    }
-
     fun toggleIcyRoadActive(road: IcyRoadEntity) {
         viewModelScope.launch {
             repository.updateIcyRoad(road.copy(isActive = !road.isActive))
@@ -4189,14 +3989,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
-        draftSyncJob?.cancel()
-        singleScanJob?.cancel()
-        batchScanJob?.cancel()
-        aiRecheckJob?.cancel()
-        routeOptimizeJob?.cancel()
-        updateCheckJob?.cancel()
-        updateDownloadJob?.cancel()
-        aiService.close()
         voiceHelper.release()
     }
 }

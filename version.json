@@ -1,14 +1,12 @@
 {
-  "versionName": "1.4.5.8",
-  "versionCode": 18,
-  "tagName": "v1.4.5.8",
-  "title": "WayStone39 v1.4.5.8",
-  "notes": "Fix riconoscimento indirizzi in OCR locale e AI Gemini, ritaglio foto intera di default e passaggio diretto da Scansione a Codici.",
-  "apkUrl": "https://github.com/susamogus5251/WayStone39/releases/download/v1.4.5.8/WayStone39-v1.4.5.8.apk",
-  "fallbackApkUrls": [
-    "https://github.com/susamogus5251/WayStone39/releases/download/v1.4.5.8/WayStone39-v1.4.5.8-release.apk",
-    "https://github.com/susamogus5251/WayStone39/releases/latest/download/WayStone39-latest.apk"
-  ],
+  "versionName": "1.4.3",
+  "versionCode": 8,
+  "tagName": "v1.4.3",
+  "title": "WayStone39 v1.4.3",
+  "notes": "Aggiornamento WayStone39 v1.4.3 pronto per il download e installazione automatica.",
+  "apkUrl": "releases/WayStone39-v1.4.3.apk",
   "apkParts": [],
-  "releaseUrl": "https://github.com/susamogus5251/WayStone39/releases/tag/v1.4.5.8"
+  "releaseUrl": "https://github.com/susamogus5251/WayStone39",
+  "apkSizeBytes": 0,
+  "apkSha256": ""
 }

@@ -435,14 +435,22 @@ class WayStoneRepository(
 
         val exact = learnedDao.getByKey(key)
         val matched = exact ?: run {
-            val strippedQuery = AddressNormalizer.stripCapFromKey(key)
-            if (strippedQuery.length < 4) null
-            else {
-                val all = learnedDao.getAllLearnedOnce()
-                val candidates = all.filter { entry ->
-                    AddressNormalizer.stripCapFromKey(entry.normalizedKey) == strippedQuery
+            val noCivicKey = AddressNormalizer.stripCivicSuffixFromKey(key)
+            val exactNoCivic = if (noCivicKey.isNotBlank() && noCivicKey != key) {
+                learnedDao.getByKey(noCivicKey)
+            } else null
+            exactNoCivic ?: run {
+                val strippedQuery = AddressNormalizer.stripCapFromKey(noCivicKey.ifBlank { key })
+                if (strippedQuery.length < 4) null
+                else {
+                    val all = learnedDao.getAllLearnedOnce()
+                    val candidates = all.filter { entry ->
+                        AddressNormalizer.stripCapFromKey(
+                            AddressNormalizer.stripCivicSuffixFromKey(entry.normalizedKey)
+                        ) == strippedQuery
+                    }
+                    if (candidates.size == 1) candidates.first() else null
                 }
-                if (candidates.size == 1) candidates.first() else null
             }
         }
 

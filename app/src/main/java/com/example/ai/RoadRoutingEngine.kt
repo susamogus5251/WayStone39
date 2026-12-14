@@ -7,6 +7,9 @@ import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.IcyRoadEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
@@ -49,38 +52,63 @@ object RoadRoutingEngine {
     private val routeMemCache = LruCache<String, OsrmRouteResult>(32)
     private val tableMemCache = LruCache<String, OsrmMatrix>(16)
 
+    private val nominatimMutex = Mutex()
+    @Volatile
+    private var lastNominatimRequestMs: Long = 0L
+
     private val italianStreetAbbrevRegex = listOf(
+        Regex("(?i)\\bv1a\\b") to "Via",
+        Regex("(?i)\\bvla\\b") to "Via",
         Regex("(?i)\\bv\\.le\\b\\.?") to "Viale",
+        Regex("(?i)\\bvle\\b\\.?") to "Viale",
         Regex("(?i)\\bv\\.lo\\b\\.?") to "Vicolo",
+        Regex("(?i)\\bvlo\\b\\.?") to "Vicolo",
         Regex("(?i)\\bp\\.zza\\b\\.?") to "Piazza",
         Regex("(?i)\\bp\\.za\\b\\.?") to "Piazza",
         Regex("(?i)\\bpzza\\b\\.?") to "Piazza",
         Regex("(?i)\\bpza\\b\\.?") to "Piazza",
+        Regex("(?i)\\bp\\.tta\\b\\.?") to "Piazzetta",
+        Regex("(?i)\\bptta\\b\\.?") to "Piazzetta",
         Regex("(?i)\\bp\\.le\\b\\.?") to "Piazzale",
         Regex("(?i)\\bc\\.so\\b\\.?") to "Corso",
         Regex("(?i)\\bc/so\\b\\.?") to "Corso",
+        Regex("(?i)\\bcso\\b\\.?") to "Corso",
         Regex("(?i)\\bl\\.go\\b\\.?") to "Largo",
+        Regex("(?i)\\blgo\\b\\.?") to "Largo",
+        Regex("(?i)\\bcirc\\.ne\\b\\.?") to "Circonvallazione",
+        Regex("(?i)\\bc\\.ne\\b\\.?") to "Circonvallazione",
         Regex("(?i)\\bfraz\\.?") to "Frazione",
         Regex("(?i)\\bloc\\.?") to "Località",
         Regex("(?i)\\bc\\.da\\b\\.?") to "Contrada",
         Regex("(?i)\\breg\\.(?=\\s*[A-Za-zÀ-ÿ])") to "Regione ",
         Regex("(?i)\\bborg\\.(?=\\s*[A-Za-zÀ-ÿ])") to "Borgata ",
+        Regex("(?i)\\bcasc\\.(?=\\s*[A-Za-zÀ-ÿ])") to "Cascina ",
         Regex("(?i)\\bstr\\.(?=\\s*[A-Za-zÀ-ÿ])") to "Strada ",
         Regex("(?i)\\bvic\\.(?=\\s*[A-Za-zÀ-ÿ])") to "Vicolo ",
         Regex("(?i)\\btrav\\.(?=\\s*[A-Za-zÀ-ÿ])") to "Traversa ",
         Regex("(?i)\\bs\\.s\\.\\s*") to "Strada Statale ",
         Regex("(?i)\\bs\\.p\\.\\s*") to "Strada Provinciale ",
         Regex("(?i)\\bs\\.r\\.\\s*") to "Strada Regionale ",
+        Regex("(?i)\\bs\\.c\\.\\s*") to "Strada Comunale ",
         Regex("(?i)(?:^|(?<=[,\\-:]\\s{0,2}))v[./]\\s*(?=[A-Za-zÀ-ÿ])") to "Via "
     )
 
     private val deliveryNoiseSuffixRegex = Regex(
         "(?i)\\s*(?:,|\\(|-)?\\s*(?:citofono|campanello|piano|scala|interno|int\\.?|presso|c/o|cancello|portineria)\\b.*$"
     )
+    private val trailingCountryRegex = Regex("(?i)(?:,\\s*|\\s+)(?:italia|italy)\\s*$")
+    private val fusedCivicRegex = Regex("(?<=\\p{L}{3})(\\d{1,4}(?:/[A-Za-z]{1,2})?)\\b")
+    private val itCapPrefixRegex = Regex("(?i)\\bIT[\\s-]+(\\d{5})\\b")
+    private val civicSuffixRegex = Regex("(?i)(\\b\\d{1,4})\\s*(?:/\\s*[A-Za-z]{1,2}|\\s+(?:bis|ter|quater|rosso|nero))\\b")
+    private val sncRegex = Regex("(?i)(?:,\\s*|\\s+)\\bs\\.?n\\.?c\\.?\\b")
+    private val capWordRegex = Regex("\\b\\d{5}\\b")
+    private val standaloneCivicNumberRegex = Regex("(?i)^(?:n[°.]?|nr\\.?|num\\.?)?\\s*\\d{1,4}(?:\\s*/\\s*[a-z]{1,2})?$")
 
     fun normalizeItalianAddress(raw: String): String {
         var clean = raw
             .replace(deliveryNoiseSuffixRegex, "")
+            .replace(trailingCountryRegex, "")
+            .replace(itCapPrefixRegex, "$1")
             .replace(Regex("\\s+"), " ")
             .trim()
             .trimEnd(',', '-', ';')
@@ -88,9 +116,63 @@ object RoadRoutingEngine {
         for ((pattern, replacement) in italianStreetAbbrevRegex) {
             clean = clean.replace(pattern, replacement)
         }
-        // Separate "SNC" or ", 12/A" cleanly without breaking house numbers
+        clean = clean.replace(fusedCivicRegex, " $1")
         clean = clean.replace(Regex("\\s+"), " ").trim()
         return clean
+    }
+
+    fun isPlausibleItalyCoordinate(lat: Double, lng: Double): Boolean {
+        return lat.isFinite() && lng.isFinite() && lat in 35.0..47.6 && lng in 6.5..19.0
+    }
+
+    /**
+     * Generates progressive geocoding fallback queries from strictest (exact street+civic+CAP+city)
+     * down to civic-relaxed, CAP-relaxed, and road-level queries to maximize geocoder hit rate.
+     */
+    fun buildItalianGeocodeQueries(rawAddress: String): List<String> {
+        val trimmed = rawAddress.trim()
+        if (trimmed.length < 3) return emptyList()
+        val norm = normalizeItalianAddress(trimmed).ifBlank { trimmed }
+        val withoutProv = norm.replace(Regex("\\s*\\([A-Za-z]{2}\\)"), "").replace(Regex("\\s+"), " ").trim()
+
+        val out = LinkedHashSet<String>()
+        out.add(norm)
+        if (withoutProv.isNotBlank()) out.add(withoutProv)
+
+        // 2. Relax house number qualifier: "Via Roma 12/A" -> "Via Roma 12", drop "SNC"
+        val bareCivic = withoutProv
+            .replace(civicSuffixRegex, "$1")
+            .replace(sncRegex, "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (bareCivic.isNotBlank()) out.add(bareCivic)
+
+        // 3. Relax CAP in case OCR misread a CAP digit while city is valid (requires >= 2 comma-separated or spaced parts)
+        if (capWordRegex.containsMatchIn(bareCivic)) {
+            val noCap = bareCivic.replace(capWordRegex, " ").replace(Regex("\\s*,\\s*,"), ",").replace(Regex("\\s+"), " ").trim()
+            if (noCap.length >= 6) out.add(noCap)
+        }
+
+        // 4. Street-level fallback (remove civic number) so user lands right on the street instead of 0,0
+        val parts = bareCivic.split(',').map { it.trim() }.filter { it.isNotBlank() }
+        if (parts.size >= 2) {
+            val streetPart = parts[0]
+            val tokens = streetPart.split(' ').toMutableList()
+            if (tokens.size >= 2 && standaloneCivicNumberRegex.matches(tokens.last())) {
+                tokens.removeAt(tokens.lastIndex)
+                val streetOnly = tokens.joinToString(" ")
+                val cityPart = parts.drop(1).joinToString(", ")
+                if (streetOnly.length >= 4 && cityPart.isNotBlank()) {
+                    out.add("$streetOnly, $cityPart")
+                    val cityNoCap = cityPart.replace(capWordRegex, "").replace(Regex("\\s+"), " ").trim()
+                    if (cityNoCap.length >= 3 && cityNoCap != cityPart) {
+                        out.add("$streetOnly, $cityNoCap")
+                    }
+                }
+            }
+        }
+
+        return out.filter { it.length >= 3 }.take(5)
     }
 
     fun encodeRoutePolyline(points: List<Pair<Double, Double>>): String {
@@ -1243,20 +1325,96 @@ object RoadRoutingEngine {
         )
     }
 
+    internal fun formatPhotonCandidate(feature: JSONObject): AddressLookupCandidate? {
+        val geom = feature.optJSONObject("geometry") ?: return null
+        val coords = geom.optJSONArray("coordinates") ?: return null
+        if (coords.length() < 2) return null
+        val lng = coords.optDouble(0, Double.NaN)
+        val lat = coords.optDouble(1, Double.NaN)
+        if (!lat.isFinite() || !lng.isFinite()) return null
+
+        val props = feature.optJSONObject("properties") ?: return null
+        val countryCode = props.optString("countrycode", "").trim()
+        if (countryCode.isNotBlank() && !countryCode.equals("IT", ignoreCase = true) && !isPlausibleItalyCoordinate(lat, lng)) {
+            return null
+        }
+        val street = props.optString("street").trim().ifBlank { props.optString("name").trim() }
+        val houseNumber = props.optString("housenumber").trim()
+        val postcode = props.optString("postcode").trim()
+        val city = listOf("city", "town", "village", "locality", "county")
+            .firstNotNullOfOrNull { k -> props.optString(k).trim().takeIf { it.isNotBlank() } }
+            .orEmpty()
+
+        val streetPart = when {
+            street.isNotBlank() && houseNumber.isNotBlank() -> "$street $houseNumber"
+            street.isNotBlank() -> street
+            else -> ""
+        }
+        val cityPart = listOf(postcode, city).filter { it.isNotBlank() }.joinToString(" ")
+        val display = listOf(streetPart, cityPart).filter { it.isNotBlank() }.joinToString(", ")
+            .ifBlank { props.optString("name").trim() }
+        if (display.isBlank()) return null
+
+        return AddressLookupCandidate(
+            displayAddress = display,
+            latitude = lat,
+            longitude = lng,
+            sourceLabel = "Photon OSM"
+        )
+    }
+
+    suspend fun searchPhotonCandidates(
+        address: String,
+        nearLat: Double? = null,
+        nearLng: Double? = null,
+        limit: Int = 5
+    ): List<AddressLookupCandidate> {
+        val queries = buildItalianGeocodeQueries(address).take(3)
+        if (queries.isEmpty()) return emptyList()
+        val safeLimit = limit.coerceIn(1, 8)
+        val biasParams = if (nearLat != null && nearLng != null) {
+            String.format(Locale.US, "&lat=%.4f&lon=%.4f", nearLat, nearLng)
+        } else ""
+
+        return withContext(Dispatchers.IO) {
+            for (q in queries) {
+                try {
+                    val encoded = URLEncoder.encode(q, "UTF-8")
+                    val url = "https://photon.komoot.io/api/?q=$encoded&limit=$safeLimit&lang=it$biasParams"
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "WayStone39/1.4 (waystone39mailbox@gmail.com)")
+                        .build()
+                    val hits = AppNetwork.routingClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use emptyList()
+                        val body = resp.body?.string() ?: return@use emptyList()
+                        val features = JSONObject(body).optJSONArray("features") ?: return@use emptyList()
+                        buildList {
+                            for (i in 0 until features.length()) {
+                                val obj = features.optJSONObject(i) ?: continue
+                                formatPhotonCandidate(obj)?.let { add(it) }
+                            }
+                        }
+                    }
+                    if (hits.isNotEmpty()) return@withContext hits
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(ROUTING_TAG, "Photon search failed for $q", e)
+                }
+            }
+            emptyList()
+        }
+    }
+
     suspend fun searchNominatimCandidates(
         address: String,
         nearLat: Double? = null,
         nearLng: Double? = null,
         limit: Int = 5
     ): List<AddressLookupCandidate> {
-        val trimmed = address.trim()
-        if (trimmed.length < 3) return emptyList()
-        val normalized = normalizeItalianAddress(trimmed)
-        val queries = if (normalized.isNotBlank() && !normalized.equals(trimmed, ignoreCase = true)) {
-            listOf(normalized, trimmed)
-        } else {
-            listOf(trimmed)
-        }
+        val queries = buildItalianGeocodeQueries(address).take(3)
+        if (queries.isEmpty()) return emptyList()
 
         val viewboxParam = if (nearLat != null && nearLng != null) {
             val dLat = 0.65
@@ -1279,16 +1437,22 @@ object RoadRoutingEngine {
                     val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=$safeLimit&countrycodes=it$viewboxParam&q=$encoded"
                     val req = Request.Builder()
                         .url(url)
-                        .header("User-Agent", "WayStone39/1.0 (waystone39mailbox@gmail.com)")
+                        .header("User-Agent", "WayStone39/1.4 (waystone39mailbox@gmail.com)")
                         .build()
-                    val hits = AppNetwork.routingClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) return@use emptyList()
-                        val body = resp.body?.string() ?: return@use emptyList()
-                        val arr = JSONArray(body)
-                        buildList {
-                            for (i in 0 until arr.length()) {
-                                val obj = arr.optJSONObject(i) ?: continue
-                                formatNominatimCandidate(obj)?.let { add(it) }
+                    val hits = nominatimMutex.withLock {
+                        val now = System.currentTimeMillis()
+                        val waitMs = 900L - (now - lastNominatimRequestMs)
+                        if (waitMs > 0L) delay(waitMs)
+                        lastNominatimRequestMs = System.currentTimeMillis()
+                        AppNetwork.routingClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use emptyList()
+                            val body = resp.body?.string() ?: return@use emptyList()
+                            val arr = JSONArray(body)
+                            buildList {
+                                for (i in 0 until arr.length()) {
+                                    val obj = arr.optJSONObject(i) ?: continue
+                                    formatNominatimCandidate(obj)?.let { add(it) }
+                                }
                             }
                         }
                     }

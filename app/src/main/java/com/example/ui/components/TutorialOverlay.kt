@@ -86,27 +86,27 @@ enum class AppTutorial(
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.AVVIA,
-                title = "Avviare il giro, ricalcolare e gestire le fermate",
-                description = "Scegli tra \"Solo lista\" e \"Google Maps\", poi premi \"Avvia giro\" (o \"Avvia con Maps\") e usa \"Termina giro\" per fermarti. Se prendi una strada diversa puoi premere \"Ricalcola da qui\" per riordinare le fermate dalla tua posizione attuale; se segni o salti una tappa per sbaglio tocca \"Riattiva (...)\" o \"Riattiva fermata\". Su ciascuna fermata trovi frecce ◀/▶, \"Consegna fatta\", \"Pacco\" / \"Raccomandata\", \"Nel baule\", \"Maps\" / \"Naviga Maps\", matita, puntina e cestino.",
-                highlightChips = listOf("Avvia giro", "Ricalcola da qui", "Riattiva fermata", "Consegna fatta")
+                title = "Avviare il giro e gestire le fermate",
+                description = "Scegli tra \"Solo lista\" e \"Google Maps\", poi premi \"Avvia giro\" (o \"Avvia con Maps\") e usa \"Termina giro\" per fermarti. Quando il giro è avviato puoi spostarti con le frecce ◀ e ▶, toccare \"Consegna fatta\" o spuntare la casella a destra di ogni scheda. Su ciascuna fermata trovi i tasti \"Pacco\" / \"Raccomandata\", \"Nel baule\", \"Maps\" / \"Naviga Maps\", la matita e la puntina per correggere dati o posizione, e il cestino per rimuoverla.",
+                highlightChips = listOf("Avvia giro", "Consegna fatta", "Pacco / Raccomandata")
             ),
             TutorialSlide(
                 artIcon = WayStoneIcon.VOCE,
-                title = "Widget su Google Maps e Voce guida",
-                description = "Con \"Google Maps\" selezionato puoi aprire \"Opzioni Google Maps\" per premere \"Consenti\" (attiva il widget flottante sopra Maps con frecce ◀/▶, spunta, microfono, \"Ricalcola\" da qui e \"Riattiva\" ultima fermata) oppure \"Apri giro multi-tappa su Google Maps\". Con \"Voce guida\" comandi il giro a voce dicendo \"Consegna fatta\", \"Avanti\", \"Indietro\", \"Fermata precedente\" o \"Baule\".",
-                highlightChips = listOf("Opzioni Google Maps", "Widget Ricalcola / Riattiva", "Voce guida")
+                title = "Opzioni Google Maps e Voce guida",
+                description = "Con \"Google Maps\" selezionato puoi aprire \"Opzioni Google Maps\" per premere \"Consenti\" (attiva il widget flottante sopra Maps con frecce ◀/▶, spunta, microfono e chiusura), \"Attiva\" per la \"Conferma automatica uscita su Maps\", oppure \"Apri giro multi-tappa su Google Maps\". Con \"Voce guida\" comandi il giro a voce dicendo \"Consegna fatta\", \"Avanti\", \"Indietro\", \"Fermata precedente\" o \"Baule\".",
+                highlightChips = listOf("Opzioni Google Maps", "Voce guida", "Frecce ◀ / ▶")
             )
         )
     ),
     ROUTE_UNFOUND_FIX(
         id = "v2_route_unfound_fix",
-        badge = "Guida • Indirizzi & Ricontrollo AI",
+        badge = "Guida • Indirizzi da posizionare",
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.FERMATA_PIN,
-                title = "Posizionare fermate o chiedere il ricontrollo AI",
-                description = "Le fermate non localizzate vengono messe in cima con bordo rosso. Puoi toccare \"Posiziona su mappa\", centrare il mirino e premere \"OK, Conferma\" (la correzione viene ricordata in \"Archivio coordinate\"), oppure premere \"2° AI\" sulla scheda o usare \"Flagga AI\" su qualsiasi fermata (anche già localizzata) e avviare \"Ricontrolla AI (...)\" in alto.",
-                highlightChips = listOf("Posiziona su mappa", "Flagga AI", "Ricontrolla AI")
+                title = "Posizionare sulla mappa e flaggare per l'AI",
+                description = "Le fermate non localizzate vengono messe in cima con bordo rosso. Tocca \"Posiziona su mappa\" (o la scheda rossa), cerca l'indirizzo o tocca la mappa e premi \"OK, Conferma\" (salva anche in \"Archivio coordinate\"). Su qualsiasi fermata puoi anche premere l'icona bandierina per segnarla \"DA RICONTROLLARE AI\" (oppure \"Flagga non trovati\") e lanciare \"Ricontrolla (...) con AI\" o \"Azzera flag\" dal riquadro in alto.",
+                highlightChips = listOf("Posiziona su mappa", "OK, Conferma", "Flagga & Ricontrolla AI")
             )
         )
     ),
@@ -122,9 +122,9 @@ enum class AppTutorial(
             ),
             TutorialSlide(
                 artIcon = WayStoneIcon.ONLINE,
-                title = "OCR Locale, AI Gemini e passaggio ai Codici",
-                description = "Usa i due pulsanti centrali per scegliere \"OCR Locale\" (funziona sempre senza login e offline) oppure \"AI Gemini\". Ogni scansione viene salvata subito nella tab \"Codici\": puoi aprirla dalla barra in alto, dal riquadro \"Apri Codici\" o al termine dell'editor/batch, dove trovi anche il tasto dedicato \"2° tentativo AI\" per singolo codice.",
-                highlightChips = listOf("OCR Locale", "AI Gemini", "Apri Codici")
+                title = "OCR Locale, AI Gemini e 2° tentativo auto",
+                description = "Usa i due pulsanti centrali per scegliere \"OCR Locale\" (funziona sempre senza login e offline) oppure \"AI Gemini\" (se non hai effettuato l'accesso si apre la finestra per \"Accedi con Google\" e per salvare la chiave). Attivando l'interruttore \"2° tentativo auto con AI\", l'app esegue automaticamente un controllo AI sulla foto ogni volta che la prima lettura non trova un indirizzo valido.",
+                highlightChips = listOf("OCR Locale", "AI Gemini", "2° tentativo auto con AI")
             )
         )
     ),
@@ -134,9 +134,9 @@ enum class AppTutorial(
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.CODE_BTN,
-                title = "Verificare i campi, 2° tentativo AI e salvare",
-                description = "Controlla \"Codice CODE39 (13 caratteri)\" (tocca i chip gialli per correggere caratteri ambigui) e verifica \"Indirizzo destinatario\". Se manca o va migliorato, premi \"2° tentativo AI su etichetta\" (anche dentro \"Foto originale allegata\"), oppure \"Imposta manualmente su mappa\". Imposta \"Pacco\"/\"Racc.\" e \"Nel baule\", esporta con \"Salva PNG\" e premi \"Salva Codice CODE39\" (o \"Conferma e vai ai Codici\") per passare all'elenco.",
-                highlightChips = listOf("2° tentativo AI", "Foto originale allegata", "Conferma e vai ai Codici")
+                title = "Verificare i campi, la foto e il 2° tentativo AI",
+                description = "Controlla \"Codice CODE39 (13 caratteri)\" e verifica \"Indirizzo destinatario\" premendo \"Usa\" o \"Imposta manualmente su mappa\". Se l'indirizzo manca o è incompleto puoi premere \"2° tentativo AI\" direttamente nell'editor, oppure toccare \"Foto originale allegata\" per ingrandire con pizzico o -/+ e usare \"Ricontrolla con AI (2° tentativo)\" o \"Salva correzioni\". Poi imposta \"Pacco\"/\"Racc.\", \"Nel baule\", \"Salva PNG\" e \"Salva Codice CODE39\" (o \"Conferma e aggiungi al giro\").",
+                highlightChips = listOf("Foto originale allegata", "2° tentativo AI", "Salva PNG", "Salva Codice CODE39")
             )
         )
     ),
@@ -146,9 +146,9 @@ enum class AppTutorial(
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.CODICI,
-                title = "Cercare, correggere e ritentare con AI",
-                description = "Usa \"Cerca codice, nome, indirizzo...\" e i filtri \"Tutti\", \"Oggi\", \"Pacchi\" e \"Racc.\", oppure premi \"Nuovo\". Su ogni scheda puoi cambiare \"Pacco\" / \"Racc.\" e \"Baule\", premere \"2° AI\" se l'indirizzo non è stato letto, toccare la miniatura foto o la matita per correggere e l'icona di scaricamento per esportare il PNG. Tocca \"Seleziona\" per inviare più codici con \"Al giro (...)\" o eliminarli.",
-                highlightChips = listOf("2° AI", "Tutti / Oggi / Pacchi / Racc.", "Seleziona")
+                title = "Cercare, modificare e selezionare più codici",
+                description = "Usa \"Cerca codice, nome, indirizzo...\" e i filtri \"Tutti\", \"Oggi\", \"Pacchi\" e \"Racc.\", oppure premi \"Nuovo\" per scansionare subito. Su ogni scheda puoi cambiare \"Pacco\" / \"Racc.\" e \"Baule\", toccare la miniatura della foto per ingrandirla e correggerla, premere la matita per modificare o l'icona di scaricamento per esportare il PNG. Tocca \"Seleziona\" per scegliere più schede (anche con \"Tutti (...)\") e usare \"Al giro (...)\" o \"Elimina (...)\".",
+                highlightChips = listOf("Nuovo", "Tutti / Oggi / Pacchi / Racc.", "Seleziona")
             )
         )
     ),
