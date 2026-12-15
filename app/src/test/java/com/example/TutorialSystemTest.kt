@@ -56,6 +56,8 @@ class TutorialSystemTest {
             "Check CODE39",
             "Ricerca live + Pin",
             "Auto-uscita Maps",
+            "Conferma automatica uscita su Maps",
+            "2° tentativo auto con AI",
             "Archivio appreso",
             "Swipe ovunque"
         )
@@ -86,6 +88,8 @@ class TutorialSystemTest {
 
         assertTrue(textFor(AppTutorial.ROUTE_CHECKLIST_VOICE).contains("Solo lista"))
         assertTrue(textFor(AppTutorial.ROUTE_CHECKLIST_VOICE).contains("Opzioni Google Maps"))
+        assertTrue(textFor(AppTutorial.ROUTE_CHECKLIST_VOICE).contains("Mini-finestra PiP"))
+        assertTrue(textFor(AppTutorial.ROUTE_CHECKLIST_VOICE).contains("Ricalcola da qui"))
         assertTrue(textFor(AppTutorial.ROUTE_CHECKLIST_VOICE).contains("Voce guida"))
         assertTrue(textFor(AppTutorial.ROUTE_CHECKLIST_VOICE).contains("Consegna fatta"))
 
@@ -98,9 +102,10 @@ class TutorialSystemTest {
 
         assertTrue(textFor(AppTutorial.SCANNER_INTRO).contains("Scatta foto"))
         assertTrue(textFor(AppTutorial.SCANNER_INTRO).contains("Galleria (200)"))
+        assertTrue(textFor(AppTutorial.SCANNER_INTRO).contains("Manuale"))
         assertTrue(textFor(AppTutorial.SCANNER_INTRO).contains("OCR Locale"))
         assertTrue(textFor(AppTutorial.SCANNER_INTRO).contains("AI Gemini"))
-        assertTrue(textFor(AppTutorial.SCANNER_INTRO).contains("2° tentativo auto con AI"))
+        assertTrue(textFor(AppTutorial.SCANNER_INTRO).contains("Codici"))
 
         assertTrue(textFor(AppTutorial.SCANNER_EDITOR_TIPS).contains("Foto originale allegata"))
         assertTrue(textFor(AppTutorial.SCANNER_EDITOR_TIPS).contains("2° tentativo AI"))

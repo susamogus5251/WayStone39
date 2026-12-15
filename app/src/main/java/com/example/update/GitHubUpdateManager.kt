@@ -1,5 +1,6 @@
 package com.example.update
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -1136,6 +1137,32 @@ object GitHubUpdateManager {
         }.getOrDefault(false)
     }
 
+    fun isValidApkFile(
+        file: File,
+        expectedSizeBytes: Long,
+        expectedSha256: String
+    ): Boolean {
+        if (!file.exists() || !file.isFile || file.length() <= 4L) return false
+        if (expectedSizeBytes > 0L && file.length() != expectedSizeBytes) return false
+        val hasZipMagic = runCatching {
+            file.inputStream().use { input ->
+                val magic = ByteArray(4)
+                val read = input.read(magic)
+                read == 4 &&
+                    magic[0] == 0x50.toByte() &&
+                    magic[1] == 0x4B.toByte() &&
+                    magic[2] == 0x03.toByte() &&
+                    magic[3] == 0x04.toByte()
+            }
+        }.getOrDefault(false)
+        if (!hasZipMagic) return false
+        val cleanExpected = expectedSha256.trim().lowercase()
+        if (cleanExpected.isNotBlank() && !sha256Hex(file).equals(cleanExpected, ignoreCase = true)) {
+            return false
+        }
+        return true
+    }
+
     fun sha256Hex(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(16 * 1024)
@@ -1201,6 +1228,7 @@ object GitHubUpdateManager {
         )
         return Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(apkUri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("WayStone39 APK", apkUri)
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
                     Intent.FLAG_ACTIVITY_NEW_TASK

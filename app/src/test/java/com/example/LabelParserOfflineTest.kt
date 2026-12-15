@@ -411,4 +411,162 @@ class LabelParserOfflineTest {
         val res = aiService.parseTextOffline(raw)
         assertEquals("Via Roma 12, 10121 Torino TO", res.address)
     }
+
+    @Test
+    fun `inline note before CAP does not swallow CAP and city`() {
+        val raw = """
+            DESTINATARIO:
+            Luca Bianchi
+            Via Roma 12, Scala B, Piano 2, 10121 Torino TO
+            347 1234567
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("Via Roma 12, 10121 Torino TO", res.address)
+        assertEquals("Luca Bianchi", res.recipientName)
+        assertEquals("347 1234567", res.phoneNumber)
+        assertTrue("Expected Scala B in details '${res.details}'", res.details.contains("Scala B"))
+        assertTrue("Expected Piano 2 in details '${res.details}'", res.details.contains("Piano 2"))
+    }
+
+    @Test
+    fun `magazzino and bar words do not trigger raccomandata while AG and AR do`() {
+        val paccoRaw = """
+            DESTINATARIO:
+            Bar Centrale
+            Presso Magazzino Sud
+            Via Garibaldi 8
+            10122 Torino TO
+        """.trimIndent()
+        val paccoRes = aiService.parseTextOffline(paccoRaw)
+        assertEquals("PACCO", paccoRes.parcelType)
+
+        val raccArRaw = """
+            RACCOMANDATA A/R
+            Mario Verdi
+            Via Po 10
+            10124 Torino TO
+        """.trimIndent()
+        assertEquals("RACCOMANDATA", aiService.parseTextOffline(raccArRaw).parcelType)
+
+        val agRaw = """
+            AG 45912 - Atti Giudiziari
+            Elena Conti
+            Corso Francia 20
+            10143 Torino TO
+        """.trimIndent()
+        assertEquals("RACCOMANDATA", aiService.parseTextOffline(agRaw).parcelType)
+    }
+
+    @Test
+    fun `tracking code extraction prefers labeled LDV over phone and avoids zero padding`() {
+        val raw = """
+            DESTINATARIO:
+            Marco Gialli
+            Tel: 3471234567
+            LDV: AB12345678
+            Via Milano 44
+            10122 Torino TO
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("AB12345678", res.code39)
+        assertEquals("3471234567", res.phoneNumber)
+        assertEquals("Marco Gialli", res.recipientName)
+        assertEquals("Via Milano 44, 10122 Torino TO", res.address)
+    }
+
+    @Test
+    fun `recipient line with salutation phone and inline note splits all categories`() {
+        val raw = """
+            C.A. Mario Rossi - Tel 347/1234567 (Scala B)
+            Via Cavour 19
+            10123 Torino TO
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("Mario Rossi", res.recipientName)
+        assertEquals("347/1234567", res.phoneNumber)
+        assertEquals("Via Cavour 19, 10123 Torino TO", res.address)
+        assertTrue("Expected Scala B in details '${res.details}'", res.details.contains("Scala B"))
+    }
+
+    @Test
+    fun `cognome and nome labeled lines combine cleanly`() {
+        val raw = """
+            COGNOME: Bianchi
+            NOME: Chiara
+            Via Garibaldi 3
+            10122 Torino TO
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("Chiara Bianchi", res.recipientName)
+        assertEquals("Via Garibaldi 3, 10122 Torino TO", res.address)
+    }
+
+    @Test
+    fun `single line CAP city followed by dash street and swapped city CAP both resolve`() {
+        val res1 = aiService.parseTextOffline("DESTINATARIO: Giulio Ferri\n10121 Torino TO - Via Roma 12")
+        assertEquals("Via Roma 12, 10121 Torino TO", res1.address)
+        assertEquals("Giulio Ferri", res1.recipientName)
+
+        val res2 = aiService.parseTextOffline("DESTINATARIO: Sara Gallo\nVia Mazzini 5\nTorino (TO) 10123")
+        assertEquals("Via Mazzini 5, 10123 Torino (TO)", res2.address)
+        assertEquals("Sara Gallo", res2.recipientName)
+    }
+
+    @Test
+    fun `courier boilerplate is rejected as recipient or address`() {
+        val raw = """
+            BRT Corriere Espresso
+            GLS Italy S.p.A.
+            RICEVUTA DI CONSEGNA
+            DESTINATARIO:
+            Anna Neri
+            Via Lagrange 11
+            10123 Torino TO
+        """.trimIndent()
+
+        val res = aiService.parseTextOffline(raw)
+        assertEquals("Anna Neri", res.recipientName)
+        assertEquals("Via Lagrange 11, 10123 Torino TO", res.address)
+    }
+
+    @Test
+    fun `spatial anchor tolerant banding avoids Y-boundary cliff splits`() {
+        // top=39 and top=43 straddle a naive 40px integer division cliff
+        val blocks = listOf(
+            WayStoneAiService.SpatialOcrBlock(
+                text = "10121\nTorino TO",
+                left = 40, top = 39, right = 350, bottom = 72,
+                lines = listOf(
+                    WayStoneAiService.SpatialOcrLine("10121", 40, 39, 130, 68),
+                    WayStoneAiService.SpatialOcrLine("Torino TO", 145, 43, 350, 72)
+                )
+            )
+        )
+        val reconstructed = aiService.reconstructSpatialTextFromBlocks(blocks)
+        assertEquals("10121 Torino TO", reconstructed.trim())
+    }
+
+    @Test
+    fun `postSanitizeScanResult untangles street placed in recipientName and trailing phone`() {
+        val swapped = com.example.ai.LabelScanResult(
+            code39 = "TRK-998877",
+            ambiguousChars = emptyList(),
+            parcelType = "PACCO",
+            address = "",
+            recipientName = "Via Mazzini 14, 10123 Torino TO - C.A. Paolo Conti - Tel 347 1122334",
+            phoneNumber = "",
+            details = "Peso 1.2 kg • Citofono Conti",
+            usedOnlineAi = true
+        )
+
+        val clean = aiService.postSanitizeScanResult(swapped)
+        assertEquals("Via Mazzini 14, 10123 Torino TO", clean.address)
+        assertEquals("Paolo Conti", clean.recipientName)
+        assertEquals("347 1122334", clean.phoneNumber)
+        assertEquals("Citofono Conti", clean.details)
+    }
 }

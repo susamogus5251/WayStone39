@@ -35,6 +35,9 @@ object AddressNormalizer {
 
     private val placeholderAddresses = setOf(
         "indirizzo da verificare",
+        "indirizzo non rilevato",
+        "indirizzo mancante",
+        "fermata manuale",
         "senza indirizzo",
         "da verificare",
         "sconosciuto"

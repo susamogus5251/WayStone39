@@ -454,6 +454,7 @@ fun WayStoneApp(
     val todayCodesCount = remember(allParcels, todayKey) {
         allParcels.count { it.dayKey == todayKey }
     }
+    val pendingScannerCount by viewModel.pendingScannerItemsCount.collectAsStateWithLifecycle()
 
     LaunchedEffect(selectedSection) {
         WayStoneCrashReporter.recordScreen(selectedSection.name)
@@ -812,6 +813,7 @@ fun WayStoneApp(
                         WayStoneQuickNavBar(
                             selectedSection = selectedSection,
                             pendingStopsCount = pendingStops.size,
+                            pendingScannerCount = pendingScannerCount,
                             todayCodesCount = todayCodesCount,
                             onSelectSection = { section -> viewModel.selectSection(section) }
                         )
@@ -984,6 +986,7 @@ fun WayStoneApp(
 private fun WayStoneQuickNavBar(
     selectedSection: NavSection,
     pendingStopsCount: Int,
+    pendingScannerCount: Int,
     todayCodesCount: Int,
     onSelectSection: (NavSection) -> Unit
 ) {
@@ -994,7 +997,11 @@ private fun WayStoneQuickNavBar(
             if (pendingStopsCount > 0) "Giro ($pendingStopsCount)" else "Giro",
             WayStoneIcon.GIRO
         ),
-        Triple(NavSection.SCANNER, "Scansione", WayStoneIcon.SCANSIONE),
+        Triple(
+            NavSection.SCANNER,
+            if (pendingScannerCount > 0) "Scansione ($pendingScannerCount)" else "Scansione",
+            WayStoneIcon.SCANSIONE
+        ),
         Triple(
             NavSection.CODES,
             if (todayCodesCount > 0) "Codici ($todayCodesCount)" else "Codici",

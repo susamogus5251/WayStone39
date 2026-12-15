@@ -86,15 +86,15 @@ enum class AppTutorial(
         slides = listOf(
             TutorialSlide(
                 artIcon = WayStoneIcon.AVVIA,
-                title = "Avviare il giro e gestire le fermate",
-                description = "Scegli tra \"Solo lista\" e \"Google Maps\", poi premi \"Avvia giro\" (o \"Avvia con Maps\") e usa \"Termina giro\" per fermarti. Quando il giro è avviato puoi spostarti con le frecce ◀ e ▶, toccare \"Consegna fatta\" o spuntare la casella a destra di ogni scheda. Su ciascuna fermata trovi i tasti \"Pacco\" / \"Raccomandata\", \"Nel baule\", \"Maps\" / \"Naviga Maps\", la matita e la puntina per correggere dati o posizione, e il cestino per rimuoverla.",
-                highlightChips = listOf("Avvia giro", "Consegna fatta", "Pacco / Raccomandata")
+                title = "Avviare il giro, ricalcolare e riattivare",
+                description = "Scegli tra \"Solo lista\" e \"Google Maps\", poi premi \"Avvia giro\" (o \"Avvia con Maps\") e usa \"Termina giro\" per fermarti. Durante il giro puoi spostarti con le frecce ◀ e ▶, toccare \"Consegna fatta\" o spuntare la casella di ogni scheda, premere \"Ricalcola da qui\" per riordinare le fermate dalla tua posizione o \"Riattiva (...)\" / \"Riattiva fermata\" per ripristinare una consegna completata. Su ciascuna fermata trovi i tasti \"Pacco\" / \"Raccomandata\", \"Nel baule\", \"Maps\" / \"Naviga Maps\", la matita, la scintilla AI, la bandierina, la puntina e il cestino.",
+                highlightChips = listOf("Avvia giro", "Consegna fatta", "Ricalcola da qui", "Pacco / Raccomandata")
             ),
             TutorialSlide(
                 artIcon = WayStoneIcon.VOCE,
                 title = "Opzioni Google Maps e Voce guida",
-                description = "Con \"Google Maps\" selezionato puoi aprire \"Opzioni Google Maps\" per premere \"Consenti\" (attiva il widget flottante sopra Maps con frecce ◀/▶, spunta, microfono e chiusura), \"Attiva\" per la \"Conferma automatica uscita su Maps\", oppure \"Apri giro multi-tappa su Google Maps\". Con \"Voce guida\" comandi il giro a voce dicendo \"Consegna fatta\", \"Avanti\", \"Indietro\", \"Fermata precedente\" o \"Baule\".",
-                highlightChips = listOf("Opzioni Google Maps", "Voce guida", "Frecce ◀ / ▶")
+                description = "Con \"Google Maps\" selezionato puoi espandere \"Opzioni Google Maps\" per attivare l'interruttore \"Mini-finestra PiP su Google Maps\", premere \"Mostra mini-finestra PiP ora\" mentre navighi oppure \"Apri giro multi-tappa su Google Maps\". Con \"Voce guida\" comandi il giro a voce dicendo \"Consegna fatta\", \"Avanti\", \"Indietro\", \"Fermata precedente\" o \"Baule\".",
+                highlightChips = listOf("Opzioni Google Maps", "Mini-finestra PiP", "Voce guida", "Frecce ◀ / ▶")
             )
         )
     ),
@@ -117,14 +117,14 @@ enum class AppTutorial(
             TutorialSlide(
                 artIcon = WayStoneIcon.CAMERA,
                 title = "Fotocamera, Galleria fino a 200 foto e Manuale",
-                description = "Tocca \"Scatta foto\" per aprire la fotocamera con il pulsante torcia in alto a destra, \"Scatta (+1)\" per più etichette di fila e \"Analizza (...)\" per elaborarle (con una sola foto compare anche \"Ritaglia foto scattata\"). Tocca \"Galleria (200)\" per scegliere fino a 200 immagini, spostare o ridimensionare il quadrato dai bordi e premere \"Analizza tutte (...)\" o \"Analizza Ritaglio\". Per scrivere tutto a mano usa \"Manuale\" in alto a destra.",
-                highlightChips = listOf("Scatta foto", "Galleria (200)", "Manuale")
+                description = "Tocca \"Scatta foto\" per aprire la fotocamera con il pulsante torcia in alto a destra, \"Scatta (+1)\" per più etichette di fila e \"Analizza (...)\" per elaborarle (con una sola foto compare anche \"Ritaglia foto scattata\"). Tocca \"Galleria (200)\" per scegliere fino a 200 immagini, spostare o ridimensionare il quadrato dai bordi e premere \"Analizza tutte (...)\" o \"Analizza Ritaglio\". In alto trovi anche \"Codici\" per aprire subito i codici salvati e \"Manuale\" per inserire i dati a mano.",
+                highlightChips = listOf("Scatta foto", "Galleria (200)", "Codici", "Manuale")
             ),
             TutorialSlide(
                 artIcon = WayStoneIcon.ONLINE,
-                title = "OCR Locale, AI Gemini e 2° tentativo auto",
-                description = "Usa i due pulsanti centrali per scegliere \"OCR Locale\" (funziona sempre senza login e offline) oppure \"AI Gemini\" (se non hai effettuato l'accesso si apre la finestra per \"Accedi con Google\" e per salvare la chiave). Attivando l'interruttore \"2° tentativo auto con AI\", l'app esegue automaticamente un controllo AI sulla foto ogni volta che la prima lettura non trova un indirizzo valido.",
-                highlightChips = listOf("OCR Locale", "AI Gemini", "2° tentativo auto con AI")
+                title = "Scegliere tra OCR Locale e AI Gemini",
+                description = "Usa i due pulsanti centrali per scegliere \"OCR Locale\" (funziona sempre senza login e offline) oppure \"AI Gemini\" (se non hai effettuato l'accesso si apre la finestra per \"Accedi con Google\" e per salvare la chiave). Dopo la scansione puoi sempre eseguire un 2° tentativo AI dalla scheda nei Codici, dal Giro o nell'editor.",
+                highlightChips = listOf("OCR Locale", "AI Gemini", "Codici")
             )
         )
     ),

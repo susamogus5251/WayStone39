@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import java.util.concurrent.ConcurrentHashMap
 
 @Database(
     entities = [
@@ -30,8 +31,7 @@ abstract class WayStoneDatabase : RoomDatabase() {
     abstract fun learnedAddressDao(): LearnedAddressDao
 
     companion object {
-        @Volatile
-        private var INSTANCE: WayStoneDatabase? = null
+        private val instances = ConcurrentHashMap<String, WayStoneDatabase>()
 
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -100,9 +100,13 @@ abstract class WayStoneDatabase : RoomDatabase() {
         }
 
         fun getInstance(context: Context): WayStoneDatabase {
-            return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
+            val appContext = context.applicationContext ?: context
+            val dbFile = appContext.getDatabasePath("waystone39.db")
+            dbFile.parentFile?.mkdirs()
+            val key = runCatching { dbFile.canonicalPath }.getOrElse { dbFile.absolutePath }
+            return instances[key] ?: synchronized(this) {
+                instances[key] ?: Room.databaseBuilder(
+                    appContext,
                     WayStoneDatabase::class.java,
                     "waystone39.db"
                 )
@@ -116,7 +120,7 @@ abstract class WayStoneDatabase : RoomDatabase() {
                         MIGRATION_6_7
                     )
                     .build()
-                    .also { INSTANCE = it }
+                    .also { instances[key] = it }
             }
         }
     }

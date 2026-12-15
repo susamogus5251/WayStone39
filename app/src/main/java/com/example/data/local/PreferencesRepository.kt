@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -11,14 +12,34 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.preferences.preferencesDataStoreFile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.util.concurrent.ConcurrentHashMap
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "waystone39_prefs",
-    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
-)
+private object WayStoneDataStoreRegistry {
+    private val instances = ConcurrentHashMap<String, DataStore<Preferences>>()
+
+    fun get(context: Context): DataStore<Preferences> {
+        val appContext = context.applicationContext ?: context
+        val file = appContext.preferencesDataStoreFile("waystone39_prefs")
+        file.parentFile?.mkdirs()
+        val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+        return instances.computeIfAbsent(key) {
+            PreferenceDataStoreFactory.create(
+                corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+                scope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+                produceFile = { file }
+            )
+        }
+    }
+}
+
+private val Context.dataStore: DataStore<Preferences>
+    get() = WayStoneDataStoreRegistry.get(this)
 
 data class LocalAiSession(
     val uid: String = "",

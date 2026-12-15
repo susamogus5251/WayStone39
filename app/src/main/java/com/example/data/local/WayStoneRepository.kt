@@ -102,6 +102,20 @@ class WayStoneRepository(
     suspend fun getStopsForRouteOnce(routeId: Long): List<DeliveryStopEntity> =
         stopDao.getStopsForRouteOnce(routeId)
 
+    private fun mergeDistinctNotes(existingNotes: String, incomingNotes: String): String {
+        val parts = (existingNotes.split("•", "\n") + incomingNotes.split("•", "\n"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return ""
+        val seen = LinkedHashSet<String>()
+        val result = mutableListOf<String>()
+        parts.forEach { part ->
+            val key = part.lowercase(Locale.ITALIAN)
+            if (seen.add(key)) result.add(part)
+        }
+        return result.joinToString(" • ")
+    }
+
     suspend fun addOrMergeStopWithParcel(
         routeId: Long,
         address: String,
@@ -121,6 +135,11 @@ class WayStoneRepository(
         needsAiRecheck: Boolean = false
     ): Long = db.withTransaction {
         val cleanAddress = address.trim()
+        val cleanRecipient = recipientName.trim()
+        val cleanPhone = phoneNumber.trim()
+        val cleanDetails = details.trim()
+        val normalizedType = if (parcelType.equals("RACCOMANDATA", ignoreCase = true)) "RACCOMANDATA" else "PACCO"
+        val normalizedTrunk = normalizedType == "PACCO" && inTrunk
         val isRealAddress = cleanAddress.isNotEmpty() && !AddressNormalizer.isPlaceholderAddress(cleanAddress)
         val existingStops = stopDao.getStopsForRouteOnce(routeId)
         val matchingStop = if (isRealAddress) {
@@ -131,11 +150,12 @@ class WayStoneRepository(
         val cleanImagePath = scanImagePath.trim()
         val stopId = if (matchingStop != null) {
             val updated = matchingStop.copy(
-                recipientName = matchingStop.recipientName.ifBlank { recipientName.trim() },
-                phoneNumber = matchingStop.phoneNumber.ifBlank { phoneNumber.trim() },
+                recipientName = matchingStop.recipientName.ifBlank { cleanRecipient },
+                phoneNumber = matchingStop.phoneNumber.ifBlank { cleanPhone },
+                notes = mergeDistinctNotes(matchingStop.notes, cleanDetails),
                 latitude = matchingStop.latitude ?: latitude,
                 longitude = matchingStop.longitude ?: longitude,
-                isAddressFound = matchingStop.isAddressFound || (latitude != null && longitude != null),
+                isAddressFound = matchingStop.isAddressFound || (latitude != null && longitude != null && isRealAddress),
                 scanImagePath = matchingStop.scanImagePath.ifBlank { cleanImagePath },
                 needsAiRecheck = matchingStop.needsAiRecheck || needsAiRecheck
             )
@@ -146,9 +166,10 @@ class WayStoneRepository(
                 DeliveryStopEntity(
                     routeId = routeId,
                     orderIndex = existingStops.size,
-                    address = cleanAddress.ifBlank { "Indirizzo da verificare" },
-                    recipientName = recipientName.trim(),
-                    phoneNumber = phoneNumber.trim(),
+                    address = if (isRealAddress) cleanAddress else "Indirizzo da verificare",
+                    recipientName = cleanRecipient,
+                    phoneNumber = cleanPhone,
+                    notes = cleanDetails,
                     latitude = latitude,
                     longitude = longitude,
                     isAddressFound = latitude != null && longitude != null && isRealAddress,
@@ -160,18 +181,19 @@ class WayStoneRepository(
             )
         }
 
-        if (code39.isNotBlank() || createParcelWhenNoCode) {
+        val cleanCode = com.example.util.Code39Encoder.sanitizeCode39(code39)
+        if (cleanCode.isNotBlank() || createParcelWhenNoCode) {
             parcelDao.insertParcel(
                 ScannedParcelEntity(
                     routeId = routeId,
                     stopId = stopId,
-                    code39 = code39.uppercase(Locale.ROOT).trim(),
-                    parcelName = cleanAddress.ifBlank { "Indirizzo non rilevato" },
-                    parcelType = parcelType,
-                    inTrunk = if (parcelType == "PACCO") inTrunk else false,
-                    recipientName = recipientName.trim(),
-                    phoneNumber = phoneNumber.trim(),
-                    details = details.trim(),
+                    code39 = cleanCode,
+                    parcelName = if (isRealAddress) cleanAddress else "Indirizzo non rilevato",
+                    parcelType = normalizedType,
+                    inTrunk = normalizedTrunk,
+                    recipientName = cleanRecipient,
+                    phoneNumber = cleanPhone,
+                    details = cleanDetails,
                     ambiguousPositions = ambiguousPositions,
                     dayKey = todayKey(),
                     scanImagePath = cleanImagePath

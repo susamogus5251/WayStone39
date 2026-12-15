@@ -78,6 +78,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.AddressLookupCandidate
+import com.example.data.local.AddressNormalizer
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.ScannedParcelEntity
 import com.example.data.local.WayStoneRepository
@@ -151,6 +152,7 @@ fun CodesScreen(
                 parcel.code39.contains(q, ignoreCase = true) ||
                 parcel.parcelName.contains(q, ignoreCase = true) ||
                 parcel.recipientName.contains(q, ignoreCase = true) ||
+                parcel.phoneNumber.contains(q, ignoreCase = true) ||
                 parcel.details.contains(q, ignoreCase = true)
             matchesFilter && matchesQuery
         }
@@ -444,6 +446,10 @@ fun CodesScreen(
                             viewModel.updateParcelType(parcel, newType)
                         },
                         onEdit = { editingParcel = parcel },
+                        onRetryWithAi = {
+                            sfx.playSfx(WayStoneSfx.SOFT_POP)
+                            viewModel.retryParcelWithAi(parcel)
+                        },
                         onInspectImage = { inspectingParcel = parcel },
                         onExportPng = {
                             scope.launch {
@@ -486,6 +492,10 @@ fun CodesScreen(
                             viewModel.updateParcelType(parcel, newType)
                         },
                         onEdit = { editingParcel = parcel },
+                        onRetryWithAi = {
+                            sfx.playSfx(WayStoneSfx.SOFT_POP)
+                            viewModel.retryParcelWithAi(parcel)
+                        },
                         onInspectImage = { inspectingParcel = parcel },
                         onExportPng = {
                             scope.launch {
@@ -624,6 +634,7 @@ private fun SavedParcelRowCard(
     onToggleTrunk: () -> Unit,
     onChangeType: (String) -> Unit,
     onEdit: () -> Unit,
+    onRetryWithAi: () -> Unit,
     onInspectImage: () -> Unit,
     onExportPng: () -> Unit
 ) {
@@ -705,15 +716,29 @@ private fun SavedParcelRowCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (parcel.recipientName.isNotBlank() || parcel.details.isNotBlank()) {
+                    if (parcel.recipientName.isNotBlank() || parcel.phoneNumber.isNotBlank() || parcel.details.isNotBlank()) {
                         Text(
-                            text = listOf(parcel.recipientName, parcel.details).filter { it.isNotBlank() }.joinToString(" • "),
+                            text = listOf(parcel.recipientName, parcel.phoneNumber, parcel.details)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" • "),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                IconButton(
+                    onClick = onRetryWithAi,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("retry_parcel_ai_button_${parcel.id}")
+                ) {
+                    Icon(
+                        imageVector = AppIcons.AutoAwesome,
+                        contentDescription = "Ricontrolla etichetta con AI (2° tentativo)",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
                 IconButton(
                     onClick = onEdit,
@@ -780,8 +805,13 @@ private fun EditParcelDialog(
     onSave: (ScannedParcelEntity, Double?, Double?) -> Unit
 ) {
     var code by remember { mutableStateOf(parcel.code39) }
-    var name by remember { mutableStateOf(parcel.parcelName) }
+    var name by remember {
+        mutableStateOf(
+            if (AddressNormalizer.isPlaceholderAddress(parcel.parcelName)) "" else parcel.parcelName
+        )
+    }
     var recipient by remember { mutableStateOf(parcel.recipientName) }
+    var phone by remember { mutableStateOf(parcel.phoneNumber) }
     var details by remember { mutableStateOf(parcel.details) }
     var type by remember { mutableStateOf(parcel.parcelType) }
     var inTrunk by remember { mutableStateOf(parcel.inTrunk) }
@@ -883,7 +913,7 @@ private fun EditParcelDialog(
                             onOpenMapPicker = { showMapPicker = true },
                             isOnline = isOnline,
                             pinnedCoordinates = pickedCoords,
-                            label = "Nome / Indirizzo destinatario",
+                            label = "Indirizzo destinatario",
                             placeholder = "Es. Via Roma 12, Torino",
                             testTagPrefix = "edit_parcel_address",
                             fieldTestTag = "edit_parcel_address_input"
@@ -894,6 +924,15 @@ private fun EditParcelDialog(
                             label = { Text("Destinatario") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = phone,
+                            onValueChange = { phone = it },
+                            label = { Text("Telefono destinatario") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("edit_parcel_phone_input")
                         )
                         OutlinedTextField(
                             value = details,
@@ -952,12 +991,13 @@ private fun EditParcelDialog(
                                 onClick = {
                                     onSave(
                                         parcel.copy(
-                                            code39 = code.uppercase(Locale.ROOT),
+                                            code39 = Code39Encoder.sanitizeCode39(code),
                                             parcelName = name.trim(),
                                             recipientName = recipient.trim(),
+                                            phoneNumber = phone.trim(),
                                             details = details.trim(),
                                             parcelType = type,
-                                            inTrunk = inTrunk
+                                            inTrunk = if (type == "PACCO") inTrunk else false
                                         ),
                                         pickedCoords?.first,
                                         pickedCoords?.second
@@ -981,7 +1021,7 @@ private fun EditParcelDialog(
             routeId = parcel.routeId ?: 0L,
             address = name.trim().ifBlank { parcel.parcelName },
             recipientName = recipient.trim(),
-            phoneNumber = parcel.phoneNumber,
+            phoneNumber = phone.trim(),
             latitude = pickedCoords?.first,
             longitude = pickedCoords?.second,
             isAddressFound = pickedCoords != null,

@@ -55,9 +55,9 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun appVersion_isBumpedTo1_4_3() {
-        assertEquals("1.4.3", BuildConfig.VERSION_NAME)
-        assertEquals(8, BuildConfig.VERSION_CODE)
+    fun appVersion_isSetTo1_4_5_9() {
+        assertEquals("1.4.5.9", BuildConfig.VERSION_NAME)
+        assertEquals(9, BuildConfig.VERSION_CODE)
     }
 
     @Test
@@ -66,8 +66,12 @@ class UpdateAndAuthTest {
         assertEquals("2.0", GitHubUpdateManager.normalizeVersionTag("V2.0"))
         assertEquals("1.3", GitHubUpdateManager.normalizeVersionTag("WayStone39-v1.3"))
         assertEquals("1.4.2", GitHubUpdateManager.normalizeVersionTag("release-1.4.2"))
+        assertEquals("1.4.5.9", GitHubUpdateManager.normalizeVersionTag("WayStone39-v1.4.5.9"))
 
         assertTrue(GitHubUpdateManager.compareVersions("v1.5", BuildConfig.VERSION_NAME) > 0)
+        assertTrue(GitHubUpdateManager.compareVersions("1.4.6", BuildConfig.VERSION_NAME) > 0)
+        assertTrue(GitHubUpdateManager.compareVersions("1.4.5.10", BuildConfig.VERSION_NAME) > 0)
+        assertEquals(0, GitHubUpdateManager.compareVersions("v1.4.5.9", BuildConfig.VERSION_NAME))
         assertTrue(GitHubUpdateManager.compareVersions("v1.1.0", "1.0") > 0)
         assertTrue(GitHubUpdateManager.compareVersions("1.0.1", "1.0") > 0)
         assertTrue(GitHubUpdateManager.compareVersions("2.0", "1.9.9") > 0)

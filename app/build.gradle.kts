@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.waystone39.k7m2x9"
     minSdk = 24
     targetSdk = 36
-    versionCode = 8
-    versionName = "1.4.3"
+    versionCode = 9
+    versionName = "1.4.5.9"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -69,7 +69,15 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        it.maxHeapSize = "1024m"
+        it.forkEvery = 5
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

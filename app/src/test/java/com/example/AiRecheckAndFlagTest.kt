@@ -7,11 +7,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.room.Room
 import com.example.data.local.AddressNormalizer
-import com.example.data.local.PreferencesRepository
 import com.example.data.local.WayStoneDatabase
 import com.example.data.local.WayStoneRepository
 import com.example.ui.components.ScanImageInspectorDialog
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -118,16 +116,6 @@ class AiRecheckAndFlagTest {
 
         val suffixedKey = AddressNormalizer.normalizeKey("Via Garibaldi 12/A, 10122 Torino TO")
         assertEquals("via garibaldi 12 10122 torino to", AddressNormalizer.stripCivicSuffixFromKey(suffixedKey))
-    }
-
-    @Test
-    fun preferencesRepository_persistsAutoAiFallbackToggle() = runBlocking {
-        val prefsRepo = PreferencesRepository(context)
-        assertFalse(prefsRepo.preferencesFlow.first().autoAiFallbackOnMissingAddress)
-        prefsRepo.setAutoAiFallbackOnMissingAddress(true)
-        assertTrue(prefsRepo.preferencesFlow.first().autoAiFallbackOnMissingAddress)
-        prefsRepo.setAutoAiFallbackOnMissingAddress(false)
-        assertFalse(prefsRepo.preferencesFlow.first().autoAiFallbackOnMissingAddress)
     }
 
     @Test

@@ -168,22 +168,7 @@ fun RouteScreen(
     var inspectingStopItem by remember { mutableStateOf<StopWithParcels?>(null) }
     var showMapsSourcesExpanded by remember { mutableStateOf(false) }
 
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var hasOverlayPermission by remember { mutableStateOf(DeviceHelpers.hasOverlayPermission(context)) }
-    var hasAccessibilityAutoConfirm by remember {
-        mutableStateOf(DeviceHelpers.isMapsAutoConfirmAccessibilityEnabled(context))
-    }
-    DisposableEffect(lifecycleOwner, context) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasOverlayPermission = DeviceHelpers.hasOverlayPermission(context)
-                hasAccessibilityAutoConfirm = DeviceHelpers.isMapsAutoConfirmAccessibilityEnabled(context)
-                viewModel.ensureOverlayRunningIfEligible()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val hasPipSupport = remember(context) { DeviceHelpers.supportsPictureInPicture(context) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -455,211 +440,231 @@ fun RouteScreen(
                                 Text("Scansiona", softWrap = false, maxLines = 1, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
+                    }
+                }
+            }
 
-                        // Unified Route summary, route switcher & configuration card
-                        RouteMetricsAndConfigCard(
-                            route = currentRoute,
-                            routes = routes,
-                            prefs = prefs,
-                            pendingCount = pendingStops.size,
-                            totalCount = stopsWithParcels.size,
-                            totalPacchi = totalPacchi,
-                            totalRaccomandate = totalRaccomandate,
-                            totalRemainingMinutes = totalRemainingMinutes,
-                            etaFormatted = etaFormatted,
-                            learnedCount = learnedAddresses.size,
-                            showRoutesList = showRoutesList,
-                            showConfig = showConfigPanel,
-                            onToggleRoutesList = {
-                                sfx.playSfx(if (!showRoutesList) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
-                                showRoutesList = !showRoutesList
-                            },
-                            onToggleConfig = {
-                                sfx.playSfx(if (!showConfigPanel) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
-                                showConfigPanel = !showConfigPanel
-                            },
-                            onNewRoute = {
-                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                showNewRouteDialog = true
-                            },
-                            onSelectRoute = {
-                                sfx.playSfx(WayStoneSfx.NAV_SELECT)
-                                viewModel.switchRoute(it)
-                            },
-                            onArchiveRoute = { viewModel.archiveCurrentRouteNow() },
-                            onDeleteRoute = { r -> viewModel.deleteRoute(r) },
-                            onOpenLearnedArchive = {
-                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                viewModel.openLearnedArchiveDialog()
-                            },
-                            onUpdateConfig = { name, start, end, useGps ->
-                                if (useGps) requestCenterOnUser()
-                                viewModel.updateCurrentRouteConfig(name, start, end, useGps)
-                            },
-                            onUpdateAvgStopMinutes = { viewModel.setAvgStopMinutes(it) },
-                            onUpdateAutoArchive = { enabled, h, m -> viewModel.setAutoArchive(enabled, h, m) }
-                        )
+            // Unified Route summary, route switcher & configuration card
+            item {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
+                    RouteMetricsAndConfigCard(
+                        route = currentRoute,
+                        routes = routes,
+                        prefs = prefs,
+                        pendingCount = pendingStops.size,
+                        totalCount = stopsWithParcels.size,
+                        totalPacchi = totalPacchi,
+                        totalRaccomandate = totalRaccomandate,
+                        totalRemainingMinutes = totalRemainingMinutes,
+                        etaFormatted = etaFormatted,
+                        learnedCount = learnedAddresses.size,
+                        showRoutesList = showRoutesList,
+                        showConfig = showConfigPanel,
+                        onToggleRoutesList = {
+                            sfx.playSfx(if (!showRoutesList) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
+                            showRoutesList = !showRoutesList
+                        },
+                        onToggleConfig = {
+                            sfx.playSfx(if (!showConfigPanel) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
+                            showConfigPanel = !showConfigPanel
+                        },
+                        onNewRoute = {
+                            sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                            showNewRouteDialog = true
+                        },
+                        onSelectRoute = {
+                            sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                            viewModel.switchRoute(it)
+                        },
+                        onArchiveRoute = { viewModel.archiveCurrentRouteNow() },
+                        onDeleteRoute = { r -> viewModel.deleteRoute(r) },
+                        onOpenLearnedArchive = {
+                            sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                            viewModel.openLearnedArchiveDialog()
+                        },
+                        onUpdateConfig = { name, start, end, useGps ->
+                            if (useGps) requestCenterOnUser()
+                            viewModel.updateCurrentRouteConfig(name, start, end, useGps)
+                        },
+                        onUpdateAvgStopMinutes = { viewModel.setAvgStopMinutes(it) },
+                        onUpdateAutoArchive = { enabled, h, m -> viewModel.setAutoArchive(enabled, h, m) }
+                    )
+                }
+            }
 
-                        // Navigation + Voice Helper card
-                        NavigationAndVoiceControlBar(
-                            isNavigating = isNavigating,
-                            preferredNavEngine = prefs.preferredNavEngine,
-                            floatingOverlayEnabled = prefs.floatingOverlayEnabled,
-                            hasOverlayPermission = hasOverlayPermission,
-                            hasAccessibilityAutoConfirm = hasAccessibilityAutoConfirm,
-                            isVoiceListening = isVoiceListening,
-                            lastHeardSpeech = lastHeardSpeech,
-                            voiceError = voiceError,
-                            activeStop = activePopupStop,
-                            hasPendingStops = pendingStops.isNotEmpty(),
-                            onSelectNavEngine = { engine -> viewModel.setPreferredNavEngine(engine) },
-                            onToggleFloatingOverlay = { enabled -> viewModel.setFloatingOverlayEnabled(enabled) },
-                            onRequestOverlayPermission = { DeviceHelpers.openOverlayPermissionSettings(context) },
-                            onRequestAccessibilityAutoConfirm = { DeviceHelpers.openAccessibilitySettings(context) },
-                            onShowOverlayNow = { viewModel.ensureOverlayRunningIfEligible() },
-                            onStartNavigation = { viewModel.startInAppNavigation(announce = true) },
-                            onOpenMultiStopGoogleMaps = {
-                                val waypoints = pendingStops.mapNotNull { item ->
-                                    val lat = item.stop.latitude
-                                    val lng = item.stop.longitude
-                                    if (lat != null && lng != null) lat to lng else null
-                                }
-                                val fallbackAddr = pendingStops.firstOrNull()?.stop?.address.orEmpty()
-                                DeviceHelpers.openMultiStopRouteInGoogleMaps(
-                                    context = context,
-                                    waypoints = waypoints,
-                                    destinationAddressFallback = fallbackAddr
-                                )
-                            },
-                            onStopNavigation = { viewModel.stopInAppNavigation() },
-                            onToggleVoice = { toggleVoiceAssistant() },
-                            onConfirmDelivery = { viewModel.confirmActiveStopDelivery() },
-                            onPreviousStop = { viewModel.goToPreviousStop() },
-                            onNextStop = { viewModel.advanceToNextStop() }
-                        )
-
-                        if (mapsSources.isNotEmpty()) {
-                            GoogleMapsAttributionCard(
-                                sources = mapsSources,
-                                expanded = showMapsSourcesExpanded,
-                                onToggleExpand = { showMapsSourcesExpanded = !showMapsSourcesExpanded }
+            // Navigation + Voice Helper card
+            item {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
+                    NavigationAndVoiceControlBar(
+                        isNavigating = isNavigating,
+                        preferredNavEngine = prefs.preferredNavEngine,
+                        floatingOverlayEnabled = prefs.floatingOverlayEnabled,
+                        hasPipSupport = hasPipSupport,
+                        isVoiceListening = isVoiceListening,
+                        lastHeardSpeech = lastHeardSpeech,
+                        voiceError = voiceError,
+                        activeStop = activePopupStop,
+                        hasPendingStops = pendingStops.isNotEmpty(),
+                        deliveredStops = stopsWithParcels.filter { it.stop.isDelivered },
+                        onSelectNavEngine = { engine -> viewModel.setPreferredNavEngine(engine) },
+                        onToggleFloatingOverlay = { enabled -> viewModel.setFloatingOverlayEnabled(enabled) },
+                        onShowOverlayNow = { viewModel.requestEnterPipMode() },
+                        onStartNavigation = { viewModel.startInAppNavigation(announce = true) },
+                        onOpenMultiStopGoogleMaps = {
+                            val waypoints = pendingStops.mapNotNull { item ->
+                                val lat = item.stop.latitude
+                                val lng = item.stop.longitude
+                                if (lat != null && lng != null) lat to lng else null
+                            }
+                            val fallbackAddr = pendingStops.firstOrNull()?.stop?.address.orEmpty()
+                            DeviceHelpers.openMultiStopRouteInGoogleMaps(
+                                context = context,
+                                waypoints = waypoints,
+                                destinationAddressFallback = fallbackAddr
                             )
-                        }
+                        },
+                        onStopNavigation = { viewModel.stopInAppNavigation() },
+                        onToggleVoice = { toggleVoiceAssistant() },
+                        onConfirmDelivery = { viewModel.confirmActiveStopDelivery() },
+                        onPreviousStop = { viewModel.goToPreviousStop() },
+                        onNextStop = { viewModel.advanceToNextStop() },
+                        onReoptimizeFromHere = { viewModel.reoptimizeFromCurrentPosition() },
+                        onReenableStop = { stopId -> viewModel.reenableStop(stopId) }
+                    )
+                }
+            }
 
-                        if (unfoundCount > 0) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
-                                modifier = Modifier.fillMaxWidth()
+            if (mapsSources.isNotEmpty()) {
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
+                        GoogleMapsAttributionCard(
+                            sources = mapsSources,
+                            expanded = showMapsSourcesExpanded,
+                            onToggleExpand = { showMapsSourcesExpanded = !showMapsSourcesExpanded }
+                        )
+                    }
+                }
+            }
+
+            if (unfoundCount > 0) {
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = "$unfoundCount indirizzi non trovati sono in cima. Toccali per posizionarli sulla mappa.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val flaggedForAiCount = stopsWithParcels.count { it.stop.needsAiRecheck }
+            if (flaggedForAiCount > 0 || unfoundCount > 0 || isRecheckingAi) {
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("route_ai_recheck_banner")
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(12.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                                    Spacer(Modifier.width(10.dp))
+                                    Icon(
+                                        imageVector = AppIcons.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                     Text(
-                                        text = "$unfoundCount indirizzi non trovati sono in cima. Toccali per posizionarli sulla mappa.",
+                                        text = if (flaggedForAiCount > 0) {
+                                            "$flaggedForAiCount fermate flaggate per ricontrollo AI"
+                                        } else {
+                                            "Ricontrollo AI fermate (tocca la bandierina sulle schede)"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
-                            }
-                        }
-
-                        val flaggedForAiCount = stopsWithParcels.count { it.stop.needsAiRecheck }
-                        if (flaggedForAiCount > 0 || unfoundCount > 0 || isRecheckingAi) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("ai_recheck_banner")
-                            ) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(12.dp)
+                                aiRecheckProgress?.let { prog ->
+                                    val pct = if (prog.total > 0) prog.processed.toFloat() / prog.total.toFloat() else 0f
+                                    LinearProgressIndicator(
+                                        progress = { pct },
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Icon(
-                                            imageVector = AppIcons.AutoAwesome,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = if (flaggedForAiCount > 0) {
-                                                "$flaggedForAiCount fermate flaggate per ricontrollo AI"
-                                            } else {
-                                                "Ricontrollo AI fermate (tocca la bandierina sulle schede)"
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                    aiRecheckProgress?.let { prog ->
-                                        val pct = if (prog.total > 0) prog.processed.toFloat() / prog.total.toFloat() else 0f
-                                        LinearProgressIndicator(
-                                            progress = { pct },
-                                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
-                                        )
-                                    }
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        if (flaggedForAiCount > 0) {
-                                            Button(
-                                                onClick = { viewModel.recheckFlaggedStopsWithAi() },
-                                                enabled = !isRecheckingAi,
-                                                shape = RoundedCornerShape(10.dp),
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("recheck_flagged_ai_button")
-                                            ) {
-                                                Text(
-                                                    text = if (isRecheckingAi) "Ricontrollo..." else "Ricontrolla ($flaggedForAiCount) con AI",
-                                                    fontSize = 12.sp,
-                                                    softWrap = false,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                            OutlinedButton(
-                                                onClick = { viewModel.clearAllAiRecheckFlags() },
-                                                enabled = !isRecheckingAi,
-                                                shape = RoundedCornerShape(10.dp),
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("clear_ai_flags_button")
-                                            ) {
-                                                Text("Azzera flag", fontSize = 12.sp, softWrap = false, maxLines = 1)
-                                            }
-                                        } else if (unfoundCount > 0) {
-                                            OutlinedButton(
-                                                onClick = { viewModel.flagAllUnfoundStopsForAiRecheck() },
-                                                enabled = !isRecheckingAi,
-                                                shape = RoundedCornerShape(10.dp),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("flag_unfound_ai_button")
-                                            ) {
-                                                Icon(AppIcons.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Flagga non trovati", fontSize = 12.sp, softWrap = false, maxLines = 1)
-                                            }
+                                    if (flaggedForAiCount > 0) {
+                                        Button(
+                                            onClick = { viewModel.recheckFlaggedStopsWithAi() },
+                                            enabled = !isRecheckingAi,
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("recheck_flagged_ai_button")
+                                        ) {
+                                            Text(
+                                                text = if (isRecheckingAi) "Ricontrollo..." else "Ricontrolla ($flaggedForAiCount) con AI",
+                                                fontSize = 12.sp,
+                                                softWrap = false,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { viewModel.clearAllAiRecheckFlags() },
+                                            enabled = !isRecheckingAi,
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("clear_ai_flags_button")
+                                        ) {
+                                            Text("Azzera flag", fontSize = 12.sp, softWrap = false, maxLines = 1)
+                                        }
+                                    } else if (unfoundCount > 0) {
+                                        OutlinedButton(
+                                            onClick = { viewModel.flagAllUnfoundStopsForAiRecheck() },
+                                            enabled = !isRecheckingAi,
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("flag_unfound_ai_button")
+                                        ) {
+                                            Icon(AppIcons.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Flagga non trovati", fontSize = 12.sp, softWrap = false, maxLines = 1)
                                         }
                                     }
                                 }
@@ -724,6 +729,10 @@ fun RouteScreen(
                             onNavigatePreferred = { viewModel.selectActiveStop(item) },
                             preferredNavEngine = prefs.preferredNavEngine,
                             onInspectScanImage = { inspectingStopItem = item },
+                            onRecheckWithAi = {
+                                sfx.playSfx(WayStoneSfx.SOFT_POP)
+                                viewModel.recheckSingleStopWithAi(item.stop, item.parcels)
+                            },
                             onToggleAiFlag = {
                                 sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
                                 viewModel.toggleStopAiRecheckFlag(item.stop)
@@ -731,6 +740,10 @@ fun RouteScreen(
                             onFixOnMap = {
                                 pendingEditedAddressForMapPin = null
                                 stopToPickOnMap = item.stop
+                            },
+                            onReenableStop = {
+                                sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                viewModel.reenableStop(item.stop.id)
                             },
                             onDeleteStop = { viewModel.deleteStop(item.stop) }
                         )
@@ -1277,17 +1290,15 @@ private fun NavigationAndVoiceControlBar(
     isNavigating: Boolean,
     preferredNavEngine: String,
     floatingOverlayEnabled: Boolean,
-    hasOverlayPermission: Boolean,
-    hasAccessibilityAutoConfirm: Boolean,
+    hasPipSupport: Boolean,
     isVoiceListening: Boolean,
     lastHeardSpeech: String,
     voiceError: String?,
     activeStop: StopWithParcels?,
     hasPendingStops: Boolean,
+    deliveredStops: List<StopWithParcels>,
     onSelectNavEngine: (String) -> Unit,
     onToggleFloatingOverlay: (Boolean) -> Unit,
-    onRequestOverlayPermission: () -> Unit,
-    onRequestAccessibilityAutoConfirm: () -> Unit,
     onShowOverlayNow: () -> Unit,
     onStartNavigation: () -> Unit,
     onOpenMultiStopGoogleMaps: () -> Unit,
@@ -1295,10 +1306,13 @@ private fun NavigationAndVoiceControlBar(
     onToggleVoice: () -> Unit,
     onConfirmDelivery: () -> Unit,
     onPreviousStop: () -> Unit,
-    onNextStop: () -> Unit
+    onNextStop: () -> Unit,
+    onReoptimizeFromHere: () -> Unit,
+    onReenableStop: (Long) -> Unit
 ) {
     val sfx = LocalWayStoneSound.current
-    var showMapsOptions by remember(hasOverlayPermission) { mutableStateOf(!hasOverlayPermission) }
+    var showMapsOptions by remember { mutableStateOf(false) }
+    var showReenablePickerDialog by remember { mutableStateOf(false) }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1344,25 +1358,21 @@ private fun NavigationAndVoiceControlBar(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (!hasOverlayPermission) MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                        val widgetStatus = when {
-                            !hasOverlayPermission -> "Overlay: Permesso mancante"
-                            floatingOverlayEnabled -> "Widget ON"
-                            else -> "Widget OFF"
+                        val pipStatus = when {
+                            !hasPipSupport -> "PiP non supportato"
+                            floatingOverlayEnabled -> "Mini-finestra PiP ON"
+                            else -> "Mini-finestra PiP OFF"
                         }
-                        val autoConfirmStatus = if (hasAccessibilityAutoConfirm) "Auto-uscita ON" else "Auto-uscita OFF"
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
                                     sfx.playSfx(if (!showMapsOptions) WayStoneSfx.MENU_OPEN else WayStoneSfx.MENU_CLOSE)
@@ -1374,7 +1384,7 @@ private fun NavigationAndVoiceControlBar(
                             Icon(
                                 imageVector = AppIcons.Layers,
                                 contentDescription = null,
-                                tint = if (!hasOverlayPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
@@ -1385,9 +1395,9 @@ private fun NavigationAndVoiceControlBar(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "$widgetStatus • $autoConfirmStatus",
+                                    text = pipStatus,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (!hasOverlayPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1411,118 +1421,48 @@ private fun NavigationAndVoiceControlBar(
                             ) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 
-                                // 1. Floating Overlay status / toggle
-                                if (!hasOverlayPermission) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = "Consenti 'Mostra sopra altre app' per le frecce sopra Maps.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        FilledTonalButton(
-                                            onClick = {
-                                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                                onRequestOverlayPermission()
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                            modifier = Modifier.testTag("grant_overlay_permission_button")
-                                        ) {
-                                            Text("Consenti", softWrap = false, fontSize = 12.sp)
-                                        }
-                                    }
-                                } else {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Widget flottante su Google Maps",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            Text(
-                                                text = "Frecce ◀ ▶, voce e conferma restando su Maps",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Switch(
-                                            checked = floatingOverlayEnabled,
-                                            onCheckedChange = {
-                                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                                onToggleFloatingOverlay(it)
-                                            },
-                                            modifier = Modifier.testTag("floating_overlay_switch")
-                                        )
-                                    }
-                                    if (isNavigating && floatingOverlayEnabled) {
-                                        TextButton(
-                                            onClick = {
-                                                sfx.playSfx(WayStoneSfx.NAV_SELECT)
-                                                onShowOverlayNow()
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                            modifier = Modifier.testTag("show_overlay_now_button")
-                                        ) {
-                                            Text("Mostra widget flottante ora", fontSize = 12.sp, softWrap = false)
-                                        }
-                                    }
-                                }
-
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-
-                                // 2. Accessibility auto-confirm
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(
-                                        imageVector = if (hasAccessibilityAutoConfirm) Icons.Filled.CheckCircle else AppIcons.Directions,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Conferma automatica uscita su Maps",
+                                            text = "Mini-finestra PiP su Google Maps",
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = if (hasAccessibilityAutoConfirm) {
-                                                "Conferma da solo 'Uscire dalla navigazione?' al cambio meta."
+                                            text = if (hasPipSupport) {
+                                                "Comandi ◀, ▶ e Consegna in Picture-in-Picture senza permessi extra."
                                             } else {
-                                                "Attiva Accessibilità per confermare il popup di uscita al cambio meta."
+                                                "Dispositivo senza Picture-in-Picture; usa la notifica o le frecce in app."
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    if (!hasAccessibilityAutoConfirm) {
-                                        FilledTonalButton(
-                                            onClick = {
-                                                sfx.playSfx(WayStoneSfx.MENU_OPEN)
-                                                onRequestAccessibilityAutoConfirm()
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                            modifier = Modifier.testTag("enable_maps_auto_confirm_button")
-                                        ) {
-                                            Text("Attiva", softWrap = false, fontSize = 12.sp)
-                                        }
-                                    } else {
-                                        Text(
-                                            text = "Attivo",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.testTag("maps_auto_confirm_active_badge")
-                                        )
+                                    Switch(
+                                        checked = floatingOverlayEnabled,
+                                        enabled = hasPipSupport,
+                                        onCheckedChange = {
+                                            sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
+                                            onToggleFloatingOverlay(it)
+                                        },
+                                        modifier = Modifier.testTag("floating_overlay_switch")
+                                    )
+                                }
+                                if (isNavigating && floatingOverlayEnabled && hasPipSupport) {
+                                    TextButton(
+                                        onClick = {
+                                            sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                                            onShowOverlayNow()
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("show_overlay_now_button")
+                                    ) {
+                                        Text("Mostra mini-finestra PiP ora", fontSize = 12.sp, softWrap = false)
                                     }
                                 }
 
@@ -1536,6 +1476,7 @@ private fun NavigationAndVoiceControlBar(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
                                             .testTag("open_multistop_gmaps_button")
                                     ) {
                                         Icon(AppIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1732,7 +1673,115 @@ private fun NavigationAndVoiceControlBar(
                     Text("Consegna fatta", softWrap = false, maxLines = 1)
                 }
             }
+
+            if (hasPendingStops || deliveredStops.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                            onReoptimizeFromHere()
+                        },
+                        enabled = hasPendingStops,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("reoptimize_from_here_button")
+                    ) {
+                        Icon(AppIcons.AltRoute, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Ricalcola da qui", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            sfx.playSfx(WayStoneSfx.MENU_OPEN)
+                            showReenablePickerDialog = true
+                        },
+                        enabled = deliveredStops.isNotEmpty(),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("control_reenable_stop_button")
+                    ) {
+                        Icon(AppIcons.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Riattiva (${deliveredStops.size})", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                    }
+                }
+            }
         }
+    }
+
+    if (showReenablePickerDialog) {
+        AlertDialog(
+            onDismissRequest = { showReenablePickerDialog = false },
+            title = { Text("Riattiva fermata consegnata") },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    if (deliveredStops.isEmpty()) {
+                        Text(
+                            text = "Nessuna fermata consegnata da riattivare.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        deliveredStops.forEach { item ->
+                            OutlinedButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                    showReenablePickerDialog = false
+                                    onReenableStop(item.stop.id)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("picker_reenable_stop_${item.stop.id}")
+                            ) {
+                                Icon(AppIcons.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.stop.address,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (item.stop.recipientName.isNotBlank()) {
+                                        Text(
+                                            text = item.stop.recipientName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showReenablePickerDialog = false }) {
+                    Text("Chiudi")
+                }
+            },
+            modifier = Modifier.testTag("reenable_stop_picker_dialog")
+        )
     }
 }
 
@@ -1751,8 +1800,10 @@ private fun StopChecklistCard(
     onOpenGoogleMaps: () -> Unit,
     onNavigatePreferred: () -> Unit,
     onInspectScanImage: (() -> Unit)?,
+    onRecheckWithAi: () -> Unit,
     onToggleAiFlag: () -> Unit,
     onFixOnMap: () -> Unit,
+    onReenableStop: () -> Unit,
     onDeleteStop: () -> Unit
 ) {
     val stop = item.stop
@@ -2060,10 +2111,22 @@ private fun StopChecklistCard(
                     }
                 }
                 IconButton(
+                    onClick = onRecheckWithAi,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("recheck_stop_ai_button_${stop.id}")
+                ) {
+                    Icon(
+                        imageVector = AppIcons.AutoAwesome,
+                        contentDescription = "Ricontrolla fermata con AI (2° tentativo)",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(
                     onClick = onToggleAiFlag,
                     modifier = Modifier
                         .size(48.dp)
-                        .testTag("stop_ai_flag_button_${stop.id}")
+                        .testTag("flag_stop_ai_button_${stop.id}")
                 ) {
                     Icon(
                         imageVector = if (isFlaggedAi) AppIcons.Flag else AppIcons.OutlinedFlag,
@@ -2082,6 +2145,21 @@ private fun StopChecklistCard(
                     modifier = Modifier.size(48.dp)
                 ) {
                     Icon(Icons.Filled.Delete, contentDescription = "Rimuovi fermata")
+                }
+            }
+            if (stop.isDelivered) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onReenableStop,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("reenable_stop_button_${stop.id}")
+                ) {
+                    Icon(AppIcons.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Riattiva fermata", softWrap = false, maxLines = 1)
                 }
             }
         }

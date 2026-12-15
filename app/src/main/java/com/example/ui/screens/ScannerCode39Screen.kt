@@ -32,9 +32,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,6 +50,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,6 +58,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -83,10 +88,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -151,6 +156,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -170,17 +176,19 @@ private fun resolveSafePhotoPickerMaxItems(): Int {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ScannerCode39Screen(
     viewModel: WayStoneViewModel,
     onEditorVisibilityChanged: (Boolean) -> Unit = {},
+    onNavigateToCodes: () -> Unit = {},
+    onNavigateToRoute: () -> Unit = {},
+    handlePendingContactLocally: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val sfx = LocalWayStoneSound.current
     val scope = rememberCoroutineScope()
-    val activeScanResult by viewModel.activeScanResult.collectAsStateWithLifecycle()
     val draft by viewModel.scannerDraft.collectAsStateWithLifecycle()
     val batchQueueCount by viewModel.batchQueueCount.collectAsStateWithLifecycle()
     val batchProgress by viewModel.batchProgress.collectAsStateWithLifecycle()
@@ -190,9 +198,17 @@ fun ScannerCode39Screen(
     val isUserSignedIn by viewModel.isUserSignedIn.collectAsStateWithLifecycle()
     val isRecheckingAi by viewModel.isRecheckingAi.collectAsStateWithLifecycle()
 
-    var showCameraBatch by remember { mutableStateOf(false) }
-    var galleryCropQueue by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
-    var galleryUriQueue by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val pendingCameraCaptures by viewModel.pendingCameraCaptures.collectAsStateWithLifecycle()
+    val pendingCameraAddToRoute by viewModel.pendingCameraAddToRoute.collectAsStateWithLifecycle()
+    val pendingLiveCodes by viewModel.pendingLiveScannedCodes.collectAsStateWithLifecycle()
+    val pendingGalleryUris by viewModel.pendingGalleryUris.collectAsStateWithLifecycle()
+    val pendingGalleryCropSpecs by viewModel.pendingGalleryCropSpecs.collectAsStateWithLifecycle()
+    val pendingGalleryAddToRoute by viewModel.pendingGalleryAddToRoute.collectAsStateWithLifecycle()
+    val pendingCropBitmaps by viewModel.pendingCropBitmaps.collectAsStateWithLifecycle()
+
+    var showCameraBatch by rememberSaveable { mutableStateOf(false) }
+    var showGalleryCropDialog by rememberSaveable { mutableStateOf(false) }
+    var showCropQueueDialog by rememberSaveable { mutableStateOf(false) }
     var showDraftImageInspector by remember { mutableStateOf(false) }
     var showDraftMapPicker by remember { mutableStateOf(false) }
     val hasContactOrDetails = draft.recipientName.isNotBlank() ||
@@ -218,9 +234,10 @@ fun ScannerCode39Screen(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = pickerMaxItems)
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
-            val combinedDistinct = (galleryUriQueue + uris).distinct()
-            galleryUriQueue = combinedDistinct.take(MAX_MULTI_PHOTO_SELECTION)
-            if (combinedDistinct.size > MAX_MULTI_PHOTO_SELECTION) {
+            val hitLimit = viewModel.addPendingGalleryUris(uris, MAX_MULTI_PHOTO_SELECTION)
+            viewModel.setPendingGalleryAddToRoute(draft.addToActiveRoute)
+            showGalleryCropDialog = true
+            if (hitLimit) {
                 Toast.makeText(
                     context,
                     "Limite massimo di $MAX_MULTI_PHOTO_SELECTION foto raggiunto.",
@@ -261,6 +278,20 @@ fun ScannerCode39Screen(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        sfx.playSfx(WayStoneSfx.NAV_SELECT)
+                        onNavigateToCodes()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("scanner_go_to_codes_button")
+                ) {
+                    Text("Codici", softWrap = false, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.width(6.dp))
                 FilledTonalButton(
                     onClick = {
                         sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
@@ -392,70 +423,6 @@ fun ScannerCode39Screen(
                         }
                     }
 
-                    val autoAiEnabled = prefs.autoAiFallbackOnMissingAddress
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                val next = !autoAiEnabled
-                                if (next && !isUserSignedIn) {
-                                    viewModel.openLoginRequiredDialog()
-                                } else {
-                                    if (next && !prefs.isOnlineMode) {
-                                        viewModel.toggleOnlineMode()
-                                    }
-                                    viewModel.setAutoAiFallbackOnMissingAddress(next)
-                                }
-                            }
-                            .heightIn(min = 48.dp)
-                            .testTag("auto_ai_fallback_row")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "2° tentativo auto con AI",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Se OCR o AI non trovano un indirizzo valido",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = autoAiEnabled,
-                                onCheckedChange = { checked ->
-                                    sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                                    if (checked && !isUserSignedIn) {
-                                        viewModel.openLoginRequiredDialog()
-                                    } else {
-                                        if (checked && !prefs.isOnlineMode) {
-                                            viewModel.toggleOnlineMode()
-                                        }
-                                        viewModel.setAutoAiFallbackOnMissingAddress(checked)
-                                    }
-                                },
-                                modifier = Modifier.testTag("auto_ai_fallback_switch")
-                            )
-                        }
-                    }
-
                     if (!isUserSignedIn) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -519,8 +486,262 @@ fun ScannerCode39Screen(
             }
         }
 
-        // Either Dashed Empty State OR Full CODE39 Reconstruction Editor
-        if (!draft.isEditorOpen && activeScanResult == null) {
+        val hasPendingQueue = pendingCameraCaptures.isNotEmpty() ||
+            pendingLiveCodes.isNotEmpty() ||
+            pendingGalleryUris.isNotEmpty() ||
+            pendingCropBitmaps.isNotEmpty()
+
+        if (hasPendingQueue) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pending_scans_session_card")
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Scansioni in sospeso",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Conservate anche se cambi scheda prima di salvare.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                    viewModel.clearAllPendingScans()
+                                },
+                                modifier = Modifier.testTag("clear_all_pending_scans_button")
+                            ) {
+                                Text("Scarta tutto", color = MaterialTheme.colorScheme.error, softWrap = false)
+                            }
+                        }
+
+                        if (pendingCameraCaptures.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Foto scattate: ${pendingCameraCaptures.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { showCameraBatch = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Riprendi camera", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                            val (captures, addToRoute) = viewModel.consumePendingCameraCaptures()
+                                            viewModel.processBatchCaptures(captures, addToRoute)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("resume_analyze_camera_captures_button")
+                                    ) {
+                                        Text("Analizza (${pendingCameraCaptures.size})", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (pendingGalleryUris.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Foto galleria in coda: ${pendingGalleryUris.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { showGalleryCropDialog = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Apri ritaglio", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
+                                            val (uris, specs, addToRoute) = viewModel.consumePendingGalleryBatch()
+                                            viewModel.updateScannerDraft { it.copy(addToActiveRoute = addToRoute) }
+                                            viewModel.processBatchUris(uris, specs, addToRoute)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("resume_analyze_gallery_uris_button")
+                                    ) {
+                                        Text("Analizza (${pendingGalleryUris.size})", softWrap = false, maxLines = 1, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (pendingCropBitmaps.isNotEmpty()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Ritaglio in attesa (${pendingCropBitmaps.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = { showCropQueueDialog = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Riprendi ritaglio", softWrap = false, fontSize = 12.sp)
+                                }
+                            }
+                        }
+
+                        if (pendingLiveCodes.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Codici rilevati in live (tocca per caricare nell'editor):",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    pendingLiveCodes.forEach { code ->
+                                        FilterChip(
+                                            selected = draft.code39.equals(code, ignoreCase = true),
+                                            onClick = {
+                                                sfx.playSfx(WayStoneSfx.PEBBLE_TAP)
+                                                viewModel.applyLiveScannedCodeToDraft(code)
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = code,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.sp,
+                                                    softWrap = false
+                                                )
+                                            },
+                                            trailingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "Rimuovi codice $code",
+                                                    modifier = Modifier
+                                                        .size(16.dp)
+                                                        .clickable {
+                                                            viewModel.removePendingLiveScannedCode(code)
+                                                        }
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("pending_live_code_chip_$code")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Either Dashed Empty State / Unsaved Draft Resume Card OR Full CODE39 Reconstruction Editor
+        if (!draft.isEditorOpen) {
+            if (draft.hasUnsavedContent()) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("unsaved_draft_resume_card")
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Text(
+                                text = "Bozza CODE39 in sospeso",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val previewSummary = listOf(
+                                draft.code39.takeIf { it.isNotBlank() },
+                                draft.addressName.takeIf { it.isNotBlank() },
+                                draft.recipientName.takeIf { it.isNotBlank() }
+                            ).filterNotNull().joinToString(" • ").ifBlank { "Dati pronti da completare" }
+                            Text(
+                                text = previewSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.discardCurrentScannerDraft() },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(0.8f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("discard_scanner_draft_button")
+                                ) {
+                                    Text("Scarta", color = MaterialTheme.colorScheme.error, softWrap = false)
+                                }
+                                Button(
+                                    onClick = { viewModel.setScannerEditorOpen(true) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1.2f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("resume_scanner_draft_button")
+                                ) {
+                                    Text("Riprendi modifica", softWrap = false, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             item {
                 val borderColor = MaterialTheme.colorScheme.outline
                 Box(
@@ -589,6 +810,15 @@ fun ScannerCode39Screen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (draft.hasUnsavedContent()) {
+                                TextButton(
+                                    onClick = { viewModel.discardCurrentScannerDraft() },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.heightIn(min = 40.dp)
+                                ) {
+                                    Text("Scarta", color = MaterialTheme.colorScheme.error, softWrap = false)
+                                }
+                            }
                             if (draft.savedParcelId != null) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
@@ -962,7 +1192,21 @@ fun ScannerCode39Screen(
                                 }
                             }
                         }
+                    }
+                }
+            }
 
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                             Switch(
                                 checked = draft.addToActiveRoute,
@@ -981,6 +1225,7 @@ fun ScannerCode39Screen(
                                 } else {
                                     viewModel.saveCurrentScannerDraft()
                                     sfx.playSfx(WayStoneSfx.DELIVERY_DING)
+                                    onNavigateToCodes()
                                 }
                             },
                             shape = RoundedCornerShape(14.dp),
@@ -1012,76 +1257,96 @@ fun ScannerCode39Screen(
 
     if (showCameraBatch) {
         BatchCameraScannerDialog(
+            capturedBitmaps = pendingCameraCaptures,
+            addToRoute = pendingCameraAddToRoute,
+            liveDetectedCodes = pendingLiveCodes,
+            onCaptureBitmap = { bmp -> viewModel.addPendingCameraCapture(bmp) },
+            onRemoveCaptureAt = { idx -> viewModel.removePendingCameraCaptureAt(idx) },
+            onToggleAddToRoute = { checked -> viewModel.setPendingCameraAddToRoute(checked) },
+            onLiveCodesDetected = { codes -> viewModel.recordLiveScannedCodes(codes) },
             onDismiss = { showCameraBatch = false },
-            onFinishBatch = { capturedBitmaps, addToRoute ->
+            onFinishBatch = {
                 showCameraBatch = false
-                if (capturedBitmaps.size == 1 && !addToRoute) {
-                    galleryCropQueue = capturedBitmaps
+                val (captures, addToRoute) = viewModel.consumePendingCameraCaptures()
+                if (captures.size == 1 && !addToRoute) {
+                    viewModel.setPendingCropBitmaps(captures)
+                    showCropQueueDialog = true
                 } else {
-                    viewModel.processBatchCaptures(capturedBitmaps, addToRoute)
+                    viewModel.processBatchCaptures(captures, addToRoute)
                 }
             },
             onCropSingle = { bmp ->
                 showCameraBatch = false
-                galleryCropQueue = listOf(bmp)
+                viewModel.movePendingCameraCaptureToCropQueue(bmp)
+                showCropQueueDialog = true
             }
         )
     }
 
-    if (galleryCropQueue.isNotEmpty()) {
+    if (showCropQueueDialog && pendingCropBitmaps.isNotEmpty()) {
         MultiImageCropQueueDialog(
-            bitmaps = galleryCropQueue,
+            bitmaps = pendingCropBitmaps,
             onFinishSingle = { cropped ->
-                galleryCropQueue = emptyList()
+                showCropQueueDialog = false
+                val sources = viewModel.consumePendingCropBitmaps(recycleRemaining = false)
+                sources.forEach { src ->
+                    if (src !== cropped && !src.isRecycled) src.recycle()
+                }
                 viewModel.analyzeSingleCroppedBitmap(cropped)
             },
             onFinishBatch = { allBitmaps ->
-                galleryCropQueue = emptyList()
+                showCropQueueDialog = false
+                viewModel.consumePendingCropBitmaps(recycleRemaining = false)
                 viewModel.processBatchCaptures(allBitmaps, draft.addToActiveRoute)
             },
-            onDismiss = { galleryCropQueue = emptyList() }
+            onDismiss = { showCropQueueDialog = false }
         )
     }
 
-    if (galleryUriQueue.isNotEmpty()) {
+    if (showGalleryCropDialog && pendingGalleryUris.isNotEmpty()) {
         MultiUriBatchCropDialog(
-            uris = galleryUriQueue,
-            initialAddToRoute = draft.addToActiveRoute,
-            canAddMore = galleryUriQueue.size < MAX_MULTI_PHOTO_SELECTION,
+            uris = pendingGalleryUris,
+            initialAddToRoute = pendingGalleryAddToRoute,
+            savedCropSpecs = pendingGalleryCropSpecs,
+            onSaveCropSpec = { idx, spec -> viewModel.setPendingGalleryCropSpec(idx, spec) },
+            onToggleAddToRoute = { checked -> viewModel.setPendingGalleryAddToRoute(checked) },
+            canAddMore = pendingGalleryUris.size < MAX_MULTI_PHOTO_SELECTION,
             onAddMorePhotos = {
                 multiPhotoPickerLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 )
             },
-            onStartBatch = { cropSpecs, addToRoute ->
-                val urisToProcess = galleryUriQueue
-                galleryUriQueue = emptyList()
+            onStartBatch = { addToRoute ->
+                showGalleryCropDialog = false
+                val (urisToProcess, specsToUse, _) = viewModel.consumePendingGalleryBatch()
                 viewModel.updateScannerDraft { it.copy(addToActiveRoute = addToRoute) }
-                viewModel.processBatchUris(urisToProcess, cropSpecs, addToRoute)
+                viewModel.processBatchUris(urisToProcess, specsToUse, addToRoute)
             },
-            onDismiss = { galleryUriQueue = emptyList() }
+            onDismiss = { showGalleryCropDialog = false }
         )
     }
 
-    pendingContact?.let { suggestion ->
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissContactSuggestion() },
-            title = { Text("Salvare in Rubrica?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Numero rilevato durante la scansione:")
-                    Text("Nome: ${suggestion.name}", fontWeight = FontWeight.SemiBold)
-                    Text("Telefono: ${suggestion.phoneNumber}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    if (suggestion.address.isNotBlank()) Text("Indirizzo: ${suggestion.address}")
+    if (handlePendingContactLocally) {
+        pendingContact?.let { suggestion ->
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissContactSuggestion() },
+                title = { Text("Salvare in Rubrica?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Numero rilevato durante la scansione:")
+                        Text("Nome: ${suggestion.name}", fontWeight = FontWeight.SemiBold)
+                        Text("Telefono: ${suggestion.phoneNumber}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        if (suggestion.address.isNotBlank()) Text("Indirizzo: ${suggestion.address}")
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { viewModel.confirmSaveContactSuggestion() }) { Text("Salva in Rubrica") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissContactSuggestion() }) { Text("No, solo codice") }
                 }
-            },
-            confirmButton = {
-                Button(onClick = { viewModel.confirmSaveContactSuggestion() }) { Text("Salva in Rubrica") }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.dismissContactSuggestion() }) { Text("No, solo codice") }
-            }
-        )
+            )
+        }
     }
 
     if (showDraftImageInspector && draft.scanImagePath.isNotBlank()) {
@@ -1217,16 +1482,21 @@ fun Code39BarcodePreview(
 
 @Composable
 private fun BatchCameraScannerDialog(
+    capturedBitmaps: List<Bitmap>,
+    addToRoute: Boolean,
+    liveDetectedCodes: List<String>,
+    onCaptureBitmap: (Bitmap) -> Unit,
+    onRemoveCaptureAt: (Int) -> Unit,
+    onToggleAddToRoute: (Boolean) -> Unit,
+    onLiveCodesDetected: (List<String>) -> Unit,
     onDismiss: () -> Unit,
-    onFinishBatch: (List<Bitmap>, Boolean) -> Unit,
+    onFinishBatch: () -> Unit,
     onCropSingle: (Bitmap) -> Unit
 ) {
     val context = LocalContext.current
     val sfx = LocalWayStoneSound.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val capturedBitmaps = remember { mutableStateListOf<Bitmap>() }
-    var addToRoute by remember { mutableStateOf(true) }
     var torchEnabled by remember { mutableStateOf(false) }
     var liveHighlights by remember { mutableStateOf<List<LiveCameraHighlight>>(emptyList()) }
     val isDisposed = remember { AtomicBoolean(false) }
@@ -1265,6 +1535,15 @@ private fun BatchCameraScannerDialog(
                     }.getOrDefault(emptyList())
                     if (!isDisposed.get()) {
                         liveHighlights = highlights
+                        val detectedCodes = highlights
+                            .filter {
+                                it.kind == LiveDetectionKind.BARCODE || it.kind == LiveDetectionKind.CODE39_TEXT
+                            }
+                            .map { it.value }
+                            .filter { it.isNotBlank() }
+                        if (detectedCodes.isNotEmpty()) {
+                            onLiveCodesDetected(detectedCodes)
+                        }
                     }
                 }
             )
@@ -1319,7 +1598,11 @@ private fun BatchCameraScannerDialog(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "I codici e gli indirizzi riconosciuti vengono evidenziati in tempo reale.",
+                                text = if (liveDetectedCodes.isNotEmpty()) {
+                                    "I codici riconosciuti (${liveDetectedCodes.size}) restano salvati anche se cambi scheda."
+                                } else {
+                                    "I codici e gli indirizzi riconosciuti vengono evidenziati in tempo reale."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1337,7 +1620,7 @@ private fun BatchCameraScannerDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(350.dp)
+                            .height(330.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(Color.Black)
                             .testTag("camera_live_preview_container")
@@ -1379,9 +1662,54 @@ private fun BatchCameraScannerDialog(
                         )
                     }
 
+                    if (capturedBitmaps.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            capturedBitmaps.forEachIndexed { idx, bmp ->
+                                if (!bmp.isRecycled) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color.Black)
+                                    ) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "Scatto ${idx + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.72f))
+                                                .clickable { onRemoveCaptureAt(idx) }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Rimuovi scatto ${idx + 1}",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = addToRoute, onCheckedChange = { addToRoute = it })
+                        Checkbox(checked = addToRoute, onCheckedChange = onToggleAddToRoute)
                         Text("Aggiungi automaticamente al giro attivo", style = MaterialTheme.typography.bodySmall)
                     }
                     Spacer(Modifier.height(8.dp))
@@ -1409,10 +1737,12 @@ private fun BatchCameraScannerDialog(
                                                     scope.launch {
                                                         val bmp = withContext(Dispatchers.Default) {
                                                             runCatching {
-                                                                decodeSampledBitmapFromBytes(bytes, rotation, maxDim = 1440)
+                                                                decodeSampledBitmapFromBytes(bytes, rotation, maxDim = 1600)
                                                             }.getOrNull()
                                                         }
-                                                        if (bmp != null && !isDisposed.get()) capturedBitmaps.add(bmp)
+                                                        if (bmp != null && !isDisposed.get()) {
+                                                            onCaptureBitmap(bmp)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1436,7 +1766,7 @@ private fun BatchCameraScannerDialog(
                         Button(
                             onClick = {
                                 sfx.playSfx(WayStoneSfx.ROUTE_SPARK)
-                                onFinishBatch(capturedBitmaps.toList(), addToRoute)
+                                onFinishBatch()
                             },
                             enabled = capturedBitmaps.isNotEmpty(),
                             modifier = Modifier
@@ -1447,7 +1777,7 @@ private fun BatchCameraScannerDialog(
                             Text("Analizza (${capturedBitmaps.size})", softWrap = false)
                         }
                     }
-                    if (capturedBitmaps.size == 1) {
+                    if (capturedBitmaps.size == 1 && !capturedBitmaps.first().isRecycled) {
                         Spacer(Modifier.height(6.dp))
                         OutlinedButton(
                             onClick = { onCropSingle(capturedBitmaps.first()) },
@@ -1868,8 +2198,17 @@ private fun decodeSampledBitmapFromBytes(bytes: ByteArray, rotationDegrees: Int,
     }
 }
 
-private enum class CropDragMode {
-    NONE, MOVE, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT
+internal enum class CropDragMode {
+    NONE,
+    MOVE,
+    TOP_LEFT,
+    TOP_RIGHT,
+    BOTTOM_LEFT,
+    BOTTOM_RIGHT,
+    LEFT,
+    RIGHT,
+    TOP,
+    BOTTOM
 }
 
 private fun computeFitImageRect(container: IntSize, bitmap: Bitmap): Rect {
@@ -1886,6 +2225,206 @@ private fun computeFitImageRect(container: IntSize, bitmap: Bitmap): Rect {
     return Rect(left, top, left + drawnW, top + drawnH)
 }
 
+internal data class FreeformCropBounds(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float
+)
+
+internal fun hitTestCropDragMode(
+    start: Offset,
+    bounds: FreeformCropBounds,
+    cornerRadiusPx: Float,
+    edgeTolerancePx: Float
+): CropDragMode {
+    val tl = Offset(bounds.left, bounds.top)
+    val tr = Offset(bounds.left + bounds.width, bounds.top)
+    val bl = Offset(bounds.left, bounds.top + bounds.height)
+    val br = Offset(bounds.left + bounds.width, bounds.top + bounds.height)
+
+    val nearestCorner = listOf(
+        CropDragMode.TOP_LEFT to hypot(start.x - tl.x, start.y - tl.y),
+        CropDragMode.TOP_RIGHT to hypot(start.x - tr.x, start.y - tr.y),
+        CropDragMode.BOTTOM_LEFT to hypot(start.x - bl.x, start.y - bl.y),
+        CropDragMode.BOTTOM_RIGHT to hypot(start.x - br.x, start.y - br.y)
+    ).minByOrNull { it.second }
+
+    if (nearestCorner != null && nearestCorner.second <= cornerRadiusPx) {
+        return nearestCorner.first
+    }
+
+    val cropRight = bounds.left + bounds.width
+    val cropBottom = bounds.top + bounds.height
+    val nearYRange = start.y in (bounds.top - edgeTolerancePx)..(cropBottom + edgeTolerancePx)
+    val nearXRange = start.x in (bounds.left - edgeTolerancePx)..(cropRight + edgeTolerancePx)
+
+    val edgeCandidates = buildList {
+        if (nearYRange) {
+            val dL = abs(start.x - bounds.left)
+            if (dL <= edgeTolerancePx) add(CropDragMode.LEFT to dL)
+            val dR = abs(start.x - cropRight)
+            if (dR <= edgeTolerancePx) add(CropDragMode.RIGHT to dR)
+        }
+        if (nearXRange) {
+            val dT = abs(start.y - bounds.top)
+            if (dT <= edgeTolerancePx) add(CropDragMode.TOP to dT)
+            val dB = abs(start.y - cropBottom)
+            if (dB <= edgeTolerancePx) add(CropDragMode.BOTTOM to dB)
+        }
+    }
+    val nearestEdge = edgeCandidates.minByOrNull { it.second }
+    return nearestEdge?.first ?: CropDragMode.MOVE
+}
+
+internal fun applyFreeformCropDrag(
+    mode: CropDragMode,
+    bounds: FreeformCropBounds,
+    dragDelta: Offset,
+    targetEdgePoint: Offset,
+    imageRect: Rect,
+    minSidePx: Float
+): FreeformCropBounds {
+    if (imageRect.width <= 1f || imageRect.height <= 1f) return bounds
+    val minW = min(minSidePx, imageRect.width)
+    val minH = min(minSidePx, imageRect.height)
+    val oldRight = bounds.left + bounds.width
+    val oldBottom = bounds.top + bounds.height
+
+    return when (mode) {
+        CropDragMode.MOVE -> {
+            val maxL = (imageRect.right - bounds.width).coerceAtLeast(imageRect.left)
+            val maxT = (imageRect.bottom - bounds.height).coerceAtLeast(imageRect.top)
+            bounds.copy(
+                left = (bounds.left + dragDelta.x).coerceIn(imageRect.left, maxL),
+                top = (bounds.top + dragDelta.y).coerceIn(imageRect.top, maxT)
+            )
+        }
+        CropDragMode.LEFT -> {
+            val newLeft = targetEdgePoint.x.coerceIn(imageRect.left, (oldRight - minW).coerceAtLeast(imageRect.left))
+            bounds.copy(left = newLeft, width = (oldRight - newLeft).coerceAtLeast(minW))
+        }
+        CropDragMode.RIGHT -> {
+            val newRight = targetEdgePoint.x.coerceIn((bounds.left + minW).coerceAtMost(imageRect.right), imageRect.right)
+            bounds.copy(width = (newRight - bounds.left).coerceAtLeast(minW))
+        }
+        CropDragMode.TOP -> {
+            val newTop = targetEdgePoint.y.coerceIn(imageRect.top, (oldBottom - minH).coerceAtLeast(imageRect.top))
+            bounds.copy(top = newTop, height = (oldBottom - newTop).coerceAtLeast(minH))
+        }
+        CropDragMode.BOTTOM -> {
+            val newBottom = targetEdgePoint.y.coerceIn((bounds.top + minH).coerceAtMost(imageRect.bottom), imageRect.bottom)
+            bounds.copy(height = (newBottom - bounds.top).coerceAtLeast(minH))
+        }
+        CropDragMode.TOP_LEFT -> {
+            val newLeft = targetEdgePoint.x.coerceIn(imageRect.left, (oldRight - minW).coerceAtLeast(imageRect.left))
+            val newTop = targetEdgePoint.y.coerceIn(imageRect.top, (oldBottom - minH).coerceAtLeast(imageRect.top))
+            FreeformCropBounds(
+                left = newLeft,
+                top = newTop,
+                width = (oldRight - newLeft).coerceAtLeast(minW),
+                height = (oldBottom - newTop).coerceAtLeast(minH)
+            )
+        }
+        CropDragMode.TOP_RIGHT -> {
+            val newRight = targetEdgePoint.x.coerceIn((bounds.left + minW).coerceAtMost(imageRect.right), imageRect.right)
+            val newTop = targetEdgePoint.y.coerceIn(imageRect.top, (oldBottom - minH).coerceAtLeast(imageRect.top))
+            FreeformCropBounds(
+                left = bounds.left,
+                top = newTop,
+                width = (newRight - bounds.left).coerceAtLeast(minW),
+                height = (oldBottom - newTop).coerceAtLeast(minH)
+            )
+        }
+        CropDragMode.BOTTOM_LEFT -> {
+            val newLeft = targetEdgePoint.x.coerceIn(imageRect.left, (oldRight - minW).coerceAtLeast(imageRect.left))
+            val newBottom = targetEdgePoint.y.coerceIn((bounds.top + minH).coerceAtMost(imageRect.bottom), imageRect.bottom)
+            FreeformCropBounds(
+                left = newLeft,
+                top = bounds.top,
+                width = (oldRight - newLeft).coerceAtLeast(minW),
+                height = (newBottom - bounds.top).coerceAtLeast(minH)
+            )
+        }
+        CropDragMode.BOTTOM_RIGHT -> {
+            val newRight = targetEdgePoint.x.coerceIn((bounds.left + minW).coerceAtMost(imageRect.right), imageRect.right)
+            val newBottom = targetEdgePoint.y.coerceIn((bounds.top + minH).coerceAtMost(imageRect.bottom), imageRect.bottom)
+            FreeformCropBounds(
+                left = bounds.left,
+                top = bounds.top,
+                width = (newRight - bounds.left).coerceAtLeast(minW),
+                height = (newBottom - bounds.top).coerceAtLeast(minH)
+            )
+        }
+        CropDragMode.NONE -> bounds
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFreeformCropOverlay(
+    cropLeft: Float,
+    cropTop: Float,
+    cropWidth: Float,
+    cropHeight: Float
+) {
+    if (cropWidth <= 1f || cropHeight <= 1f) return
+    val scrimColor = Color.Black.copy(alpha = 0.56f)
+    val emerald = Color(0xFF3AD992)
+    val darkCenter = Color(0xFF1C2123)
+
+    drawRect(scrimColor, topLeft = Offset.Zero, size = Size(size.width, cropTop.coerceAtLeast(0f)))
+    drawRect(
+        scrimColor,
+        topLeft = Offset(0f, cropTop + cropHeight),
+        size = Size(size.width, (size.height - (cropTop + cropHeight)).coerceAtLeast(0f))
+    )
+    drawRect(
+        scrimColor,
+        topLeft = Offset(0f, cropTop),
+        size = Size(cropLeft.coerceAtLeast(0f), cropHeight)
+    )
+    drawRect(
+        scrimColor,
+        topLeft = Offset(cropLeft + cropWidth, cropTop),
+        size = Size((size.width - (cropLeft + cropWidth)).coerceAtLeast(0f), cropHeight)
+    )
+
+    val thirdW = cropWidth / 3f
+    val thirdH = cropHeight / 3f
+    val gridColor = emerald.copy(alpha = 0.30f)
+    drawLine(gridColor, Offset(cropLeft + thirdW, cropTop), Offset(cropLeft + thirdW, cropTop + cropHeight), strokeWidth = 2f)
+    drawLine(gridColor, Offset(cropLeft + thirdW * 2f, cropTop), Offset(cropLeft + thirdW * 2f, cropTop + cropHeight), strokeWidth = 2f)
+    drawLine(gridColor, Offset(cropLeft, cropTop + thirdH), Offset(cropLeft + cropWidth, cropTop + thirdH), strokeWidth = 2f)
+    drawLine(gridColor, Offset(cropLeft, cropTop + thirdH * 2f), Offset(cropLeft + cropWidth, cropTop + thirdH * 2f), strokeWidth = 2f)
+
+    drawRect(
+        color = emerald,
+        topLeft = Offset(cropLeft, cropTop),
+        size = Size(cropWidth, cropHeight),
+        style = Stroke(width = 6f)
+    )
+
+    // Side midpoint resize bars (independent horizontal and vertical stretching)
+    val hBarLen = min(40f, cropWidth * 0.35f)
+    val vBarLen = min(40f, cropHeight * 0.35f)
+    val midX = cropLeft + cropWidth / 2f
+    val midY = cropTop + cropHeight / 2f
+    drawLine(emerald, Offset(midX - hBarLen / 2f, cropTop), Offset(midX + hBarLen / 2f, cropTop), strokeWidth = 10f, cap = StrokeCap.Round)
+    drawLine(emerald, Offset(midX - hBarLen / 2f, cropTop + cropHeight), Offset(midX + hBarLen / 2f, cropTop + cropHeight), strokeWidth = 10f, cap = StrokeCap.Round)
+    drawLine(emerald, Offset(cropLeft, midY - vBarLen / 2f), Offset(cropLeft, midY + vBarLen / 2f), strokeWidth = 10f, cap = StrokeCap.Round)
+    drawLine(emerald, Offset(cropLeft + cropWidth, midY - vBarLen / 2f), Offset(cropLeft + cropWidth, midY + vBarLen / 2f), strokeWidth = 10f, cap = StrokeCap.Round)
+
+    // Draggable corner handles
+    listOf(
+        Offset(cropLeft, cropTop),
+        Offset(cropLeft + cropWidth, cropTop),
+        Offset(cropLeft, cropTop + cropHeight),
+        Offset(cropLeft + cropWidth, cropTop + cropHeight)
+    ).forEach { corner ->
+        drawCircle(color = emerald, radius = 18f, center = corner)
+        drawCircle(color = darkCenter, radius = 9f, center = corner)
+    }
+}
+
 @Composable
 private fun MultiImageCropQueueDialog(
     bitmaps: List<Bitmap>,
@@ -1895,42 +2434,44 @@ private fun MultiImageCropQueueDialog(
 ) {
     var currentIndex by remember(bitmaps) { mutableIntStateOf(0) }
     val collectedCropped = remember(bitmaps) { mutableStateListOf<Bitmap>() }
-    val currentBitmap = bitmaps.getOrNull(currentIndex) ?: return
+    val currentBitmap = bitmaps.getOrNull(currentIndex)?.takeUnless { it.isRecycled } ?: return
 
     val density = LocalDensity.current
     val handleHitRadiusPx = with(density) { 36.dp.toPx() }
-    val minSquareSidePx = with(density) { 64.dp.toPx() }
+    val edgeHitTolerancePx = with(density) { 26.dp.toPx() }
+    val minCropSidePx = with(density) { 48.dp.toPx() }
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val imageRect = remember(containerSize, currentBitmap) {
         computeFitImageRect(containerSize, currentBitmap)
     }
 
-    var sqLeft by remember(currentBitmap) { mutableFloatStateOf(0f) }
-    var sqTop by remember(currentBitmap) { mutableFloatStateOf(0f) }
-    var sqSide by remember(currentBitmap) { mutableFloatStateOf(0f) }
+    var cropLeft by remember(currentBitmap) { mutableFloatStateOf(0f) }
+    var cropTop by remember(currentBitmap) { mutableFloatStateOf(0f) }
+    var cropWidth by remember(currentBitmap) { mutableFloatStateOf(0f) }
+    var cropHeight by remember(currentBitmap) { mutableFloatStateOf(0f) }
     var initializedForKey by remember(currentBitmap) { mutableStateOf(false) }
 
     LaunchedEffect(imageRect, currentBitmap) {
         if (imageRect.width > 1f && imageRect.height > 1f && !initializedForKey) {
-            val initialSide = (min(imageRect.width, imageRect.height) * 0.78f).coerceAtLeast(
-                min(minSquareSidePx, min(imageRect.width, imageRect.height))
-            )
-            sqSide = initialSide
-            sqLeft = imageRect.left + (imageRect.width - initialSide) / 2f
-            sqTop = imageRect.top + (imageRect.height - initialSide) / 2f
+            val initW = (imageRect.width * 0.78f).coerceAtLeast(min(minCropSidePx, imageRect.width))
+            val initH = (imageRect.height * 0.78f).coerceAtLeast(min(minCropSidePx, imageRect.height))
+            cropWidth = initW
+            cropHeight = initH
+            cropLeft = imageRect.left + (imageRect.width - initW) / 2f
+            cropTop = imageRect.top + (imageRect.height - initH) / 2f
             initializedForKey = true
         }
     }
 
-    fun cropCurrentSquare(): Bitmap {
-        if (currentBitmap.isRecycled || imageRect.width <= 1f || imageRect.height <= 1f || sqSide <= 1f) {
+    fun cropCurrentRect(): Bitmap {
+        if (currentBitmap.isRecycled || imageRect.width <= 1f || imageRect.height <= 1f || cropWidth <= 1f || cropHeight <= 1f) {
             return currentBitmap
         }
-        val xFrac = ((sqLeft - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
-        val yFrac = ((sqTop - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
-        val wFrac = (sqSide / imageRect.width).coerceIn(0f, 1f - xFrac)
-        val hFrac = (sqSide / imageRect.height).coerceIn(0f, 1f - yFrac)
+        val xFrac = ((cropLeft - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
+        val yFrac = ((cropTop - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
+        val wFrac = (cropWidth / imageRect.width).coerceIn(0f, 1f - xFrac)
+        val hFrac = (cropHeight / imageRect.height).coerceIn(0f, 1f - yFrac)
 
         val x = (xFrac * currentBitmap.width).toInt().coerceIn(0, (currentBitmap.width - 1).coerceAtLeast(0))
         val y = (yFrac * currentBitmap.height).toInt().coerceIn(0, (currentBitmap.height - 1).coerceAtLeast(0))
@@ -1964,7 +2505,7 @@ private fun MultiImageCropQueueDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Trascina il quadrato per spostarlo o tira un angolo per ridimensionarlo.",
+                            text = "Trascina i bordi o gli angoli per ridimensionare in orizzontale e verticale.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2002,33 +2543,22 @@ private fun MultiImageCropQueueDialog(
                                 detectDragGestures(
                                     onDragStart = { start ->
                                         pointerPos = start
-                                        val tl = Offset(sqLeft, sqTop)
-                                        val tr = Offset(sqLeft + sqSide, sqTop)
-                                        val bl = Offset(sqLeft, sqTop + sqSide)
-                                        val br = Offset(sqLeft + sqSide, sqTop + sqSide)
-
-                                        val dTl = hypot(start.x - tl.x, start.y - tl.y)
-                                        val dTr = hypot(start.x - tr.x, start.y - tr.y)
-                                        val dBl = hypot(start.x - bl.x, start.y - bl.y)
-                                        val dBr = hypot(start.x - br.x, start.y - br.y)
-
-                                        val nearest = listOf(
-                                            CropDragMode.TOP_LEFT to dTl,
-                                            CropDragMode.TOP_RIGHT to dTr,
-                                            CropDragMode.BOTTOM_LEFT to dBl,
-                                            CropDragMode.BOTTOM_RIGHT to dBr
-                                        ).minByOrNull { it.second }
-
-                                        dragMode = if (nearest != null && nearest.second <= handleHitRadiusPx) {
-                                            nearest.first
-                                        } else {
-                                            CropDragMode.MOVE
-                                        }
+                                        val currentBounds = FreeformCropBounds(cropLeft, cropTop, cropWidth, cropHeight)
+                                        dragMode = hitTestCropDragMode(
+                                            start = start,
+                                            bounds = currentBounds,
+                                            cornerRadiusPx = handleHitRadiusPx,
+                                            edgeTolerancePx = edgeHitTolerancePx
+                                        )
                                         grabOffset = when (dragMode) {
-                                            CropDragMode.TOP_LEFT -> tl - start
-                                            CropDragMode.TOP_RIGHT -> tr - start
-                                            CropDragMode.BOTTOM_LEFT -> bl - start
-                                            CropDragMode.BOTTOM_RIGHT -> br - start
+                                            CropDragMode.TOP_LEFT -> Offset(cropLeft, cropTop) - start
+                                            CropDragMode.TOP_RIGHT -> Offset(cropLeft + cropWidth, cropTop) - start
+                                            CropDragMode.BOTTOM_LEFT -> Offset(cropLeft, cropTop + cropHeight) - start
+                                            CropDragMode.BOTTOM_RIGHT -> Offset(cropLeft + cropWidth, cropTop + cropHeight) - start
+                                            CropDragMode.LEFT -> Offset(cropLeft - start.x, 0f)
+                                            CropDragMode.RIGHT -> Offset((cropLeft + cropWidth) - start.x, 0f)
+                                            CropDragMode.TOP -> Offset(0f, cropTop - start.y)
+                                            CropDragMode.BOTTOM -> Offset(0f, (cropTop + cropHeight) - start.y)
                                             else -> Offset.Zero
                                         }
                                     },
@@ -2037,107 +2567,23 @@ private fun MultiImageCropQueueDialog(
                                     onDrag = { change, drag ->
                                         change.consume()
                                         pointerPos += drag
-                                        val targetCorner = pointerPos + grabOffset
-                                        if (imageRect.width <= 1f || imageRect.height <= 1f) return@detectDragGestures
-                                        val minSide = min(minSquareSidePx, min(imageRect.width, imageRect.height))
-
-                                        when (dragMode) {
-                                            CropDragMode.MOVE -> {
-                                                val maxL = (imageRect.right - sqSide).coerceAtLeast(imageRect.left)
-                                                val maxT = (imageRect.bottom - sqSide).coerceAtLeast(imageRect.top)
-                                                sqLeft = (sqLeft + drag.x).coerceIn(imageRect.left, maxL)
-                                                sqTop = (sqTop + drag.y).coerceIn(imageRect.top, maxT)
-                                            }
-                                            CropDragMode.BOTTOM_RIGHT -> {
-                                                val maxSide = min(imageRect.right - sqLeft, imageRect.bottom - sqTop)
-                                                val desired = max(targetCorner.x - sqLeft, targetCorner.y - sqTop)
-                                                sqSide = desired.coerceIn(minSide, maxSide.coerceAtLeast(minSide))
-                                            }
-                                            CropDragMode.TOP_LEFT -> {
-                                                val anchorX = sqLeft + sqSide
-                                                val anchorY = sqTop + sqSide
-                                                val maxSide = min(anchorX - imageRect.left, anchorY - imageRect.top)
-                                                val desired = max(anchorX - targetCorner.x, anchorY - targetCorner.y)
-                                                val newSide = desired.coerceIn(minSide, maxSide.coerceAtLeast(minSide))
-                                                sqSide = newSide
-                                                sqLeft = anchorX - newSide
-                                                sqTop = anchorY - newSide
-                                            }
-                                            CropDragMode.TOP_RIGHT -> {
-                                                val anchorX = sqLeft
-                                                val anchorY = sqTop + sqSide
-                                                val maxSide = min(imageRect.right - anchorX, anchorY - imageRect.top)
-                                                val desired = max(targetCorner.x - anchorX, anchorY - targetCorner.y)
-                                                val newSide = desired.coerceIn(minSide, maxSide.coerceAtLeast(minSide))
-                                                sqSide = newSide
-                                                sqTop = anchorY - newSide
-                                            }
-                                            CropDragMode.BOTTOM_LEFT -> {
-                                                val anchorX = sqLeft + sqSide
-                                                val anchorY = sqTop
-                                                val maxSide = min(anchorX - imageRect.left, imageRect.bottom - anchorY)
-                                                val desired = max(anchorX - targetCorner.x, targetCorner.y - anchorY)
-                                                val newSide = desired.coerceIn(minSide, maxSide.coerceAtLeast(minSide))
-                                                sqSide = newSide
-                                                sqLeft = anchorX - newSide
-                                            }
-                                            CropDragMode.NONE -> Unit
-                                        }
+                                        val updated = applyFreeformCropDrag(
+                                            mode = dragMode,
+                                            bounds = FreeformCropBounds(cropLeft, cropTop, cropWidth, cropHeight),
+                                            dragDelta = drag,
+                                            targetEdgePoint = pointerPos + grabOffset,
+                                            imageRect = imageRect,
+                                            minSidePx = minCropSidePx
+                                        )
+                                        cropLeft = updated.left
+                                        cropTop = updated.top
+                                        cropWidth = updated.width
+                                        cropHeight = updated.height
                                     }
                                 )
                             }
                     ) {
-                        if (sqSide > 1f) {
-                            val scrimColor = Color.Black.copy(alpha = 0.56f)
-                            val emerald = Color(0xFF3AD992)
-                            val darkCenter = Color(0xFF1C2123)
-
-                            // Scrim around the clear square crop region
-                            drawRect(scrimColor, topLeft = Offset.Zero, size = Size(size.width, sqTop.coerceAtLeast(0f)))
-                            drawRect(
-                                scrimColor,
-                                topLeft = Offset(0f, sqTop + sqSide),
-                                size = Size(size.width, (size.height - (sqTop + sqSide)).coerceAtLeast(0f))
-                            )
-                            drawRect(
-                                scrimColor,
-                                topLeft = Offset(0f, sqTop),
-                                size = Size(sqLeft.coerceAtLeast(0f), sqSide)
-                            )
-                            drawRect(
-                                scrimColor,
-                                topLeft = Offset(sqLeft + sqSide, sqTop),
-                                size = Size((size.width - (sqLeft + sqSide)).coerceAtLeast(0f), sqSide)
-                            )
-
-                            // Subtle rule-of-thirds inside square
-                            val third = sqSide / 3f
-                            val gridColor = emerald.copy(alpha = 0.30f)
-                            drawLine(gridColor, Offset(sqLeft + third, sqTop), Offset(sqLeft + third, sqTop + sqSide), strokeWidth = 2f)
-                            drawLine(gridColor, Offset(sqLeft + third * 2f, sqTop), Offset(sqLeft + third * 2f, sqTop + sqSide), strokeWidth = 2f)
-                            drawLine(gridColor, Offset(sqLeft, sqTop + third), Offset(sqLeft + sqSide, sqTop + third), strokeWidth = 2f)
-                            drawLine(gridColor, Offset(sqLeft, sqTop + third * 2f), Offset(sqLeft + sqSide, sqTop + third * 2f), strokeWidth = 2f)
-
-                            // Square border
-                            drawRect(
-                                color = emerald,
-                                topLeft = Offset(sqLeft, sqTop),
-                                size = Size(sqSide, sqSide),
-                                style = Stroke(width = 6f)
-                            )
-
-                            // Draggable corner handles
-                            val corners = listOf(
-                                Offset(sqLeft, sqTop),
-                                Offset(sqLeft + sqSide, sqTop),
-                                Offset(sqLeft, sqTop + sqSide),
-                                Offset(sqLeft + sqSide, sqTop + sqSide)
-                            )
-                            corners.forEach { corner ->
-                                drawCircle(color = emerald, radius = 18f, center = corner)
-                                drawCircle(color = darkCenter, radius = 9f, center = corner)
-                            }
-                        }
+                        drawFreeformCropOverlay(cropLeft, cropTop, cropWidth, cropHeight)
                     }
                 }
 
@@ -2160,7 +2606,7 @@ private fun MultiImageCropQueueDialog(
                         }
                         Button(
                             onClick = {
-                                collectedCropped.add(cropCurrentSquare())
+                                collectedCropped.add(cropCurrentRect())
                                 if (currentIndex + 1 < bitmaps.size) {
                                     currentIndex++
                                 } else {
@@ -2186,7 +2632,7 @@ private fun MultiImageCropQueueDialog(
                             Text("Annulla", softWrap = false)
                         }
                         Button(
-                            onClick = { onFinishSingle(cropCurrentSquare()) },
+                            onClick = { onFinishSingle(cropCurrentRect()) },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1.4f)
@@ -2205,9 +2651,12 @@ private fun MultiImageCropQueueDialog(
 private fun MultiUriBatchCropDialog(
     uris: List<Uri>,
     initialAddToRoute: Boolean,
+    savedCropSpecs: Map<Int, BatchCropSpec>,
+    onSaveCropSpec: (Int, BatchCropSpec) -> Unit,
+    onToggleAddToRoute: (Boolean) -> Unit,
     canAddMore: Boolean,
     onAddMorePhotos: () -> Unit,
-    onStartBatch: (Map<Int, BatchCropSpec>, Boolean) -> Unit,
+    onStartBatch: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2219,8 +2668,6 @@ private fun MultiUriBatchCropDialog(
     }
 
     val currentUri = uris.getOrNull(safeIndex) ?: return
-    val cropSpecs = remember { mutableStateMapOf<Int, BatchCropSpec>() }
-    var addToRoute by remember { mutableStateOf(initialAddToRoute) }
 
     var loadedBitmap by remember(currentUri) { mutableStateOf<Bitmap?>(null) }
     var isLoading by remember(currentUri) { mutableStateOf(true) }
@@ -2236,7 +2683,8 @@ private fun MultiUriBatchCropDialog(
 
     val density = LocalDensity.current
     val handleHitRadiusPx = with(density) { 36.dp.toPx() }
-    val minSquareSidePx = with(density) { 64.dp.toPx() }
+    val edgeHitTolerancePx = with(density) { 26.dp.toPx() }
+    val minCropSidePx = with(density) { 48.dp.toPx() }
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val imageRect = remember(containerSize, loadedBitmap) {
@@ -2244,38 +2692,40 @@ private fun MultiUriBatchCropDialog(
         if (bmp == null) Rect.Zero else computeFitImageRect(containerSize, bmp)
     }
 
-    var sqLeft by remember(currentUri) { mutableFloatStateOf(0f) }
-    var sqTop by remember(currentUri) { mutableFloatStateOf(0f) }
-    var sqSide by remember(currentUri) { mutableFloatStateOf(0f) }
+    var cropLeft by remember(currentUri) { mutableFloatStateOf(0f) }
+    var cropTop by remember(currentUri) { mutableFloatStateOf(0f) }
+    var cropWidth by remember(currentUri) { mutableFloatStateOf(0f) }
+    var cropHeight by remember(currentUri) { mutableFloatStateOf(0f) }
     var initializedForKey by remember(currentUri) { mutableStateOf(false) }
 
     LaunchedEffect(imageRect, currentUri, loadedBitmap) {
         if (loadedBitmap != null && imageRect.width > 1f && imageRect.height > 1f && !initializedForKey) {
-            val savedSpec = cropSpecs[safeIndex]
+            val savedSpec = savedCropSpecs[safeIndex]
+            val minW = min(minCropSidePx, imageRect.width)
+            val minH = min(minCropSidePx, imageRect.height)
             if (savedSpec != null) {
-                sqLeft = imageRect.left + savedSpec.xFrac * imageRect.width
-                sqTop = imageRect.top + savedSpec.yFrac * imageRect.height
-                sqSide = (savedSpec.wFrac * imageRect.width).coerceAtLeast(
-                    min(minSquareSidePx, min(imageRect.width, imageRect.height))
-                )
+                cropLeft = imageRect.left + savedSpec.xFrac * imageRect.width
+                cropTop = imageRect.top + savedSpec.yFrac * imageRect.height
+                cropWidth = (savedSpec.wFrac * imageRect.width).coerceAtLeast(minW)
+                cropHeight = (savedSpec.hFrac * imageRect.height).coerceAtLeast(minH)
             } else {
-                val initialSide = (min(imageRect.width, imageRect.height) * 0.78f).coerceAtLeast(
-                    min(minSquareSidePx, min(imageRect.width, imageRect.height))
-                )
-                sqSide = initialSide
-                sqLeft = imageRect.left + (imageRect.width - initialSide) / 2f
-                sqTop = imageRect.top + (imageRect.height - initialSide) / 2f
+                val initW = (imageRect.width * 0.78f).coerceAtLeast(minW)
+                val initH = (imageRect.height * 0.78f).coerceAtLeast(minH)
+                cropWidth = initW
+                cropHeight = initH
+                cropLeft = imageRect.left + (imageRect.width - initW) / 2f
+                cropTop = imageRect.top + (imageRect.height - initH) / 2f
             }
             initializedForKey = true
         }
     }
 
     fun captureCurrentSpec(): BatchCropSpec? {
-        if (imageRect.width <= 1f || imageRect.height <= 1f || sqSide <= 1f) return null
-        val xFrac = ((sqLeft - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
-        val yFrac = ((sqTop - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
-        val wFrac = (sqSide / imageRect.width).coerceIn(0f, 1f - xFrac)
-        val hFrac = (sqSide / imageRect.height).coerceIn(0f, 1f - yFrac)
+        if (imageRect.width <= 1f || imageRect.height <= 1f || cropWidth <= 1f || cropHeight <= 1f) return null
+        val xFrac = ((cropLeft - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
+        val yFrac = ((cropTop - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
+        val wFrac = (cropWidth / imageRect.width).coerceIn(0f, 1f - xFrac)
+        val hFrac = (cropHeight / imageRect.height).coerceIn(0f, 1f - yFrac)
         return BatchCropSpec(xFrac, yFrac, wFrac, hFrac)
     }
 
@@ -2301,9 +2751,9 @@ private fun MultiUriBatchCropDialog(
                         )
                         Text(
                             text = if (uris.size > 1) {
-                                "Puoi avviare subito tutte le ${uris.size} foto o ritagliare solo quelle storte."
+                                "Avvia tutte le ${uris.size} foto o ritaglia liberamente in larghezza e altezza."
                             } else {
-                                "Trascina il quadrato per spostarlo o tira un angolo per ridimensionarlo."
+                                "Trascina i bordi o gli angoli per ridimensionare in orizzontale e verticale."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2347,33 +2797,22 @@ private fun MultiUriBatchCropDialog(
                                     detectDragGestures(
                                         onDragStart = { start ->
                                             pointerPos = start
-                                            val tl = Offset(sqLeft, sqTop)
-                                            val tr = Offset(sqLeft + sqSide, sqTop)
-                                            val bl = Offset(sqLeft, sqTop + sqSide)
-                                            val br = Offset(sqLeft + sqSide, sqTop + sqSide)
-
-                                            val dTl = hypot(start.x - tl.x, start.y - tl.y)
-                                            val dTr = hypot(start.x - tr.x, start.y - tr.y)
-                                            val dBl = hypot(start.x - bl.x, start.y - bl.y)
-                                            val dBr = hypot(start.x - br.x, start.y - br.y)
-
-                                            val nearest = listOf(
-                                                CropDragMode.TOP_LEFT to dTl,
-                                                CropDragMode.TOP_RIGHT to dTr,
-                                                CropDragMode.BOTTOM_LEFT to dBl,
-                                                CropDragMode.BOTTOM_RIGHT to dBr
-                                            ).minByOrNull { it.second }
-
-                                            dragMode = if (nearest != null && nearest.second <= handleHitRadiusPx) {
-                                                nearest.first
-                                            } else {
-                                                CropDragMode.MOVE
-                                            }
+                                            val currentBounds = FreeformCropBounds(cropLeft, cropTop, cropWidth, cropHeight)
+                                            dragMode = hitTestCropDragMode(
+                                                start = start,
+                                                bounds = currentBounds,
+                                                cornerRadiusPx = handleHitRadiusPx,
+                                                edgeTolerancePx = edgeHitTolerancePx
+                                            )
                                             grabOffset = when (dragMode) {
-                                                CropDragMode.TOP_LEFT -> tl - start
-                                                CropDragMode.TOP_RIGHT -> tr - start
-                                                CropDragMode.BOTTOM_LEFT -> bl - start
-                                                CropDragMode.BOTTOM_RIGHT -> br - start
+                                                CropDragMode.TOP_LEFT -> Offset(cropLeft, cropTop) - start
+                                                CropDragMode.TOP_RIGHT -> Offset(cropLeft + cropWidth, cropTop) - start
+                                                CropDragMode.BOTTOM_LEFT -> Offset(cropLeft, cropTop + cropHeight) - start
+                                                CropDragMode.BOTTOM_RIGHT -> Offset(cropLeft + cropWidth, cropTop + cropHeight) - start
+                                                CropDragMode.LEFT -> Offset(cropLeft - start.x, 0f)
+                                                CropDragMode.RIGHT -> Offset((cropLeft + cropWidth) - start.x, 0f)
+                                                CropDragMode.TOP -> Offset(0f, cropTop - start.y)
+                                                CropDragMode.BOTTOM -> Offset(0f, (cropTop + cropHeight) - start.y)
                                                 else -> Offset.Zero
                                             }
                                         },
@@ -2382,102 +2821,23 @@ private fun MultiUriBatchCropDialog(
                                         onDrag = { change, drag ->
                                             change.consume()
                                             pointerPos += drag
-                                            val targetCorner = pointerPos + grabOffset
-                                            if (imageRect.width <= 1f || imageRect.height <= 1f) return@detectDragGestures
-                                            val minSide = min(minSquareSidePx, min(imageRect.width, imageRect.height))
-
-                                            when (dragMode) {
-                                                CropDragMode.MOVE -> {
-                                                    val maxL = (imageRect.right - sqSide).coerceAtLeast(imageRect.left)
-                                                    val maxT = (imageRect.bottom - sqSide).coerceAtLeast(imageRect.top)
-                                                    sqLeft = (sqLeft + drag.x).coerceIn(imageRect.left, maxL)
-                                                    sqTop = (sqTop + drag.y).coerceIn(imageRect.top, maxT)
-                                                }
-                                                CropDragMode.BOTTOM_RIGHT -> {
-                                                    val maxSide = min(imageRect.right - sqLeft, imageRect.bottom - sqTop)
-                                                    val desired = max(targetCorner.x - sqLeft, targetCorner.y - sqTop)
-                                                    sqSide = desired.coerceIn(minSide, maxSide.coerceAtLeast(minSide))
-                                                }
-                                                CropDragMode.TOP_LEFT -> {
-                                                    val anchorX = sqLeft + sqSide
-                                                    val anchorY = sqTop + sqSide
-                                                    val maxSide = min(anchorX - imageRect.left, anchorY - imageRect.top)
-                                                    val desired = max(anchorX - targetCorner.x, anchorY - targetCorner.y)
-                                                    val newSide = desired.coerceIn(minSide, maxSide.coerceAtLeast(minSide))
-                                                    sqSide = newSide
-                                                    sqLeft = anchorX - newSide
-                                                    sqTop = anchorY - newSide
-                                                }
-                                                CropDragMode.TOP_RIGHT -> {
-                                                    val anchorX = sqLeft
-                                                    val anchorY = sqTop + sqSide
-                                                    val maxSide = min(imageRect.right - anchorX, anchorY - imageRect.top)
-                                                    val desired = max(targetCorner.x - anchorX, anchorY - targetCorner.y)
-                                                    val newSide = desired.coerceIn(minSide, maxSide.coerceAtLeast(minSide))
-                                                    sqSide = newSide
-                                                    sqTop = anchorY - newSide
-                                                }
-                                                CropDragMode.BOTTOM_LEFT -> {
-                                                    val anchorX = sqLeft + sqSide
-                                                    val anchorY = sqTop
-                                                    val maxSide = min(anchorX - imageRect.left, imageRect.bottom - anchorY)
-                                                    val desired = max(anchorX - targetCorner.x, targetCorner.y - anchorY)
-                                                    val newSide = desired.coerceIn(minSide, maxSide.coerceAtLeast(minSide))
-                                                    sqSide = newSide
-                                                    sqLeft = anchorX - newSide
-                                                }
-                                                CropDragMode.NONE -> Unit
-                                            }
+                                            val updated = applyFreeformCropDrag(
+                                                mode = dragMode,
+                                                bounds = FreeformCropBounds(cropLeft, cropTop, cropWidth, cropHeight),
+                                                dragDelta = drag,
+                                                targetEdgePoint = pointerPos + grabOffset,
+                                                imageRect = imageRect,
+                                                minSidePx = minCropSidePx
+                                            )
+                                            cropLeft = updated.left
+                                            cropTop = updated.top
+                                            cropWidth = updated.width
+                                            cropHeight = updated.height
                                         }
                                     )
                                 }
                         ) {
-                            if (sqSide > 1f) {
-                                val scrimColor = Color.Black.copy(alpha = 0.56f)
-                                val emerald = Color(0xFF3AD992)
-                                val darkCenter = Color(0xFF1C2123)
-
-                                drawRect(scrimColor, topLeft = Offset.Zero, size = Size(size.width, sqTop.coerceAtLeast(0f)))
-                                drawRect(
-                                    scrimColor,
-                                    topLeft = Offset(0f, sqTop + sqSide),
-                                    size = Size(size.width, (size.height - (sqTop + sqSide)).coerceAtLeast(0f))
-                                )
-                                drawRect(
-                                    scrimColor,
-                                    topLeft = Offset(0f, sqTop),
-                                    size = Size(sqLeft.coerceAtLeast(0f), sqSide)
-                                )
-                                drawRect(
-                                    scrimColor,
-                                    topLeft = Offset(sqLeft + sqSide, sqTop),
-                                    size = Size((size.width - (sqLeft + sqSide)).coerceAtLeast(0f), sqSide)
-                                )
-
-                                val third = sqSide / 3f
-                                val gridColor = emerald.copy(alpha = 0.30f)
-                                drawLine(gridColor, Offset(sqLeft + third, sqTop), Offset(sqLeft + third, sqTop + sqSide), strokeWidth = 2f)
-                                drawLine(gridColor, Offset(sqLeft + third * 2f, sqTop), Offset(sqLeft + third * 2f, sqTop + sqSide), strokeWidth = 2f)
-                                drawLine(gridColor, Offset(sqLeft, sqTop + third), Offset(sqLeft + sqSide, sqTop + third), strokeWidth = 2f)
-                                drawLine(gridColor, Offset(sqLeft, sqTop + third * 2f), Offset(sqLeft + sqSide, sqTop + third * 2f), strokeWidth = 2f)
-
-                                drawRect(
-                                    color = emerald,
-                                    topLeft = Offset(sqLeft, sqTop),
-                                    size = Size(sqSide, sqSide),
-                                    style = Stroke(width = 6f)
-                                )
-
-                                listOf(
-                                    Offset(sqLeft, sqTop),
-                                    Offset(sqLeft + sqSide, sqTop),
-                                    Offset(sqLeft, sqTop + sqSide),
-                                    Offset(sqLeft + sqSide, sqTop + sqSide)
-                                ).forEach { corner ->
-                                    drawCircle(color = emerald, radius = 18f, center = corner)
-                                    drawCircle(color = darkCenter, radius = 9f, center = corner)
-                                }
-                            }
+                            drawFreeformCropOverlay(cropLeft, cropTop, cropWidth, cropHeight)
                         }
                     }
                 }
@@ -2485,7 +2845,7 @@ private fun MultiUriBatchCropDialog(
                 Spacer(Modifier.height(8.dp))
 
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Checkbox(checked = addToRoute, onCheckedChange = { addToRoute = it })
+                    Checkbox(checked = initialAddToRoute, onCheckedChange = onToggleAddToRoute)
                     Text(
                         text = "Aggiungi al giro attivo",
                         style = MaterialTheme.typography.bodySmall,
@@ -2510,7 +2870,7 @@ private fun MultiUriBatchCropDialog(
                     ) {
                         TextButton(
                             onClick = {
-                                captureCurrentSpec()?.let { cropSpecs[safeIndex] = it }
+                                captureCurrentSpec()?.let { onSaveCropSpec(safeIndex, it) }
                                 if (safeIndex > 0) currentIndex = safeIndex - 1
                             },
                             enabled = safeIndex > 0,
@@ -2520,7 +2880,7 @@ private fun MultiUriBatchCropDialog(
                         }
                         TextButton(
                             onClick = {
-                                captureCurrentSpec()?.let { cropSpecs[safeIndex] = it }
+                                captureCurrentSpec()?.let { onSaveCropSpec(safeIndex, it) }
                                 if (safeIndex + 1 < uris.size) currentIndex = safeIndex + 1
                             },
                             enabled = safeIndex + 1 < uris.size,
@@ -2540,14 +2900,14 @@ private fun MultiUriBatchCropDialog(
                         onClick = onDismiss,
                         modifier = Modifier.weight(0.75f)
                     ) {
-                        Text("Annulla", softWrap = false)
+                        Text("Chiudi", softWrap = false)
                     }
                     Button(
                         onClick = {
-                            if (uris.size == 1 || cropSpecs.containsKey(safeIndex)) {
-                                captureCurrentSpec()?.let { cropSpecs[safeIndex] = it }
+                            if (uris.size == 1 || savedCropSpecs.containsKey(safeIndex)) {
+                                captureCurrentSpec()?.let { onSaveCropSpec(safeIndex, it) }
                             }
-                            onStartBatch(cropSpecs.toMap(), addToRoute)
+                            onStartBatch(initialAddToRoute)
                         },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
