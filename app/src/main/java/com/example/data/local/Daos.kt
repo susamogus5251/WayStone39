@@ -129,27 +129,6 @@ interface ScannedParcelDao {
 }
 
 @Dao
-interface PhoneContactDao {
-    @Query("SELECT * FROM phone_contacts ORDER BY name ASC, address ASC")
-    fun observeAllContacts(): Flow<List<PhoneContactEntity>>
-
-    @Query("SELECT * FROM phone_contacts")
-    suspend fun getAllContactsOnce(): List<PhoneContactEntity>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertContact(contact: PhoneContactEntity): Long
-
-    @Update
-    suspend fun updateContact(contact: PhoneContactEntity)
-
-    @Delete
-    suspend fun deleteContact(contact: PhoneContactEntity)
-
-    @Query("DELETE FROM phone_contacts WHERE id IN (:ids)")
-    suspend fun deleteContactsByIds(ids: List<Long>)
-}
-
-@Dao
 interface IcyRoadDao {
     @Query("SELECT * FROM icy_roads ORDER BY isActive DESC, createdAt DESC")
     fun observeAllIcyRoads(): Flow<List<IcyRoadEntity>>

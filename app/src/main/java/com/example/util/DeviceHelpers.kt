@@ -252,17 +252,4 @@ object DeviceHelpers {
             }
         }
     }
-
-    fun dialPhoneNumber(context: Context, phone: String) {
-        val clean = phone.filter { it.isDigit() || it == '+' }
-        if (clean.isBlank()) return
-        val intent = Intent(Intent.ACTION_DIAL, "tel:$clean".toUri()).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            context.startActivity(intent)
-        } catch (_: Exception) {
-            Toast.makeText(context, "Impossibile avviare la chiamata.", Toast.LENGTH_SHORT).show()
-        }
-    }
 }

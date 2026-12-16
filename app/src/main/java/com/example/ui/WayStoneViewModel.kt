@@ -32,12 +32,10 @@ import com.example.data.local.ArchiveMergeStrategy
 import com.example.data.local.CourierRouteEntity
 import com.example.data.local.DeliveryHistoryEntity
 import com.example.data.local.DeliveryStopEntity
-import com.example.data.local.DuplicateContactPair
 import com.example.data.local.IcyRoadEntity
 import com.example.data.local.LearnedAddressArchiveCodec
 import com.example.data.local.LearnedAddressEntity
 import com.example.data.local.LocalAiSession
-import com.example.data.local.PhoneContactEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.ScanImageStorage
 import com.example.data.local.ScannedParcelEntity
@@ -100,8 +98,7 @@ enum class NavSection {
     SCANNER,
     CODES,
     ICY_ROADS,
-    HISTORY,
-    PHONEBOOK
+    HISTORY
 }
 
 sealed interface AsyncActionState {
@@ -116,13 +113,6 @@ sealed interface ApiKeySetupStage {
     data object NeedsInput : ApiKeySetupStage
     data object Ready : ApiKeySetupStage
 }
-
-data class PendingContactSuggestion(
-    val name: String,
-    val phoneNumber: String,
-    val address: String,
-    val details: String
-)
 
 data class BatchCropSpec(
     val xFrac: Float,
@@ -166,7 +156,6 @@ data class ScannerDraftState(
     val parcelType: String = "PACCO",
     val inTrunk: Boolean = false,
     val recipientName: String = "",
-    val phoneNumber: String = "",
     val details: String = "",
     val ambiguousChars: List<AmbiguousChar> = emptyList(),
     val addToActiveRoute: Boolean = true,
@@ -179,7 +168,6 @@ data class ScannerDraftState(
             code39.isNotBlank() ||
                 addressName.isNotBlank() ||
                 recipientName.isNotBlank() ||
-                phoneNumber.isNotBlank() ||
                 details.isNotBlank() ||
                 scanImagePath.isNotBlank()
             )
@@ -383,9 +371,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     val allParcels: StateFlow<List<ScannedParcelEntity>> = repository.allParcels
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allContacts: StateFlow<List<PhoneContactEntity>> = repository.allContacts
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val allIcyRoads: StateFlow<List<IcyRoadEntity>> = repository.allIcyRoads
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -479,12 +464,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
     private val _aiRecheckProgress = MutableStateFlow<BatchScanProgress?>(null)
     val aiRecheckProgress: StateFlow<BatchScanProgress?> = _aiRecheckProgress.asStateFlow()
-
-    private val _pendingContactSuggestion = MutableStateFlow<PendingContactSuggestion?>(null)
-    val pendingContactSuggestion: StateFlow<PendingContactSuggestion?> = _pendingContactSuggestion.asStateFlow()
-
-    private val _duplicatePairs = MutableStateFlow<List<DuplicateContactPair>>(emptyList())
-    val duplicatePairs: StateFlow<List<DuplicateContactPair>> = _duplicatePairs.asStateFlow()
 
     private val _isNavigatingRoute = MutableStateFlow(false)
     val isNavigatingRoute: StateFlow<Boolean> = _isNavigatingRoute.asStateFlow()
@@ -1302,7 +1281,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
     fun addManualStop(
         address: String,
         recipientName: String,
-        phoneNumber: String,
         parcelType: String,
         inTrunk: Boolean,
         code39: String = "",
@@ -1359,7 +1337,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 routeId = route.id,
                 address = address,
                 recipientName = recipientName,
-                phoneNumber = phoneNumber,
                 code39 = code39,
                 parcelType = parcelType,
                 inTrunk = inTrunk,
@@ -1426,7 +1403,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         parcels: List<ScannedParcelEntity>,
         editedAddress: String,
         editedRecipient: String,
-        editedPhone: String,
         editedDetails: String,
         editedParcelType: String? = null,
         editedInTrunk: Boolean? = null,
@@ -1436,7 +1412,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val cleanAddress = editedAddress.trim()
             val cleanRecipient = editedRecipient.trim()
-            val cleanPhone = editedPhone.trim()
             val cleanDetails = editedDetails.trim()
             val isRealAddress = cleanAddress.isNotBlank() && !AddressNormalizer.isPlaceholderAddress(cleanAddress)
             val finalAddress = if (isRealAddress) cleanAddress else "Indirizzo da verificare"
@@ -1494,7 +1469,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 stop.copy(
                     address = finalAddress,
                     recipientName = cleanRecipient,
-                    phoneNumber = cleanPhone,
                     notes = cleanDetails,
                     latitude = lat,
                     longitude = lng,
@@ -1516,7 +1490,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             parcelType = nextType,
                             inTrunk = nextTrunk,
                             recipientName = cleanRecipient.ifBlank { parcel.recipientName },
-                            phoneNumber = cleanPhone.ifBlank { parcel.phoneNumber },
                             details = cleanDetails.ifBlank { parcel.details }
                         )
                     )
@@ -1531,7 +1504,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         parcelType = editedParcelType,
                         inTrunk = if (editedParcelType == "PACCO") (editedInTrunk ?: false) else false,
                         recipientName = cleanRecipient,
-                        phoneNumber = cleanPhone,
                         details = cleanDetails,
                         dayKey = WayStoneRepository.todayKey(),
                         scanImagePath = stop.scanImagePath
@@ -1559,7 +1531,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         editedCode39: String,
         editedAddress: String,
         editedRecipient: String,
-        editedPhone: String,
         editedDetails: String,
         editedParcelType: String? = null,
         editedInTrunk: Boolean? = null,
@@ -1570,7 +1541,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             val cleanCode = Code39Encoder.sanitizeCode39(editedCode39).ifBlank { parcel.code39 }
             val cleanAddress = editedAddress.trim()
             val cleanRecipient = editedRecipient.trim()
-            val cleanPhone = editedPhone.trim()
             val cleanDetails = editedDetails.trim()
             val nextType = if ((editedParcelType ?: parcel.parcelType).equals("RACCOMANDATA", ignoreCase = true)) {
                 "RACCOMANDATA"
@@ -1589,7 +1559,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     parcelType = nextType,
                     inTrunk = nextTrunk,
                     recipientName = cleanRecipient,
-                    phoneNumber = cleanPhone,
                     details = cleanDetails
                 )
             )
@@ -1618,7 +1587,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             linkedStop.copy(
                                 address = finalStopAddress,
                                 recipientName = cleanRecipient.ifBlank { linkedStop.recipientName.takeIf { parcel.recipientName.isBlank() }.orEmpty() },
-                                phoneNumber = cleanPhone.ifBlank { linkedStop.phoneNumber.takeIf { parcel.phoneNumber.isBlank() }.orEmpty() },
                                 notes = cleanDetails.ifBlank { linkedStop.notes.takeIf { parcel.details.isBlank() }.orEmpty() },
                                 latitude = if (hasOverrideCoords) overrideLat else if (addrChanged) null else linkedStop.latitude,
                                 longitude = if (hasOverrideCoords) overrideLng else if (addrChanged) null else linkedStop.longitude,
@@ -1927,7 +1895,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         parcelType = safeType,
                         inTrunk = false,
                         recipientName = item.stop.recipientName,
-                        phoneNumber = item.stop.phoneNumber,
                         details = item.stop.notes,
                         dayKey = WayStoneRepository.todayKey(),
                         scanImagePath = item.stop.scanImagePath
@@ -2024,7 +1991,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 bitmap = bitmap,
                 previousAddress = prevAddress,
                 previousRecipient = stop.recipientName.ifBlank { primaryParcel?.recipientName.orEmpty() },
-                previousPhone = stop.phoneNumber.ifBlank { primaryParcel?.phoneNumber.orEmpty() },
                 previousDetails = stop.notes.ifBlank { primaryParcel?.details.orEmpty() },
                 previousCode39 = primaryParcel?.code39.orEmpty(),
                 isUnlocatedOnMap = !stop.isAddressFound,
@@ -2070,7 +2036,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
         val finalAddress = if (hasCandidateAddress) candidateAddress else stop.address
         val finalRecipient = aiResult.recipientName.trim().ifBlank { stop.recipientName }
-        val finalPhone = aiResult.phoneNumber.trim().ifBlank { stop.phoneNumber }
         val finalDetails = aiResult.details.trim().ifBlank { stop.notes }
         val finalSourceTitle = when {
             learned != null -> "LEARNED"
@@ -2081,7 +2046,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         val updatedStop = stop.copy(
             address = finalAddress,
             recipientName = finalRecipient,
-            phoneNumber = finalPhone,
             notes = finalDetails,
             latitude = resolvedLat ?: stop.latitude,
             longitude = resolvedLng ?: stop.longitude,
@@ -2107,7 +2071,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     parcelType = updatedType,
                     inTrunk = if (updatedType == "RACCOMANDATA") false else parcel.inTrunk,
                     recipientName = finalRecipient.ifBlank { parcel.recipientName },
-                    phoneNumber = finalPhone.ifBlank { parcel.phoneNumber },
                     details = finalDetails.ifBlank { parcel.details }
                 )
             )
@@ -2252,7 +2215,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     bitmap = bitmap,
                     previousAddress = draft.addressName,
                     previousRecipient = draft.recipientName,
-                    previousPhone = draft.phoneNumber,
                     previousDetails = draft.details,
                     previousCode39 = draft.code39,
                     isUnlocatedOnMap = draft.manualLat == null || draft.addressName.isBlank(),
@@ -2286,7 +2248,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     parcelType = if (draft.parcelType == "PACCO" && aiRes.parcelType == "RACCOMANDATA") "RACCOMANDATA" else draft.parcelType,
                     inTrunk = if (aiRes.parcelType == "RACCOMANDATA") false else draft.inTrunk,
                     recipientName = aiRes.recipientName.trim().ifBlank { draft.recipientName },
-                    phoneNumber = aiRes.phoneNumber.trim().ifBlank { draft.phoneNumber },
                     details = aiRes.details.trim().ifBlank { draft.details },
                     ambiguousChars = if (aiRes.ambiguousChars.isNotEmpty()) aiRes.ambiguousChars else draft.ambiguousChars,
                     manualLat = coords?.first ?: draft.manualLat,
@@ -2343,7 +2304,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     bitmap = bitmap,
                     previousAddress = prevAddr,
                     previousRecipient = freshParcel.recipientName,
-                    previousPhone = freshParcel.phoneNumber,
                     previousDetails = freshParcel.details,
                     previousCode39 = freshParcel.code39,
                     isUnlocatedOnMap = prevAddr.isBlank(),
@@ -2371,7 +2331,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
                 val updatedCode = aiRes.code39.takeIf { it.isNotBlank() && it != "0000000000000" } ?: freshParcel.code39
                 val updatedRecipient = aiRes.recipientName.trim().ifBlank { freshParcel.recipientName }
-                val updatedPhone = aiRes.phoneNumber.trim().ifBlank { freshParcel.phoneNumber }
                 val updatedDetails = aiRes.details.trim().ifBlank { freshParcel.details }
                 val updatedType = if (freshParcel.parcelType == "PACCO" && aiRes.parcelType == "RACCOMANDATA") {
                     "RACCOMANDATA"
@@ -2384,7 +2343,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         parcelType = updatedType,
                         inTrunk = if (updatedType == "RACCOMANDATA") false else freshParcel.inTrunk,
                         recipientName = updatedRecipient,
-                        phoneNumber = updatedPhone,
                         details = updatedDetails
                     )
                 )
@@ -2398,7 +2356,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             linkedStop.copy(
                                 address = if (hasValidAddress) newAddress else linkedStop.address,
                                 recipientName = updatedRecipient.ifBlank { linkedStop.recipientName },
-                                phoneNumber = updatedPhone.ifBlank { linkedStop.phoneNumber },
                                 notes = updatedDetails.ifBlank { linkedStop.notes },
                                 latitude = coords?.first ?: linkedStop.latitude,
                                 longitude = coords?.second ?: linkedStop.longitude,
@@ -2882,7 +2839,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         val cleanCode = Code39Encoder.sanitizeCode39(draft.code39).ifBlank { "0000000000000" }
         val cleanAddress = draft.addressName.trim()
         val cleanRecipient = draft.recipientName.trim()
-        val cleanPhone = draft.phoneNumber.trim()
         val cleanDetails = draft.details.trim()
         val normalizedType = if (draft.parcelType == "RACCOMANDATA") "RACCOMANDATA" else "PACCO"
         val normalizedTrunk = normalizedType == "PACCO" && draft.inTrunk
@@ -2895,7 +2851,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             parcelType = normalizedType,
             address = cleanAddress,
             recipientName = cleanRecipient,
-            phoneNumber = cleanPhone,
             details = cleanDetails
         ).encodeAmbiguous()
 
@@ -2910,7 +2865,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     linkedStop.copy(
                         address = targetStopAddress,
                         recipientName = cleanRecipient.ifBlank { linkedStop.recipientName.takeIf { existing.recipientName.isBlank() }.orEmpty() },
-                        phoneNumber = cleanPhone.ifBlank { linkedStop.phoneNumber.takeIf { existing.phoneNumber.isBlank() }.orEmpty() },
                         notes = cleanDetails.ifBlank { linkedStop.notes.takeIf { existing.details.isBlank() }.orEmpty() },
                         latitude = if (hasManualCoords) draft.manualLat else if (addressChanged) null else linkedStop.latitude,
                         longitude = if (hasManualCoords) draft.manualLng else if (addressChanged) null else linkedStop.longitude,
@@ -2930,7 +2884,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 routeId = route.id,
                 address = cleanAddress,
                 recipientName = cleanRecipient,
-                phoneNumber = cleanPhone,
                 code39 = "",
                 parcelType = normalizedType,
                 inTrunk = normalizedTrunk,
@@ -2956,7 +2909,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 parcelType = normalizedType,
                 inTrunk = normalizedTrunk,
                 recipientName = cleanRecipient,
-                phoneNumber = cleanPhone,
                 details = cleanDetails,
                 ambiguousPositions = encodedAmbiguous
             )
@@ -2980,7 +2932,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 routeId = route.id,
                 address = "",
                 recipientName = "",
-                phoneNumber = "",
                 code39 = "",
                 parcelType = "PACCO",
                 inTrunk = false,
@@ -2999,7 +2950,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                 parcelType = "PACCO",
                 inTrunk = false,
                 recipientName = "",
-                phoneNumber = "",
                 details = reason,
                 ambiguousPositions = "",
                 dayKey = WayStoneRepository.todayKey(),
@@ -3059,7 +3009,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         routeId = route.id,
                         address = if (hasRealAddress) cleanAddress else "",
                         recipientName = result.recipientName,
-                        phoneNumber = result.phoneNumber,
                         code39 = "",
                         parcelType = result.parcelType,
                         inTrunk = false,
@@ -3084,7 +3033,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         parcelType = result.parcelType,
                         inTrunk = false,
                         recipientName = result.recipientName.trim(),
-                        phoneNumber = result.phoneNumber.trim(),
                         details = result.details.trim(),
                         ambiguousPositions = result.encodeAmbiguous(),
                         dayKey = WayStoneRepository.todayKey(),
@@ -3104,7 +3052,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     parcelType = result.parcelType,
                     inTrunk = false,
                     recipientName = result.recipientName,
-                    phoneNumber = result.phoneNumber,
                     details = result.details,
                     ambiguousChars = result.ambiguousChars,
                     addToActiveRoute = addToRoute,
@@ -3242,7 +3189,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
             var processed = 0
             var failed = 0
-            var firstPhoneSuggestion: PendingContactSuggestion? = null
             var lastResult: LabelScanResult? = null
             var lastSavedId: Long? = null
             var lastImagePath = ""
@@ -3277,7 +3223,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                                     routeId = route.id,
                                     address = if (hasRealAddress) cleanAddress else "",
                                     recipientName = res.recipientName,
-                                    phoneNumber = res.phoneNumber,
                                     code39 = "",
                                     parcelType = res.parcelType,
                                     inTrunk = false,
@@ -3300,7 +3245,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                                         parcelType = res.parcelType,
                                         inTrunk = false,
                                         recipientName = res.recipientName.trim(),
-                                        phoneNumber = res.phoneNumber.trim(),
                                         details = res.details.trim(),
                                         ambiguousPositions = res.encodeAmbiguous(),
                                         dayKey = WayStoneRepository.todayKey(),
@@ -3316,7 +3260,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                                         parcelType = res.parcelType,
                                         inTrunk = false,
                                         recipientName = res.recipientName.trim(),
-                                        phoneNumber = res.phoneNumber.trim(),
                                         details = res.details.trim(),
                                         ambiguousPositions = res.encodeAmbiguous(),
                                         dayKey = WayStoneRepository.todayKey(),
@@ -3326,15 +3269,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             }
                             if (cleanCode != "0000000000000") {
                                 removePendingLiveScannedCode(cleanCode)
-                            }
-
-                            if (firstPhoneSuggestion == null && res.phoneNumber.isNotBlank()) {
-                                firstPhoneSuggestion = PendingContactSuggestion(
-                                    name = res.recipientName.ifBlank { if (hasRealAddress) cleanAddress else "Contatto da scansione" },
-                                    phoneNumber = res.phoneNumber,
-                                    address = cleanAddress,
-                                    details = res.details
-                                )
                             }
                             processed++
                         }
@@ -3387,7 +3321,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         parcelType = lastResult?.parcelType ?: "PACCO",
                         inTrunk = false,
                         recipientName = lastResult?.recipientName.orEmpty(),
-                        phoneNumber = lastResult?.phoneNumber.orEmpty(),
                         details = lastResult?.details.orEmpty(),
                         ambiguousChars = lastResult?.ambiguousChars.orEmpty(),
                         addToActiveRoute = addDirectlyToRoute,
@@ -3397,9 +3330,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     _activeScanResult.value = null
                 }
 
-                if (firstPhoneSuggestion != null) {
-                    _pendingContactSuggestion.value = firstPhoneSuggestion
-                }
                 _actionState.value = if (failed > 0) {
                     AsyncActionState.Success("Scansione completata: $processed lette, $failed salvate con foto per correzione manuale.")
                 } else {
@@ -3561,7 +3491,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             _actionState.value = AsyncActionState.Loading("Scansione multipla in corso (0/$total)...")
             var processed = 0
             var failed = 0
-            var firstPhoneSuggestion: PendingContactSuggestion? = null
             var lastResult: LabelScanResult? = null
             var lastSavedId: Long? = null
             var lastImagePath = ""
@@ -3589,7 +3518,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                                 routeId = route.id,
                                 address = if (hasRealAddress) cleanAddress else "",
                                 recipientName = res.recipientName,
-                                phoneNumber = res.phoneNumber,
                                 code39 = "",
                                 parcelType = res.parcelType,
                                 inTrunk = false,
@@ -3612,7 +3540,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                                     parcelType = res.parcelType,
                                     inTrunk = false,
                                     recipientName = res.recipientName.trim(),
-                                    phoneNumber = res.phoneNumber.trim(),
                                     details = res.details.trim(),
                                     ambiguousPositions = res.encodeAmbiguous(),
                                     dayKey = WayStoneRepository.todayKey(),
@@ -3628,7 +3555,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                                     parcelType = res.parcelType,
                                     inTrunk = false,
                                     recipientName = res.recipientName.trim(),
-                                    phoneNumber = res.phoneNumber.trim(),
                                     details = res.details.trim(),
                                     ambiguousPositions = res.encodeAmbiguous(),
                                     dayKey = WayStoneRepository.todayKey(),
@@ -3638,15 +3564,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         }
                         if (cleanCode != "0000000000000") {
                             removePendingLiveScannedCode(cleanCode)
-                        }
-
-                        if (firstPhoneSuggestion == null && res.phoneNumber.isNotBlank()) {
-                            firstPhoneSuggestion = PendingContactSuggestion(
-                                name = res.recipientName.ifBlank { if (hasRealAddress) cleanAddress else "Contatto da scansione" },
-                                phoneNumber = res.phoneNumber,
-                                address = cleanAddress,
-                                details = res.details
-                            )
                         }
                         processed++
                     } catch (e: MissingPersonalAiKeyException) {
@@ -3697,7 +3614,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         parcelType = lastResult?.parcelType ?: "PACCO",
                         inTrunk = false,
                         recipientName = lastResult?.recipientName.orEmpty(),
-                        phoneNumber = lastResult?.phoneNumber.orEmpty(),
                         details = lastResult?.details.orEmpty(),
                         ambiguousChars = lastResult?.ambiguousChars.orEmpty(),
                         addToActiveRoute = addDirectlyToRoute,
@@ -3707,9 +3623,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     _activeScanResult.value = null
                 }
 
-                if (firstPhoneSuggestion != null) {
-                    _pendingContactSuggestion.value = firstPhoneSuggestion
-                }
                 _actionState.value = if (failed > 0) {
                     AsyncActionState.Success("Scansione completata: $processed lette, $failed salvate con foto per correzione manuale.")
                 } else {
@@ -3745,7 +3658,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             parcelType = draft.parcelType,
             address = draft.addressName,
             recipientName = draft.recipientName,
-            phoneNumber = draft.phoneNumber,
             details = draft.details
         ).encodeAmbiguous()
 
@@ -3756,7 +3668,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             parcelType = draft.parcelType,
             inTrunk = if (draft.parcelType == "PACCO") draft.inTrunk else false,
             recipientName = draft.recipientName,
-            phoneNumber = draft.phoneNumber,
             details = draft.details,
             ambiguousPositions = encodedAmbiguous,
             addToActiveRoute = draft.addToActiveRoute,
@@ -3772,7 +3683,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
         parcelType: String,
         inTrunk: Boolean,
         recipientName: String,
-        phoneNumber: String,
         details: String,
         ambiguousPositions: String,
         addToActiveRoute: Boolean,
@@ -3784,7 +3694,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             val cleanCode = Code39Encoder.sanitizeCode39(code39).ifBlank { "0000000000000" }
             val cleanAddress = parcelName.trim()
             val cleanRecipient = recipientName.trim()
-            val cleanPhone = phoneNumber.trim()
             val cleanDetails = details.trim()
             val normalizedType = if (parcelType.equals("RACCOMANDATA", ignoreCase = true)) "RACCOMANDATA" else "PACCO"
             val normalizedTrunk = normalizedType == "PACCO" && inTrunk
@@ -3816,7 +3725,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                             linkedStop.copy(
                                 address = nextStopAddress,
                                 recipientName = cleanRecipient.ifBlank { linkedStop.recipientName.takeIf { existing.recipientName.isBlank() }.orEmpty() },
-                                phoneNumber = cleanPhone.ifBlank { linkedStop.phoneNumber.takeIf { existing.phoneNumber.isBlank() }.orEmpty() },
                                 notes = cleanDetails.ifBlank { linkedStop.notes.takeIf { existing.details.isBlank() }.orEmpty() },
                                 latitude = if (hasManualCoords) manualLat else if (addressChanged) null else linkedStop.latitude,
                                 longitude = if (hasManualCoords) manualLng else if (addressChanged) null else linkedStop.longitude,
@@ -3862,7 +3770,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         routeId = route.id,
                         address = cleanAddress,
                         recipientName = cleanRecipient,
-                        phoneNumber = cleanPhone,
                         code39 = "",
                         parcelType = normalizedType,
                         inTrunk = normalizedTrunk,
@@ -3885,7 +3792,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         parcelType = normalizedType,
                         inTrunk = normalizedTrunk,
                         recipientName = cleanRecipient,
-                        phoneNumber = cleanPhone,
                         details = cleanDetails,
                         ambiguousPositions = ambiguousPositions
                     )
@@ -3923,7 +3829,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     routeId = route.id,
                     address = cleanAddress,
                     recipientName = cleanRecipient,
-                    phoneNumber = cleanPhone,
                     code39 = cleanCode,
                     parcelType = normalizedType,
                     inTrunk = normalizedTrunk,
@@ -3942,7 +3847,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                         parcelType = normalizedType,
                         inTrunk = normalizedTrunk,
                         recipientName = cleanRecipient,
-                        phoneNumber = cleanPhone,
                         details = cleanDetails,
                         ambiguousPositions = ambiguousPositions,
                         dayKey = WayStoneRepository.todayKey(),
@@ -3953,15 +3857,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
 
             if (cleanCode != "0000000000000") {
                 removePendingLiveScannedCode(cleanCode)
-            }
-            // Suggest phonebook save ONLY if a phone number was detected
-            if (cleanPhone.isNotBlank()) {
-                _pendingContactSuggestion.value = PendingContactSuggestion(
-                    name = cleanRecipient.ifBlank { if (hasRealAddress) cleanAddress else "Contatto da scansione" },
-                    phoneNumber = cleanPhone,
-                    address = if (hasRealAddress) cleanAddress else "",
-                    details = cleanDetails
-                )
             }
             _activeScanResult.value = null
             _actionState.value = AsyncActionState.Success("Codice $cleanCode salvato.")
@@ -3992,7 +3887,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
                     routeId = route.id,
                     address = if (isRealAddress) p.parcelName else "",
                     recipientName = p.recipientName,
-                    phoneNumber = p.phoneNumber,
                     code39 = "", // parcel already exists, just link stop
                     parcelType = p.parcelType,
                     inTrunk = p.inTrunk,
@@ -4008,63 +3902,6 @@ class WayStoneViewModel(application: Application) : AndroidViewModel(application
             }
             _actionState.value = AsyncActionState.Success("${parcels.size} invii aggiunti al giro attivo.")
         }
-    }
-
-    // --- Phonebook ---
-
-    fun confirmSaveContactSuggestion() {
-        val suggestion = _pendingContactSuggestion.value ?: return
-        viewModelScope.launch {
-            repository.insertContact(
-                PhoneContactEntity(
-                    name = suggestion.name,
-                    phoneNumber = suggestion.phoneNumber,
-                    address = suggestion.address,
-                    notes = suggestion.details
-                )
-            )
-            _pendingContactSuggestion.value = null
-            _actionState.value = AsyncActionState.Success("Contatto salvato in Rubrica.")
-        }
-    }
-
-    fun dismissContactSuggestion() {
-        _pendingContactSuggestion.value = null
-    }
-
-    fun addOrUpdateContact(contact: PhoneContactEntity) {
-        viewModelScope.launch {
-            if (contact.id == 0L) repository.insertContact(contact)
-            else repository.updateContact(contact)
-        }
-    }
-
-    fun deleteContact(contact: PhoneContactEntity) {
-        viewModelScope.launch {
-            repository.deleteContact(contact)
-        }
-    }
-
-    fun scanForDuplicateContacts() {
-        viewModelScope.launch {
-            val found = repository.findDuplicateContacts()
-            _duplicatePairs.value = found
-            if (found.isEmpty()) {
-                _actionState.value = AsyncActionState.Success("Nessun contatto duplicato trovato in rubrica.")
-            }
-        }
-    }
-
-    fun mergeDuplicatePair(pair: DuplicateContactPair) {
-        viewModelScope.launch {
-            repository.mergeContacts(pair.primary, pair.duplicate)
-            _duplicatePairs.value = repository.findDuplicateContacts()
-            _actionState.value = AsyncActionState.Success("Contatti uniti.")
-        }
-    }
-
-    fun dismissDuplicateDialog() {
-        _duplicatePairs.value = emptyList()
     }
 
     // --- Icy Roads Blacklist ---

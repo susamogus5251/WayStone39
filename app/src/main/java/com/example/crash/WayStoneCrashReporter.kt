@@ -266,7 +266,6 @@ object WayStoneCrashReporter {
         "CODES" -> "Codici"
         "ICY_ROADS" -> "Strade bloccate"
         "HISTORY" -> "Storico"
-        "PHONEBOOK" -> "Rubrica"
         "LOGIN" -> "Accesso Google"
         "API_SETUP" -> "Configurazione API"
         "AVVIO" -> "Avvio"

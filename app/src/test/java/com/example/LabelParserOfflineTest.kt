@@ -40,11 +40,12 @@ class LabelParserOfflineTest {
         val res = aiService.parseTextOffline(raw)
         assertEquals("Via Giuseppe Garibaldi 42, 10122 Torino TO", res.address)
         assertEquals("Giulia Bianchi", res.recipientName)
-        assertEquals("347 1234567", res.phoneNumber)
         assertEquals("Citofono Bianchi, Scala B, Piano 3", res.details)
         assertEquals("8800112233445", res.code39)
         assertFalse(res.address.contains("Rozzano"))
         assertFalse(res.details.contains("Magazzino"))
+        assertFalse(res.details.contains("347"))
+        assertFalse(res.recipientName.contains("347"))
     }
 
     @Test
@@ -66,7 +67,8 @@ class LabelParserOfflineTest {
         val res = aiService.parseTextOffline(raw)
         assertEquals("Piazza San Marco 10, 30124 Venezia VE", res.address)
         assertEquals("Elena Neri", res.recipientName)
-        assertEquals("349 1122334", res.phoneNumber)
+        assertFalse(res.details.contains("349"))
+        assertFalse(res.address.contains("349"))
     }
 
     @Test
@@ -85,7 +87,7 @@ class LabelParserOfflineTest {
         val res = aiService.parseTextOffline(raw)
         assertEquals("Corso Vittorio Emanuele 88, 10121 Torino TO", res.address)
         assertEquals("Marco Verdi", res.recipientName)
-        assertEquals("338 9988776", res.phoneNumber)
+        assertFalse(res.details.contains("338"))
     }
 
     @Test
@@ -106,7 +108,6 @@ class LabelParserOfflineTest {
         val res = aiService.parseTextOffline(raw)
         assertEquals("Via Toledo 120, 80134 Napoli NA", res.address)
         assertEquals("Chiara Esposito", res.recipientName)
-        assertEquals("348 7654321", res.phoneNumber)
         assertEquals("Piano 2, int. 4", res.details)
     }
 
@@ -126,7 +127,7 @@ class LabelParserOfflineTest {
         val res = aiService.parseTextOffline(raw)
         assertEquals("Via Roma 10, 00100 Roma RM", res.address)
         assertEquals("Mario Rossi", res.recipientName)
-        assertEquals("333 1122334", res.phoneNumber)
+        assertFalse(res.details.contains("333"))
     }
 
     @Test
@@ -136,7 +137,7 @@ class LabelParserOfflineTest {
         val res = aiService.parseTextOffline(raw)
         assertEquals("Viale Mazzini 30, 00195 Roma RM", res.address)
         assertEquals("Anna Galli", res.recipientName)
-        assertEquals("320 5544332", res.phoneNumber)
+        assertFalse(res.details.contains("320"))
     }
 
     @Test
@@ -152,7 +153,6 @@ class LabelParserOfflineTest {
         val res = aiService.parseTextOffline(raw)
         assertEquals("Via Dante Alighieri 7, 50122 Firenze FI", res.address)
         assertEquals("Luca Moretti", res.recipientName)
-        assertEquals("333 4455667", res.phoneNumber)
         assertEquals("Citofono Moretti", res.details)
     }
 
@@ -169,7 +169,6 @@ class LabelParserOfflineTest {
         val res = aiService.parseTextOffline(raw)
         assertEquals("Via Giuseppe Garibaldi 18, 10122 Torino TO", res.address)
         assertEquals("Francesca Neri", res.recipientName)
-        assertEquals("339 4455123", res.phoneNumber)
         assertEquals("Scala B, Interno 4", res.details)
     }
 
@@ -185,26 +184,24 @@ class LabelParserOfflineTest {
 
         val res = aiService.parseTextOffline(raw)
         assertEquals("", res.address)
-        assertEquals("", res.phoneNumber)
+        assertEquals("", res.details)
     }
 
     @Test
-    fun `postSanitizeScanResult strips courier weights dimensions fiscal codes and toll free numbers`() {
+    fun `postSanitizeScanResult strips courier weights dimensions fiscal codes and phone numbers`() {
         val dirty = com.example.ai.LabelScanResult(
             code39 = "1234567890123",
             ambiguousChars = emptyList(),
             parcelType = "PACCO",
             address = "DESTINATARIO: Via Roma 5; 10121 Torino TO - Ordine #AB991",
             recipientName = "P.IVA 01234567890",
-            phoneNumber = "800 123 456",
-            details = "Peso: 2.4 kg • 30x20x15 cm • P.IVA 01234567890 • Citofono Rossi • Data 12/04/2026 • Bay 14",
+            details = "Peso: 2.4 kg • Tel: 347 1234567 • 30x20x15 cm • P.IVA 01234567890 • Citofono Rossi • Data 12/04/2026 • Bay 14",
             usedOnlineAi = true
         )
 
         val clean = aiService.postSanitizeScanResult(dirty)
         assertEquals("Via Roma 5, 10121 Torino TO", clean.address)
         assertEquals("", clean.recipientName)
-        assertEquals("", clean.phoneNumber)
         assertEquals("Citofono Rossi", clean.details)
     }
 
@@ -424,9 +421,9 @@ class LabelParserOfflineTest {
         val res = aiService.parseTextOffline(raw)
         assertEquals("Via Roma 12, 10121 Torino TO", res.address)
         assertEquals("Luca Bianchi", res.recipientName)
-        assertEquals("347 1234567", res.phoneNumber)
         assertTrue("Expected Scala B in details '${res.details}'", res.details.contains("Scala B"))
         assertTrue("Expected Piano 2 in details '${res.details}'", res.details.contains("Piano 2"))
+        assertFalse(res.details.contains("347"))
     }
 
     @Test
@@ -471,13 +468,13 @@ class LabelParserOfflineTest {
 
         val res = aiService.parseTextOffline(raw)
         assertEquals("AB12345678", res.code39)
-        assertEquals("3471234567", res.phoneNumber)
         assertEquals("Marco Gialli", res.recipientName)
         assertEquals("Via Milano 44, 10122 Torino TO", res.address)
+        assertFalse(res.details.contains("347"))
     }
 
     @Test
-    fun `recipient line with salutation phone and inline note splits all categories`() {
+    fun `recipient line with salutation phone and inline note drops phone while preserving name and note`() {
         val raw = """
             C.A. Mario Rossi - Tel 347/1234567 (Scala B)
             Via Cavour 19
@@ -486,9 +483,10 @@ class LabelParserOfflineTest {
 
         val res = aiService.parseTextOffline(raw)
         assertEquals("Mario Rossi", res.recipientName)
-        assertEquals("347/1234567", res.phoneNumber)
         assertEquals("Via Cavour 19, 10123 Torino TO", res.address)
         assertTrue("Expected Scala B in details '${res.details}'", res.details.contains("Scala B"))
+        assertFalse(res.recipientName.contains("347"))
+        assertFalse(res.details.contains("347"))
     }
 
     @Test
@@ -551,14 +549,13 @@ class LabelParserOfflineTest {
     }
 
     @Test
-    fun `postSanitizeScanResult untangles street placed in recipientName and trailing phone`() {
+    fun `postSanitizeScanResult untangles street placed in recipientName and drops trailing phone`() {
         val swapped = com.example.ai.LabelScanResult(
             code39 = "TRK-998877",
             ambiguousChars = emptyList(),
             parcelType = "PACCO",
             address = "",
             recipientName = "Via Mazzini 14, 10123 Torino TO - C.A. Paolo Conti - Tel 347 1122334",
-            phoneNumber = "",
             details = "Peso 1.2 kg • Citofono Conti",
             usedOnlineAi = true
         )
@@ -566,7 +563,7 @@ class LabelParserOfflineTest {
         val clean = aiService.postSanitizeScanResult(swapped)
         assertEquals("Via Mazzini 14, 10123 Torino TO", clean.address)
         assertEquals("Paolo Conti", clean.recipientName)
-        assertEquals("347 1122334", clean.phoneNumber)
         assertEquals("Citofono Conti", clean.details)
+        assertFalse(clean.recipientName.contains("347"))
     }
 }

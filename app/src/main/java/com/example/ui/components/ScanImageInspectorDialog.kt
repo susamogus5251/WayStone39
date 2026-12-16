@@ -132,7 +132,6 @@ fun ScanImageInspectorDialog(
     imagePath: String,
     initialAddress: String,
     initialRecipient: String,
-    initialPhone: String,
     initialDetails: String,
     initialCode39: String = "",
     initialParcelType: String = "PACCO",
@@ -148,7 +147,6 @@ fun ScanImageInspectorDialog(
         code39: String,
         address: String,
         recipient: String,
-        phone: String,
         details: String,
         parcelType: String,
         inTrunk: Boolean,
@@ -177,7 +175,6 @@ fun ScanImageInspectorDialog(
         )
     }
     var recipientInput by remember(initialRecipient) { mutableStateOf(initialRecipient) }
-    var phoneInput by remember(initialPhone) { mutableStateOf(initialPhone) }
     var detailsInput by remember(initialDetails) { mutableStateOf(initialDetails) }
     var parcelTypeInput by remember(initialParcelType) {
         mutableStateOf(if (initialParcelType == "RACCOMANDATA") "RACCOMANDATA" else "PACCO")
@@ -441,16 +438,6 @@ fun ScanImageInspectorDialog(
                         )
 
                         OutlinedTextField(
-                            value = phoneInput,
-                            onValueChange = { phoneInput = it },
-                            label = { Text("Telefono (opzionale)") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("scan_inspector_phone_input")
-                        )
-
-                        OutlinedTextField(
                             value = detailsInput,
                             onValueChange = { detailsInput = it },
                             label = { Text("Dettagli consegna (citofono, scala, note)") },
@@ -525,7 +512,6 @@ fun ScanImageInspectorDialog(
                                         codeInput.trim(),
                                         addressInput.trim(),
                                         recipientInput.trim(),
-                                        phoneInput.trim(),
                                         detailsInput.trim(),
                                         parcelTypeInput,
                                         inTrunkInput,

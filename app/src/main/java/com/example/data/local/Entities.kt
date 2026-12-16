@@ -44,7 +44,6 @@ data class DeliveryStopEntity(
     val orderIndex: Int = 0,
     val address: String,
     val recipientName: String = "",
-    val phoneNumber: String = "",
     val latitude: Double? = null,
     val longitude: Double? = null,
     val isAddressFound: Boolean = false,
@@ -75,22 +74,11 @@ data class ScannedParcelEntity(
     val parcelType: String = "PACCO", // "PACCO" or "RACCOMANDATA"
     val inTrunk: Boolean = false,
     val recipientName: String = "",
-    val phoneNumber: String = "",
     val details: String = "",
     val ambiguousPositions: String = "", // format: "idx:A/B|idx2:0/O"
     val createdAt: Long = System.currentTimeMillis(),
     val dayKey: String, // yyyy-MM-dd
     val scanImagePath: String = ""
-)
-
-@Entity(tableName = "phone_contacts")
-data class PhoneContactEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val name: String,
-    val phoneNumber: String,
-    val address: String,
-    val notes: String = "",
-    val createdAt: Long = System.currentTimeMillis()
 )
 
 @Entity(

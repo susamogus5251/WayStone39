@@ -341,10 +341,7 @@ fun WayStoneDrawerContent(
     learnedCoordinatesCount: Int = 0,
     onSelectSection: (NavSection) -> Unit,
     onCloseDrawer: () -> Unit,
-    onToggleDarkMode: () -> Unit,
-    onToggleOnline: () -> Unit,
     onToggleSoundEffects: () -> Unit,
-    onToggleFloatingOverlay: () -> Unit = {},
     onSetDrawerSide: (Boolean) -> Unit,
     onSignInGoogle: () -> Unit,
     onOpenPersonalApiKeyDialog: () -> Unit,
@@ -365,8 +362,7 @@ fun WayStoneDrawerContent(
     )
     val toolNavItems = listOf(
         DrawerNavItem(NavSection.ICY_ROADS, stringResource(R.string.nav_icy_roads), "Tratti chiusi o da evitare (A → B)", WayStoneIcon.GHIACCIO),
-        DrawerNavItem(NavSection.HISTORY, stringResource(R.string.nav_history), "Giri conclusi e statistiche", WayStoneIcon.STORICO),
-        DrawerNavItem(NavSection.PHONEBOOK, stringResource(R.string.nav_phonebook), "Contatti dei destinatari", WayStoneIcon.RUBRICA)
+        DrawerNavItem(NavSection.HISTORY, stringResource(R.string.nav_history), "Giri conclusi e statistiche", WayStoneIcon.STORICO)
     )
 
     var prefsExpanded by remember { mutableStateOf(false) }
@@ -484,11 +480,10 @@ fun WayStoneDrawerContent(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
             Spacer(Modifier.height(12.dp))
 
-            // 1. Collapsible Preferenze & Aspetto accordion
+            // 1. Collapsible Preferenze & Aspetto accordion (drawer-only settings; Online & Theme live on top bar)
             val prefsSummary = listOf(
-                if (prefs.isOnlineMode) "Online" else "Offline",
-                if (prefs.isDarkMode) "Antracite" else "Chiaro",
-                if (prefs.drawerOnRight) "Menu Dx" else "Menu Sx"
+                if (prefs.drawerOnRight) "Menu Dx" else "Menu Sx",
+                if (prefs.soundEffectsEnabled) "Suoni ON" else "Suoni OFF"
             ).joinToString(" • ")
 
             DrawerAccordionCard(
@@ -554,52 +549,6 @@ fun WayStoneDrawerContent(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 
                     DrawerSwitchRow(
-                        label = when {
-                            !prefs.isOnlineMode -> "Offline (Locale)"
-                            isUserSignedIn -> "Online (Maps + AI)"
-                            else -> "Online (Maps & Routing)"
-                        },
-                        checked = prefs.isOnlineMode,
-                        onToggle = {
-                            sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                            onToggleOnline()
-                        },
-                        leadingContent = {
-                            if (prefs.isOnlineMode) {
-                                WayStoneArtIcon(icon = WayStoneIcon.ONLINE, modifier = Modifier.size(22.dp))
-                            } else {
-                                Icon(
-                                    imageVector = AppIcons.CloudOff,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-
-                    DrawerSwitchRow(
-                        label = "Tema scuro (Antracite)",
-                        checked = prefs.isDarkMode,
-                        onToggle = {
-                            sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                            onToggleDarkMode()
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = if (prefs.isDarkMode) AppIcons.DarkMode else AppIcons.LightMode,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-
-                    DrawerSwitchRow(
                         label = stringResource(R.string.sound_effects_label),
                         checked = prefs.soundEffectsEnabled,
                         onToggle = {
@@ -615,27 +564,6 @@ fun WayStoneDrawerContent(
                                 imageVector = if (prefs.soundEffectsEnabled) AppIcons.VolumeUp else AppIcons.VolumeOff,
                                 contentDescription = null,
                                 tint = if (prefs.soundEffectsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-
-                    DrawerSwitchRow(
-                        label = "Mini-finestra PiP su Maps",
-                        checked = prefs.floatingOverlayEnabled,
-                        onToggle = {
-                            sfx.playSfx(WayStoneSfx.SWITCH_FLIP)
-                            onToggleFloatingOverlay()
-                        },
-                        modifier = Modifier.testTag("drawer_floating_overlay_row"),
-                        switchModifier = Modifier.testTag("drawer_floating_overlay_switch"),
-                        leadingContent = {
-                            Icon(
-                                imageVector = AppIcons.Layers,
-                                contentDescription = null,
-                                tint = if (prefs.floatingOverlayEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
                             )
                         }

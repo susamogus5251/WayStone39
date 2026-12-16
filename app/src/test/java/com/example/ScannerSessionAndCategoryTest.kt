@@ -85,7 +85,6 @@ class ScannerSessionAndCategoryTest {
                 code39 = "TRK-001122",
                 addressName = "Via Roma 12, 10121 Torino TO",
                 recipientName = "Mario Rossi",
-                phoneNumber = "3471234567",
                 details = "Scala B"
             )
         }
@@ -93,7 +92,7 @@ class ScannerSessionAndCategoryTest {
         // Switch across unrelated tabs and back to scanner
         vm.selectSection(NavSection.CODES)
         vm.selectSection(NavSection.ROUTE)
-        vm.selectSection(NavSection.PHONEBOOK)
+        vm.selectSection(NavSection.ICY_ROADS)
         vm.selectSection(NavSection.SCANNER)
 
         assertEquals(1, vm.pendingCameraCaptures.value.size)
@@ -194,7 +193,6 @@ class ScannerSessionAndCategoryTest {
             routeId = route.id,
             address = "Via Roma 12, 10121 Torino TO",
             recipientName = "Giulia Bianchi",
-            phoneNumber = "3471234567",
             code39 = "ldv-1001",
             parcelType = "RACCOMANDATA",
             inTrunk = true,
@@ -206,7 +204,6 @@ class ScannerSessionAndCategoryTest {
             routeId = route.id,
             address = "Via Roma 12, 10121 Torino TO",
             recipientName = "",
-            phoneNumber = "",
             code39 = "ldv-1002",
             parcelType = "PACCO",
             inTrunk = true,
@@ -218,7 +215,6 @@ class ScannerSessionAndCategoryTest {
         val stop = repository.getStopById(stopId1)!!
         assertEquals("Via Roma 12, 10121 Torino TO", stop.address)
         assertEquals("Giulia Bianchi", stop.recipientName)
-        assertEquals("3471234567", stop.phoneNumber)
         assertEquals("Scala B • Citofono Rossi", stop.notes)
 
         val parcels = repository.allParcels.first()
@@ -231,7 +227,6 @@ class ScannerSessionAndCategoryTest {
             routeId = route.id,
             address = "",
             recipientName = "Solo Destinatario",
-            phoneNumber = "3339988776",
             code39 = "NOADDR99",
             parcelType = "PACCO",
             inTrunk = false,
@@ -241,7 +236,6 @@ class ScannerSessionAndCategoryTest {
         val noAddrParcel = repository.allParcels.first().first { it.code39 == "NOADDR99" }
         assertEquals("Indirizzo non rilevato", noAddrParcel.parcelName)
         assertEquals("Solo Destinatario", noAddrParcel.recipientName)
-        assertEquals("3339988776", noAddrParcel.phoneNumber)
         assertEquals("Piano 1", noAddrParcel.details)
     }
 
@@ -259,7 +253,6 @@ class ScannerSessionAndCategoryTest {
                 parcelType = "PACCO",
                 inTrunk = true,
                 recipientName = "Elena Conti",
-                phoneNumber = "3481122334",
                 details = "Interno 4",
                 ambiguousPositions = "",
                 addToActiveRoute = true
@@ -269,7 +262,6 @@ class ScannerSessionAndCategoryTest {
             val savedParcel = vm.allParcels.value.first { it.code39 == "AB12345" }
             assertEquals("Corso Francia 50, 10143 Torino TO", savedParcel.parcelName)
             assertEquals("Elena Conti", savedParcel.recipientName)
-            assertEquals("3481122334", savedParcel.phoneNumber)
             assertEquals("Interno 4", savedParcel.details)
             assertTrue(savedParcel.inTrunk)
             assertNotNull(savedParcel.stopId)
@@ -281,7 +273,6 @@ class ScannerSessionAndCategoryTest {
                 parcelType = "RACCOMANDATA",
                 inTrunk = true,
                 recipientName = "Elena Conti-Verdi",
-                phoneNumber = "3495566778",
                 details = "Citofono 12",
                 ambiguousPositions = "",
                 addToActiveRoute = true
@@ -293,14 +284,12 @@ class ScannerSessionAndCategoryTest {
             val updatedParcel = vm.allParcels.value.first { it.id == savedParcel.id }
             assertEquals("RACCOMANDATA", updatedParcel.parcelType)
             assertFalse(updatedParcel.inTrunk)
-            assertEquals("3495566778", updatedParcel.phoneNumber)
             assertEquals("Citofono 12", updatedParcel.details)
 
             awaitUiCondition {
                 vm.stopsWithParcels.value.any { it.stop.id == updatedParcel.stopId && it.stop.recipientName == "Elena Conti-Verdi" }
             }
             val syncedStop = vm.stopsWithParcels.value.first { it.stop.id == updatedParcel.stopId }.stop
-            assertEquals("3495566778", syncedStop.phoneNumber)
             assertEquals("Citofono 12", syncedStop.notes)
         } finally {
             parcelCollector.cancel()

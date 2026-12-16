@@ -71,7 +71,6 @@ import com.example.ui.components.shouldShowTutorial
 import com.example.ui.screens.CodesScreen
 import com.example.ui.screens.HistoryAnalyticsScreen
 import com.example.ui.screens.IcyRoadsScreen
-import com.example.ui.screens.PhonebookScreen
 import com.example.ui.screens.RouteScreen
 import com.example.ui.screens.ScannerCode39Screen
 import com.example.ui.theme.WayStoneTheme
@@ -106,8 +105,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import com.example.ui.components.AppIcons
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
@@ -434,7 +431,6 @@ fun WayStoneApp(
     val actionState by viewModel.actionState.collectAsStateWithLifecycle()
     val stopsWithParcels by viewModel.stopsWithParcels.collectAsStateWithLifecycle()
     val allParcels by viewModel.allParcels.collectAsStateWithLifecycle()
-    val pendingContact by viewModel.pendingContactSuggestion.collectAsStateWithLifecycle()
     val activeScanResult by viewModel.activeScanResult.collectAsStateWithLifecycle()
     val isUserSignedIn by viewModel.isUserSignedIn.collectAsStateWithLifecycle()
     val currentUserEmail by viewModel.currentUserEmail.collectAsStateWithLifecycle()
@@ -647,7 +643,6 @@ fun WayStoneApp(
                 NavSection.CODES -> if (prefs.shouldShowTutorial(AppTutorial.CODES_INTRO)) AppTutorial.CODES_INTRO else null
                 NavSection.ICY_ROADS -> if (prefs.shouldShowTutorial(AppTutorial.ICY_ROADS_INTRO)) AppTutorial.ICY_ROADS_INTRO else null
                 NavSection.HISTORY -> if (prefs.shouldShowTutorial(AppTutorial.HISTORY_INTRO)) AppTutorial.HISTORY_INTRO else null
-                NavSection.PHONEBOOK -> if (prefs.shouldShowTutorial(AppTutorial.PHONEBOOK_INTRO)) AppTutorial.PHONEBOOK_INTRO else null
             }
         }
     }
@@ -694,12 +689,7 @@ fun WayStoneApp(
                         onCloseDrawer = {
                             scope.launch { drawerState.close() }
                         },
-                        onToggleDarkMode = { viewModel.toggleDarkMode() },
-                        onToggleOnline = { viewModel.toggleOnlineMode() },
                         onToggleSoundEffects = { viewModel.toggleSoundEffects() },
-                        onToggleFloatingOverlay = {
-                            viewModel.setFloatingOverlayEnabled(!prefs.floatingOverlayEnabled)
-                        },
                         onSetDrawerSide = { onRight -> viewModel.setDrawerOnRight(onRight) },
                         onOpenPersonalApiKeyDialog = {
                             scope.launch { drawerState.close() }
@@ -850,14 +840,12 @@ fun WayStoneApp(
                                             viewModel = viewModel,
                                             onEditorVisibilityChanged = { scannerEditorOpen = it },
                                             onNavigateToCodes = { viewModel.selectSection(NavSection.CODES) },
-                                            onNavigateToRoute = { viewModel.selectSection(NavSection.ROUTE) },
-                                            handlePendingContactLocally = false
+                                            onNavigateToRoute = { viewModel.selectSection(NavSection.ROUTE) }
                                         )
                                         NavSection.CODES -> CodesScreen(
                                             viewModel = viewModel,
                                             onNavigateToScanner = { viewModel.selectSection(NavSection.SCANNER) }
                                         )
-                                        NavSection.PHONEBOOK -> PhonebookScreen(viewModel = viewModel)
                                         NavSection.ICY_ROADS -> IcyRoadsScreen(viewModel = viewModel)
                                         NavSection.HISTORY -> HistoryAnalyticsScreen(viewModel = viewModel)
                                     }
@@ -950,33 +938,6 @@ fun WayStoneApp(
                 onClearAll = { viewModel.clearLearnedAddresses() },
                 onDismissMergeBanner = { viewModel.clearLastArchiveMergeResult() },
                 onDismiss = { viewModel.dismissLearnedArchiveDialog() }
-            )
-        }
-    }
-
-    pendingContact?.let { suggestion ->
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            AlertDialog(
-                onDismissRequest = { viewModel.dismissContactSuggestion() },
-                title = { Text("Salvare in Rubrica?") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Numero rilevato durante la scansione:")
-                        Text("Nome: ${suggestion.name}", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "Telefono: ${suggestion.phoneNumber}",
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        if (suggestion.address.isNotBlank()) Text("Indirizzo: ${suggestion.address}")
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = { viewModel.confirmSaveContactSuggestion() }) { Text("Salva in Rubrica") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { viewModel.dismissContactSuggestion() }) { Text("No, solo codice") }
-                }
             )
         }
     }

@@ -58,7 +58,6 @@ class AiRecheckAndFlagTest {
             routeId = route.id,
             address = "Via Roma 10, 10121 Torino TO",
             recipientName = "Mario Rossi",
-            phoneNumber = "",
             code39 = "1112223334445",
             parcelType = "PACCO",
             inTrunk = false,
@@ -72,7 +71,6 @@ class AiRecheckAndFlagTest {
             routeId = route.id,
             address = "",
             recipientName = "Elena Verdi",
-            phoneNumber = "",
             code39 = "5556667778889",
             parcelType = "PACCO",
             inTrunk = false,
@@ -129,12 +127,11 @@ class AiRecheckAndFlagTest {
                     imagePath = "",
                     initialAddress = "Via Roma 12, Torino",
                     initialRecipient = "Giulia Bianchi",
-                    initialPhone = "",
                     initialDetails = "",
                     isOnline = true,
                     isRecheckingAi = false,
                     onRetryWithAi = { retryClicks++ },
-                    onSaveCorrections = { _, _, _, _, _, _, _, _, _ -> },
+                    onSaveCorrections = { _, _, _, _, _, _, _, _ -> },
                     onDismiss = { dismissClicks++ }
                 )
             }

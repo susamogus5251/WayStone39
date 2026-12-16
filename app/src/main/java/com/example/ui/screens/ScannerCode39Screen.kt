@@ -61,7 +61,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -183,7 +182,6 @@ fun ScannerCode39Screen(
     onEditorVisibilityChanged: (Boolean) -> Unit = {},
     onNavigateToCodes: () -> Unit = {},
     onNavigateToRoute: () -> Unit = {},
-    handlePendingContactLocally: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -192,7 +190,6 @@ fun ScannerCode39Screen(
     val draft by viewModel.scannerDraft.collectAsStateWithLifecycle()
     val batchQueueCount by viewModel.batchQueueCount.collectAsStateWithLifecycle()
     val batchProgress by viewModel.batchProgress.collectAsStateWithLifecycle()
-    val pendingContact by viewModel.pendingContactSuggestion.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
     val isUserSignedIn by viewModel.isUserSignedIn.collectAsStateWithLifecycle()
@@ -212,7 +209,6 @@ fun ScannerCode39Screen(
     var showDraftImageInspector by remember { mutableStateOf(false) }
     var showDraftMapPicker by remember { mutableStateOf(false) }
     val hasContactOrDetails = draft.recipientName.isNotBlank() ||
-        draft.phoneNumber.isNotBlank() ||
         draft.details.isNotBlank()
     var showContactSection by remember(draft.savedParcelId, hasContactOrDetails) {
         mutableStateOf(hasContactOrDetails)
@@ -272,7 +268,7 @@ fun ScannerCode39Screen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Codice, tipo, contatto e indirizzo in un clic.",
+                        text = "Codice, tipo e indirizzo in un clic.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1019,7 +1015,7 @@ fun ScannerCode39Screen(
                             }
                         }
 
-                        // Collapsible Contact & Notes section (auto-expanded when OCR extracts contact info)
+                        // Collapsible Recipient & Notes section (auto-expanded when OCR extracts recipient info)
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                             shape = RoundedCornerShape(14.dp),
@@ -1038,13 +1034,13 @@ fun ScannerCode39Screen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Destinatario, telefono & citofono",
+                                            text = "Destinatario & citofono",
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         if (!showContactSection) {
                                             Text(
-                                                text = listOf(draft.recipientName, draft.phoneNumber, draft.details)
+                                                text = listOf(draft.recipientName, draft.details)
                                                     .filter { it.isNotBlank() }
                                                     .joinToString(" • ")
                                                     .ifBlank { "Opzionale • tocca per aggiungere" },
@@ -1072,15 +1068,6 @@ fun ScannerCode39Screen(
                                                 viewModel.updateScannerDraft { it.copy(recipientName = v) }
                                             },
                                             label = { Text("Nome destinatario") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        OutlinedTextField(
-                                            value = draft.phoneNumber,
-                                            onValueChange = { v ->
-                                                viewModel.updateScannerDraft { it.copy(phoneNumber = v) }
-                                            },
-                                            label = { Text("Telefono (se rilevato)") },
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth()
                                         )
@@ -1326,36 +1313,12 @@ fun ScannerCode39Screen(
         )
     }
 
-    if (handlePendingContactLocally) {
-        pendingContact?.let { suggestion ->
-            AlertDialog(
-                onDismissRequest = { viewModel.dismissContactSuggestion() },
-                title = { Text("Salvare in Rubrica?") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Numero rilevato durante la scansione:")
-                        Text("Nome: ${suggestion.name}", fontWeight = FontWeight.SemiBold)
-                        Text("Telefono: ${suggestion.phoneNumber}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        if (suggestion.address.isNotBlank()) Text("Indirizzo: ${suggestion.address}")
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = { viewModel.confirmSaveContactSuggestion() }) { Text("Salva in Rubrica") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { viewModel.dismissContactSuggestion() }) { Text("No, solo codice") }
-                }
-            )
-        }
-    }
-
     if (showDraftImageInspector && draft.scanImagePath.isNotBlank()) {
         ScanImageInspectorDialog(
             imagePath = draft.scanImagePath,
             initialCode39 = draft.code39,
             initialAddress = draft.addressName,
             initialRecipient = draft.recipientName,
-            initialPhone = draft.phoneNumber,
             initialDetails = draft.details,
             initialParcelType = draft.parcelType,
             initialInTrunk = draft.inTrunk,
@@ -1371,13 +1334,12 @@ fun ScannerCode39Screen(
                 }
                 showDraftMapPicker = true
             },
-            onSaveCorrections = { code, addr, rec, phone, details, parcelType, inTrunk, selLat, selLng ->
+            onSaveCorrections = { code, addr, rec, details, parcelType, inTrunk, selLat, selLng ->
                 viewModel.updateScannerDraft {
                     it.copy(
                         code39 = Code39Encoder.sanitizeCode39(code).take(20).ifBlank { it.code39 },
                         addressName = addr,
                         recipientName = rec,
-                        phoneNumber = phone,
                         details = details,
                         parcelType = parcelType,
                         inTrunk = if (parcelType == "PACCO") inTrunk else false,
@@ -1397,7 +1359,6 @@ fun ScannerCode39Screen(
             routeId = 0L,
             address = draft.addressName.ifBlank { "Indirizzo scansione" },
             recipientName = draft.recipientName,
-            phoneNumber = draft.phoneNumber,
             latitude = draft.manualLat,
             longitude = draft.manualLng,
             isAddressFound = draft.manualLat != null && draft.manualLng != null,

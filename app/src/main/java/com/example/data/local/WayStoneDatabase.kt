@@ -13,19 +13,17 @@ import java.util.concurrent.ConcurrentHashMap
         CourierRouteEntity::class,
         DeliveryStopEntity::class,
         ScannedParcelEntity::class,
-        PhoneContactEntity::class,
         IcyRoadEntity::class,
         DeliveryHistoryEntity::class,
         LearnedAddressEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class WayStoneDatabase : RoomDatabase() {
     abstract fun courierRouteDao(): CourierRouteDao
     abstract fun deliveryStopDao(): DeliveryStopDao
     abstract fun scannedParcelDao(): ScannedParcelDao
-    abstract fun phoneContactDao(): PhoneContactDao
     abstract fun icyRoadDao(): IcyRoadDao
     abstract fun deliveryHistoryDao(): DeliveryHistoryDao
     abstract fun learnedAddressDao(): LearnedAddressDao
@@ -99,6 +97,94 @@ abstract class WayStoneDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `phone_contacts`")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `delivery_stops_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `routeId` INTEGER NOT NULL,
+                        `orderIndex` INTEGER NOT NULL,
+                        `address` TEXT NOT NULL,
+                        `recipientName` TEXT NOT NULL,
+                        `latitude` REAL,
+                        `longitude` REAL,
+                        `isAddressFound` INTEGER NOT NULL,
+                        `isDelivered` INTEGER NOT NULL,
+                        `deliveredAt` INTEGER,
+                        `mapsSourceUri` TEXT NOT NULL,
+                        `mapsSourceTitle` TEXT NOT NULL,
+                        `iceWarning` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `scanImagePath` TEXT NOT NULL,
+                        `needsAiRecheck` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `delivery_stops_new` (
+                        `id`, `routeId`, `orderIndex`, `address`, `recipientName`,
+                        `latitude`, `longitude`, `isAddressFound`, `isDelivered`, `deliveredAt`,
+                        `mapsSourceUri`, `mapsSourceTitle`, `iceWarning`, `notes`,
+                        `scanImagePath`, `needsAiRecheck`
+                    )
+                    SELECT
+                        `id`, `routeId`, `orderIndex`, `address`, `recipientName`,
+                        `latitude`, `longitude`, `isAddressFound`, `isDelivered`, `deliveredAt`,
+                        `mapsSourceUri`, `mapsSourceTitle`, `iceWarning`, `notes`,
+                        `scanImagePath`, `needsAiRecheck`
+                    FROM `delivery_stops`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `delivery_stops`")
+                db.execSQL("ALTER TABLE `delivery_stops_new` RENAME TO `delivery_stops`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_delivery_stops_route_order` ON `delivery_stops` (`routeId`, `orderIndex`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_delivery_stops_route_delivered` ON `delivery_stops` (`routeId`, `isDelivered`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `scanned_parcels_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `routeId` INTEGER,
+                        `stopId` INTEGER,
+                        `code39` TEXT NOT NULL,
+                        `parcelName` TEXT NOT NULL,
+                        `parcelType` TEXT NOT NULL,
+                        `inTrunk` INTEGER NOT NULL,
+                        `recipientName` TEXT NOT NULL,
+                        `details` TEXT NOT NULL,
+                        `ambiguousPositions` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `dayKey` TEXT NOT NULL,
+                        `scanImagePath` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `scanned_parcels_new` (
+                        `id`, `routeId`, `stopId`, `code39`, `parcelName`,
+                        `parcelType`, `inTrunk`, `recipientName`, `details`,
+                        `ambiguousPositions`, `createdAt`, `dayKey`, `scanImagePath`
+                    )
+                    SELECT
+                        `id`, `routeId`, `stopId`, `code39`, `parcelName`,
+                        `parcelType`, `inTrunk`, `recipientName`, `details`,
+                        `ambiguousPositions`, `createdAt`, `dayKey`, `scanImagePath`
+                    FROM `scanned_parcels`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `scanned_parcels`")
+                db.execSQL("ALTER TABLE `scanned_parcels_new` RENAME TO `scanned_parcels`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_scanned_parcels_route` ON `scanned_parcels` (`routeId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_scanned_parcels_stop` ON `scanned_parcels` (`stopId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_scanned_parcels_day` ON `scanned_parcels` (`dayKey`)")
+            }
+        }
+
         fun getInstance(context: Context): WayStoneDatabase {
             val appContext = context.applicationContext ?: context
             val dbFile = appContext.getDatabasePath("waystone39.db")
@@ -117,7 +203,8 @@ abstract class WayStoneDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
                     .build()
                     .also { instances[key] = it }

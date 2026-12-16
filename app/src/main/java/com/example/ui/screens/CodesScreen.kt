@@ -152,7 +152,6 @@ fun CodesScreen(
                 parcel.code39.contains(q, ignoreCase = true) ||
                 parcel.parcelName.contains(q, ignoreCase = true) ||
                 parcel.recipientName.contains(q, ignoreCase = true) ||
-                parcel.phoneNumber.contains(q, ignoreCase = true) ||
                 parcel.details.contains(q, ignoreCase = true)
             matchesFilter && matchesQuery
         }
@@ -536,7 +535,6 @@ fun CodesScreen(
                     editedCode39 = updated.code39,
                     editedAddress = updated.parcelName,
                     editedRecipient = updated.recipientName,
-                    editedPhone = updated.phoneNumber,
                     editedDetails = updated.details,
                     editedParcelType = updated.parcelType,
                     editedInTrunk = updated.inTrunk,
@@ -557,7 +555,6 @@ fun CodesScreen(
                 ""
             } else freshParcel.parcelName,
             initialRecipient = freshParcel.recipientName,
-            initialPhone = freshParcel.phoneNumber,
             initialDetails = freshParcel.details,
             initialParcelType = freshParcel.parcelType,
             initialInTrunk = freshParcel.inTrunk,
@@ -570,13 +567,12 @@ fun CodesScreen(
             onOpenMapPin = { editedAddr ->
                 mapPinParcel = freshParcel to editedAddr.ifBlank { freshParcel.parcelName }
             },
-            onSaveCorrections = { code, addr, rec, phone, details, parcelType, inTrunk, selLat, selLng ->
+            onSaveCorrections = { code, addr, rec, details, parcelType, inTrunk, selLat, selLng ->
                 viewModel.correctScannedParcel(
                     parcel = freshParcel,
                     editedCode39 = code,
                     editedAddress = addr,
                     editedRecipient = rec,
-                    editedPhone = phone,
                     editedDetails = details,
                     editedParcelType = parcelType,
                     editedInTrunk = inTrunk,
@@ -595,7 +591,6 @@ fun CodesScreen(
             routeId = parcel.routeId ?: 0L,
             address = initialAddr,
             recipientName = parcel.recipientName,
-            phoneNumber = parcel.phoneNumber,
             scanImagePath = parcel.scanImagePath
         )
         MapPinPickerDialog(
@@ -611,7 +606,6 @@ fun CodesScreen(
                     editedCode39 = parcel.code39,
                     editedAddress = updatedAddr,
                     editedRecipient = parcel.recipientName,
-                    editedPhone = parcel.phoneNumber,
                     editedDetails = parcel.details,
                     overrideLat = lat,
                     overrideLng = lng
@@ -716,9 +710,9 @@ private fun SavedParcelRowCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (parcel.recipientName.isNotBlank() || parcel.phoneNumber.isNotBlank() || parcel.details.isNotBlank()) {
+                    if (parcel.recipientName.isNotBlank() || parcel.details.isNotBlank()) {
                         Text(
-                            text = listOf(parcel.recipientName, parcel.phoneNumber, parcel.details)
+                            text = listOf(parcel.recipientName, parcel.details)
                                 .filter { it.isNotBlank() }
                                 .joinToString(" • "),
                             style = MaterialTheme.typography.bodySmall,
@@ -811,7 +805,6 @@ private fun EditParcelDialog(
         )
     }
     var recipient by remember { mutableStateOf(parcel.recipientName) }
-    var phone by remember { mutableStateOf(parcel.phoneNumber) }
     var details by remember { mutableStateOf(parcel.details) }
     var type by remember { mutableStateOf(parcel.parcelType) }
     var inTrunk by remember { mutableStateOf(parcel.inTrunk) }
@@ -926,15 +919,6 @@ private fun EditParcelDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
-                            value = phone,
-                            onValueChange = { phone = it },
-                            label = { Text("Telefono destinatario") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("edit_parcel_phone_input")
-                        )
-                        OutlinedTextField(
                             value = details,
                             onValueChange = { details = it },
                             label = { Text("Dettagli") },
@@ -994,7 +978,6 @@ private fun EditParcelDialog(
                                             code39 = Code39Encoder.sanitizeCode39(code),
                                             parcelName = name.trim(),
                                             recipientName = recipient.trim(),
-                                            phoneNumber = phone.trim(),
                                             details = details.trim(),
                                             parcelType = type,
                                             inTrunk = if (type == "PACCO") inTrunk else false
@@ -1021,7 +1004,6 @@ private fun EditParcelDialog(
             routeId = parcel.routeId ?: 0L,
             address = name.trim().ifBlank { parcel.parcelName },
             recipientName = recipient.trim(),
-            phoneNumber = phone.trim(),
             latitude = pickedCoords?.first,
             longitude = pickedCoords?.second,
             isAddressFound = pickedCoords != null,

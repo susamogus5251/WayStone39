@@ -33,7 +33,6 @@ import com.example.auth.LoginRequiredForAiDialog
 import com.example.data.local.DeliveryStopEntity
 import com.example.data.local.IcyRoadEntity
 import com.example.data.local.LearnedAddressEntity
-import com.example.data.local.PhoneContactEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.ScanImageStorage
 import com.example.data.local.ScannedParcelEntity
@@ -49,7 +48,6 @@ import com.example.ui.components.LearnedArchiveDialog
 import com.example.ui.screens.CodesScreen
 import com.example.ui.screens.HistoryAnalyticsScreen
 import com.example.ui.screens.IcyRoadsScreen
-import com.example.ui.screens.PhonebookScreen
 import com.example.ui.screens.RouteScreen
 import com.example.ui.screens.ScannerCode39Screen
 import com.example.ui.theme.WayStoneTheme
@@ -281,7 +279,7 @@ class AppDiagnosticsComprehensiveTest {
     }
 
     @Test
-    fun repository_contactsMergeAndHistoryArchiveWorkCleanly() = runBlocking {
+    fun repository_historyArchiveAndMigration7To8DropContactsCleanly() = runBlocking {
         val routeId = repository.createAndActivateRoute(
             name = "Giro Diagnostico",
             startAddress = "Via Roma 1, Torino",
@@ -292,7 +290,6 @@ class AppDiagnosticsComprehensiveTest {
             routeId = routeId,
             address = "Corso Francia 20, Torino",
             recipientName = "Luca Bianchi",
-            phoneNumber = "3331234567",
             code39 = "WS390001122",
             parcelType = "PACCO",
             inTrunk = true,
@@ -302,26 +299,72 @@ class AppDiagnosticsComprehensiveTest {
             longitude = 7.655
         )
 
-        val c1 = repository.insertContact(
-            PhoneContactEntity(name = "Luca Bianchi", phoneNumber = "333 123 4567", address = "Corso Francia 20")
-        )
-        val c2 = repository.insertContact(
-            PhoneContactEntity(name = "", phoneNumber = "+39 3331234567", address = "", notes = "Piano 2")
-        )
-        val contacts = repository.allContacts.first()
-        val first = contacts.first { it.id == c1 }
-        val second = contacts.first { it.id == c2 }
-        repository.mergeContacts(first, second)
-        val afterMerge = repository.allContacts.first()
-        assertEquals(1, afterMerge.size)
-        assertTrue(afterMerge.first().notes.contains("Piano 2"))
-
         val activeRoute = repository.currentRoute.first()!!
         val archived = repository.archiveRouteToHistory(activeRoute)
         assertNotNull(archived)
         assertEquals(1, archived!!.totalDeliveries)
         assertEquals(1, archived.pacchiCount)
         assertEquals(1, repository.allHistory.first().size)
+
+        // Verify v7 -> v8 SQLite migration drops phone_contacts, removes phoneNumber columns, and keeps rows intact
+        val migrationDbName = "waystone_migration_7_8_test.db"
+        app.deleteDatabase(migrationDbName)
+        val dbFile = app.getDatabasePath(migrationDbName)
+        dbFile.parentFile?.mkdirs()
+        val legacySql = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        legacySql.use { sql ->
+            sql.execSQL("CREATE TABLE IF NOT EXISTS `courier_routes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `startAddress` TEXT NOT NULL, `startLat` REAL, `startLng` REAL, `endAddress` TEXT NOT NULL, `endLat` REAL, `endLng` REAL, `isActive` INTEGER NOT NULL, `isArchived` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `archivedAt` INTEGER, `avgStopMinutes` INTEGER NOT NULL, `estimatedDriveMinutes` INTEGER NOT NULL, `optimizationSummary` TEXT NOT NULL, `mapsSourcesJson` TEXT NOT NULL, `routePolylineJson` TEXT NOT NULL, `lastOptimizedAt` INTEGER NOT NULL)")
+            sql.execSQL("CREATE INDEX IF NOT EXISTS `idx_courier_routes_archived_active` ON `courier_routes` (`isArchived`, `isActive`)")
+            sql.execSQL("CREATE TABLE IF NOT EXISTS `delivery_stops` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `routeId` INTEGER NOT NULL, `orderIndex` INTEGER NOT NULL, `address` TEXT NOT NULL, `recipientName` TEXT NOT NULL, `phoneNumber` TEXT NOT NULL, `latitude` REAL, `longitude` REAL, `isAddressFound` INTEGER NOT NULL, `isDelivered` INTEGER NOT NULL, `deliveredAt` INTEGER, `mapsSourceUri` TEXT NOT NULL, `mapsSourceTitle` TEXT NOT NULL, `iceWarning` TEXT NOT NULL, `notes` TEXT NOT NULL, `scanImagePath` TEXT NOT NULL, `needsAiRecheck` INTEGER NOT NULL)")
+            sql.execSQL("CREATE TABLE IF NOT EXISTS `scanned_parcels` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `routeId` INTEGER, `stopId` INTEGER, `code39` TEXT NOT NULL, `parcelName` TEXT NOT NULL, `parcelType` TEXT NOT NULL, `inTrunk` INTEGER NOT NULL, `recipientName` TEXT NOT NULL, `phoneNumber` TEXT NOT NULL, `details` TEXT NOT NULL, `ambiguousPositions` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `dayKey` TEXT NOT NULL, `scanImagePath` TEXT NOT NULL)")
+            sql.execSQL("CREATE TABLE IF NOT EXISTS `phone_contacts` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `phoneNumber` TEXT NOT NULL, `address` TEXT NOT NULL, `notes` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)")
+            sql.execSQL("CREATE TABLE IF NOT EXISTS `icy_roads` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `pointA` TEXT NOT NULL, `pointB` TEXT NOT NULL, `notes` TEXT NOT NULL, `latA` REAL, `lngA` REAL, `latB` REAL, `lngB` REAL, `isActive` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `zoneType` TEXT NOT NULL, `brushRadiusMeters` REAL NOT NULL, `zonePointsJson` TEXT NOT NULL)")
+            sql.execSQL("CREATE INDEX IF NOT EXISTS `idx_icy_roads_active` ON `icy_roads` (`isActive`)")
+            sql.execSQL("CREATE TABLE IF NOT EXISTS `delivery_history` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `routeName` TEXT NOT NULL, `totalDeliveries` INTEGER NOT NULL, `pacchiCount` INTEGER NOT NULL, `raccomandateCount` INTEGER NOT NULL, `completedAt` INTEGER NOT NULL, `dayKey` TEXT NOT NULL)")
+            sql.execSQL("CREATE INDEX IF NOT EXISTS `idx_delivery_history_day_completed` ON `delivery_history` (`dayKey`, `completedAt`)")
+            sql.execSQL("CREATE TABLE IF NOT EXISTS `learned_addresses` (`normalizedKey` TEXT NOT NULL, `displayAddress` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `recipientHint` TEXT NOT NULL, `source` TEXT NOT NULL, `correctionCount` INTEGER NOT NULL, `usageCount` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`normalizedKey`))")
+            sql.execSQL("CREATE INDEX IF NOT EXISTS `idx_learned_addresses_updated` ON `learned_addresses` (`updatedAt`)")
+
+            sql.execSQL("INSERT INTO `courier_routes` VALUES (1, 'Giro V7', 'Via Start 1', NULL, NULL, '', NULL, NULL, 1, 0, 1000, NULL, 4, 0, '', '', '', 0)")
+            sql.execSQL("INSERT INTO `delivery_stops` VALUES (10, 1, 0, 'Via Roma 12, Torino', 'Giulia Bianchi', '3471234567', 45.07, 7.68, 1, 0, NULL, '', '', '', 'Scala B', '', 0)")
+            sql.execSQL("INSERT INTO `scanned_parcels` VALUES (20, 1, 10, 'WS7890', 'Via Roma 12, Torino', 'PACCO', 1, 'Giulia Bianchi', '3471234567', 'Scala B', '', 1000, '2026-12-16', '')")
+            sql.execSQL("INSERT INTO `phone_contacts` VALUES (1, 'Giulia Bianchi', '3471234567', 'Via Roma 12', '', 1000)")
+            sql.version = 7
+        }
+
+        val migratedDb = Room.databaseBuilder(app, WayStoneDatabase::class.java, migrationDbName)
+            .addMigrations(WayStoneDatabase.MIGRATION_7_8)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val migratedStops = migratedDb.deliveryStopDao().getStopsForRouteOnce(1L)
+            assertEquals(1, migratedStops.size)
+            assertEquals("Via Roma 12, Torino", migratedStops.first().address)
+            assertEquals("Giulia Bianchi", migratedStops.first().recipientName)
+            assertEquals("Scala B", migratedStops.first().notes)
+
+            val migratedParcels = migratedDb.scannedParcelDao().observeAllParcels().first()
+            assertEquals(1, migratedParcels.size)
+            assertEquals("WS7890", migratedParcels.first().code39)
+
+            val writable = migratedDb.openHelper.writableDatabase
+            writable.query("SELECT name FROM sqlite_master WHERE type='table' AND name='phone_contacts'").use { cursor ->
+                assertFalse("phone_contacts table must be dropped in v8", cursor.moveToFirst())
+            }
+            writable.query("PRAGMA table_info(`delivery_stops`)").use { cursor ->
+                val cols = mutableListOf<String>()
+                while (cursor.moveToNext()) cols += cursor.getString(1)
+                assertFalse("delivery_stops must not contain phoneNumber column", "phoneNumber" in cols)
+            }
+            writable.query("PRAGMA table_info(`scanned_parcels`)").use { cursor ->
+                val cols = mutableListOf<String>()
+                while (cursor.moveToNext()) cols += cursor.getString(1)
+                assertFalse("scanned_parcels must not contain phoneNumber column", "phoneNumber" in cols)
+            }
+        } finally {
+            migratedDb.close()
+            app.deleteDatabase(migrationDbName)
+        }
     }
 
     @Test
@@ -437,7 +480,7 @@ class AppDiagnosticsComprehensiveTest {
         voice.release()
     }
 
-    // --- 4. Map Preview & All 6 Screens Compose Diagnostic Renders ---
+    // --- 4. Map Preview & All 5 Screens Compose Diagnostic Renders ---
 
     @Test
     fun inAppMapPreview_handlesNaNAndExtremeCoordinatesWithoutCrash() {
@@ -503,7 +546,8 @@ class AppDiagnosticsComprehensiveTest {
     }
 
     @Test
-    fun allSixScreens_renderCleanlyUnderViewModel() {
+    fun allFiveScreens_renderCleanlyUnderViewModel() {
+        assertEquals(5, NavSection.entries.size)
         val vm = WayStoneViewModel(app)
         var currentSection by mutableStateOf(NavSection.ROUTE)
 
@@ -514,7 +558,6 @@ class AppDiagnosticsComprehensiveTest {
                         NavSection.ROUTE -> RouteScreen(viewModel = vm, onNavigateToScanner = {})
                         NavSection.SCANNER -> ScannerCode39Screen(viewModel = vm, onEditorVisibilityChanged = {})
                         NavSection.CODES -> CodesScreen(viewModel = vm, onNavigateToScanner = {})
-                        NavSection.PHONEBOOK -> PhonebookScreen(viewModel = vm)
                         NavSection.ICY_ROADS -> IcyRoadsScreen(viewModel = vm)
                         NavSection.HISTORY -> HistoryAnalyticsScreen(viewModel = vm)
                     }

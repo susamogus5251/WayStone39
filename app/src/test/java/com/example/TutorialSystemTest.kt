@@ -33,7 +33,7 @@ class TutorialSystemTest {
     @Test
     fun allTutorials_haveUniqueVersionedIdsAndNonEmptySlides() {
         val entries = AppTutorial.entries
-        assertEquals(10, entries.size)
+        assertEquals(9, entries.size)
         val ids = entries.map { it.id }
         assertEquals(ids.size, ids.toSet().size)
 
@@ -59,7 +59,9 @@ class TutorialSystemTest {
             "Conferma automatica uscita su Maps",
             "2° tentativo auto con AI",
             "Archivio appreso",
-            "Swipe ovunque"
+            "Swipe ovunque",
+            "Rubrica",
+            "Telefono"
         )
         AppTutorial.entries.forEach { tutorial ->
             val combined = buildString {
@@ -83,7 +85,7 @@ class TutorialSystemTest {
         }
 
         assertTrue(textFor(AppTutorial.ROUTE_OVERVIEW).contains("Nuova fermata"))
-        assertTrue(textFor(AppTutorial.ROUTE_OVERVIEW).contains("Scansiona"))
+        assertTrue(textFor(AppTutorial.ROUTE_OVERVIEW).contains("Scansione"))
         assertTrue(textFor(AppTutorial.ROUTE_OVERVIEW).contains("Salva configurazione giro"))
 
         assertTrue(textFor(AppTutorial.ROUTE_CHECKLIST_VOICE).contains("Solo lista"))
@@ -92,11 +94,12 @@ class TutorialSystemTest {
         assertTrue(textFor(AppTutorial.ROUTE_CHECKLIST_VOICE).contains("Ricalcola da qui"))
         assertTrue(textFor(AppTutorial.ROUTE_CHECKLIST_VOICE).contains("Voce guida"))
         assertTrue(textFor(AppTutorial.ROUTE_CHECKLIST_VOICE).contains("Consegna fatta"))
+        assertTrue(textFor(AppTutorial.ROUTE_CHECKLIST_VOICE).contains("menu ⋮"))
 
         assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("Posiziona su mappa"))
         assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("OK, Conferma"))
         assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("Archivio coordinate"))
-        assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("bandierina"))
+        assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("Flagga per ricontrollo AI"))
         assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("Flagga non trovati"))
         assertTrue(textFor(AppTutorial.ROUTE_UNFOUND_FIX).contains("Ricontrolla"))
 
@@ -121,9 +124,7 @@ class TutorialSystemTest {
         assertTrue(textFor(AppTutorial.HISTORY_INTRO).contains("Settimana"))
         assertTrue(textFor(AppTutorial.HISTORY_INTRO).contains("Ripulisci"))
 
-        assertTrue(textFor(AppTutorial.PHONEBOOK_INTRO).contains("Duplicati"))
-        assertTrue(textFor(AppTutorial.PHONEBOOK_INTRO).contains("Unisci Contatti"))
-
+        assertTrue(textFor(AppTutorial.DRAWER_INTRO).contains("5 sezioni"))
         assertTrue(textFor(AppTutorial.DRAWER_INTRO).contains("Preferenze & Aspetto"))
         assertTrue(textFor(AppTutorial.DRAWER_INTRO).contains("Account Google & AI"))
         assertTrue(textFor(AppTutorial.DRAWER_INTRO).contains("Aggiornamenti"))
@@ -209,8 +210,6 @@ class TutorialSystemTest {
                     updateCheckState = UpdateCheckState.Idle,
                     onSelectSection = {},
                     onCloseDrawer = {},
-                    onToggleDarkMode = {},
-                    onToggleOnline = {},
                     onToggleSoundEffects = {},
                     onSetDrawerSide = {},
                     onSignInGoogle = {},

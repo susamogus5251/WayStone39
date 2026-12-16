@@ -69,13 +69,13 @@ enum class AppTutorial(
             TutorialSlide(
                 artIcon = WayStoneIcon.GIRO,
                 title = "Mappa, nuove fermate e ottimizzazione",
-                description = "Sulla mappa puoi pizzicare con due dita o premere \"+\" e \"-\" per lo zoom, e toccare l'icona GPS in alto a destra per centrarla su di te. Tocca \"Nuova fermata\" per scrivere un indirizzo a mano o \"Scansiona\" per acquisire etichette, poi premi il riquadro \"Ottimizza su strade più veloci e brevi (aggira strade bloccate).\" per ordinare il percorso.",
-                highlightChips = listOf("Nuova fermata", "Scansiona", "Ottimizza")
+                description = "Sulla mappa puoi pizzicare con due dita o premere \"+\" e \"-\" per lo zoom, e toccare l'icona GPS in alto a destra per centrarla su di te. Tocca \"Nuova fermata\" per scrivere un indirizzo a mano o usa la scheda \"Scansione\" in alto per acquisire etichette, poi premi il riquadro \"Ottimizza su strade più veloci e brevi (aggira strade bloccate).\" per ordinare il percorso.",
+                highlightChips = listOf("Nuova fermata", "Scheda Scansione", "Ottimizza")
             ),
             TutorialSlide(
                 artIcon = WayStoneIcon.LIST,
                 title = "Gestione giri e configurazione",
-                description = "Tocca \"Giri (...)\" per aprire la lista dei giri attivi, cambiare giro, creare un \"Nuovo giro\" o premere \"Archivia\". Tocca l'icona di regolazione accanto a \"Giri (...)\" per modificare \"Nome del giro\", \"Partenza\" (anche con l'icona GPS), \"Arrivo / Deposito finale\", \"Durata media fermata\" (-/+), \"Archiviazione automatica\" (+1h e interruttore) e \"Archivio coordinate salvate\", poi premi \"Salva configurazione giro\".",
+                description = "Tocca \"Giri (...)\" per aprire la lista dei giri attivi, cambiare giro, creare un \"Nuovo giro\" o premere \"Archivia\". Tocca l'icona di regolazione accanto a \"Giri (...)\" per modificare \"Nome del giro\", \"Partenza\" (anche con l'icona GPS), \"Arrivo / Deposito finale\", \"Durata media fermata\" (-/+) e \"Archiviazione automatica\" (+1h e interruttore), poi premi \"Salva configurazione giro\".",
                 highlightChips = listOf("Giri", "Nuovo giro", "Salva configurazione giro")
             )
         )
@@ -87,8 +87,8 @@ enum class AppTutorial(
             TutorialSlide(
                 artIcon = WayStoneIcon.AVVIA,
                 title = "Avviare il giro, ricalcolare e riattivare",
-                description = "Scegli tra \"Solo lista\" e \"Google Maps\", poi premi \"Avvia giro\" (o \"Avvia con Maps\") e usa \"Termina giro\" per fermarti. Durante il giro puoi spostarti con le frecce ◀ e ▶, toccare \"Consegna fatta\" o spuntare la casella di ogni scheda, premere \"Ricalcola da qui\" per riordinare le fermate dalla tua posizione o \"Riattiva (...)\" / \"Riattiva fermata\" per ripristinare una consegna completata. Su ciascuna fermata trovi i tasti \"Pacco\" / \"Raccomandata\", \"Nel baule\", \"Maps\" / \"Naviga Maps\", la matita, la scintilla AI, la bandierina, la puntina e il cestino.",
-                highlightChips = listOf("Avvia giro", "Consegna fatta", "Ricalcola da qui", "Pacco / Raccomandata")
+                description = "Scegli tra \"Solo lista\" e \"Google Maps\", poi premi \"Avvia giro\" (o \"Avvia con Maps\") e usa \"Termina giro\" per fermarti. Durante il giro puoi spostarti con le frecce ◀ e ▶, toccare \"Consegna fatta\" o spuntare la casella di ogni scheda, premere \"Ricalcola da qui\" per riordinare le fermate dalla tua posizione o \"Riattiva (...)\" / \"Riattiva fermata\" per ripristinare una consegna completata. Su ciascuna fermata trovi i tasti \"Pacco\" / \"Raccomandata\", \"Nel baule\", \"Naviga Maps\" / \"Solo lista\" e il menu ⋮ con segnaposto Maps, modifica foto, ricontrollo AI, flag, pin mappa ed elimina.",
+                highlightChips = listOf("Avvia giro", "Consegna fatta", "Ricalcola da qui", "Menu ⋮ fermata")
             ),
             TutorialSlide(
                 artIcon = WayStoneIcon.VOCE,
@@ -105,8 +105,8 @@ enum class AppTutorial(
             TutorialSlide(
                 artIcon = WayStoneIcon.FERMATA_PIN,
                 title = "Posizionare sulla mappa e flaggare per l'AI",
-                description = "Le fermate non localizzate vengono messe in cima con bordo rosso. Tocca \"Posiziona su mappa\" (o la scheda rossa), cerca l'indirizzo o tocca la mappa e premi \"OK, Conferma\" (salva anche in \"Archivio coordinate\"). Su qualsiasi fermata puoi anche premere l'icona bandierina per segnarla \"DA RICONTROLLARE AI\" (oppure \"Flagga non trovati\") e lanciare \"Ricontrolla (...) con AI\" o \"Azzera flag\" dal riquadro in alto.",
-                highlightChips = listOf("Posiziona su mappa", "OK, Conferma", "Flagga & Ricontrolla AI")
+                description = "Le fermate non localizzate vengono messe in cima con bordo rosso. Tocca \"Posiziona su mappa\" (o la scheda rossa), cerca l'indirizzo o tocca la mappa e premi \"OK, Conferma\" (salva anche in \"Archivio coordinate\"). Dal menu ⋮ di qualsiasi fermata puoi premere \"Flagga per ricontrollo AI\" (oppure \"Flagga non trovati\") e lanciare \"Ricontrolla (...) con AI\" o \"Azzera flag\" dal riquadro in alto.",
+                highlightChips = listOf("Posiziona su mappa", "OK, Conferma", "Menu ⋮ & Ricontrolla AI")
             )
         )
     ),
@@ -176,18 +176,6 @@ enum class AppTutorial(
             )
         )
     ),
-    PHONEBOOK_INTRO(
-        id = "v2_phonebook_intro",
-        badge = "Guida • Rubrica",
-        slides = listOf(
-            TutorialSlide(
-                artIcon = WayStoneIcon.RUBRICA,
-                title = "Contatti, chiamata rapida e duplicati",
-                description = "Premi \"Nuovo\" per aggiungere un contatto oppure salva automaticamente i numeri trovati nelle etichette. Cerca da \"Cerca nome, via o numero...\", raggruppa con \"Tutti\", \"Per nome\" o \"Per indirizzo\" e tocca il pulsante con il numero di telefono per avviare la chiamata o l'indirizzo per aprirlo su Maps. Con \"Duplicati\" puoi trovare i contatti doppi e unirli con \"Unisci Contatti\", mentre matita e cestino modificano o eliminano la scheda.",
-                highlightChips = listOf("Nuovo", "Duplicati", "Chiama / Apri Maps")
-            )
-        )
-    ),
     DRAWER_INTRO(
         id = "v2_drawer_intro",
         badge = "Guida • Menu",
@@ -195,7 +183,7 @@ enum class AppTutorial(
             TutorialSlide(
                 artIcon = WayStoneIcon.TUTORIAL,
                 title = "Menu laterale, barra superiore e strumenti",
-                description = "Apri questo menu dall'icona in alto (o scorrendo dal bordo). In alto nella barra trovi la mascotte per attivare o disattivare la notifica persistente, il tasto \"Online\" / \"Offline\" e l'icona del tema chiaro/scuro. Qui dentro puoi aprire le 6 sezioni, espandere \"Preferenze & Aspetto\" (incluso \"Sinistra\" / \"Destra\" per il menu e \"Suoni tasti\"), gestire \"Account Google & AI\", aprire \"Archivio coordinate\", premere \"Verifica\" o la riga \"Aggiornamenti\" per gli aggiornamenti GitHub, oppure usare \"Tutorial\" e \"Crediti\".",
+                description = "Apri questo menu dall'icona in alto (o scorrendo dal bordo). In alto nella barra trovi la mascotte per attivare o disattivare la notifica persistente, il tasto \"Online\" / \"Offline\" e l'icona del tema chiaro/scuro. Qui dentro puoi aprire le 5 sezioni, espandere \"Preferenze & Aspetto\" (incluso \"Sinistra\" / \"Destra\" per il menu e \"Suoni tasti\"), gestire \"Account Google & AI\", aprire \"Archivio indirizzi salvati\", premere \"Verifica\" o la riga \"Aggiornamenti\" per gli aggiornamenti GitHub, oppure usare \"Tutorial\" e \"Crediti\".",
                 highlightChips = listOf("Preferenze & Aspetto", "Account Google & AI", "Aggiornamenti & Tutorial")
             )
         )

@@ -254,7 +254,6 @@ class LearnedCoordinateArchiveTest {
             routeId = route.id,
             address = "Via Po 14, 10123 Torino",
             recipientName = "Elena Conti",
-            phoneNumber = "3401122334",
             code39 = "",
             parcelType = "RACCOMANDATA",
             inTrunk = false,

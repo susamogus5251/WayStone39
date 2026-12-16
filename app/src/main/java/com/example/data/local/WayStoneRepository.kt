@@ -9,12 +9,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class DuplicateContactPair(
-    val primary: PhoneContactEntity,
-    val duplicate: PhoneContactEntity,
-    val reason: String
-)
-
 class WayStoneRepository(
     private val db: WayStoneDatabase,
     private val appContext: Context? = null
@@ -22,7 +16,6 @@ class WayStoneRepository(
     private val routeDao = db.courierRouteDao()
     private val stopDao = db.deliveryStopDao()
     private val parcelDao = db.scannedParcelDao()
-    private val contactDao = db.phoneContactDao()
     private val icyRoadDao = db.icyRoadDao()
     private val historyDao = db.deliveryHistoryDao()
     private val learnedDao = db.learnedAddressDao()
@@ -30,7 +23,6 @@ class WayStoneRepository(
     val activeRoutes: Flow<List<CourierRouteEntity>> = routeDao.observeActiveRoutes()
     val currentRoute: Flow<CourierRouteEntity?> = routeDao.observeCurrentRoute()
     val allParcels: Flow<List<ScannedParcelEntity>> = parcelDao.observeAllParcels()
-    val allContacts: Flow<List<PhoneContactEntity>> = contactDao.observeAllContacts()
     val allIcyRoads: Flow<List<IcyRoadEntity>> = icyRoadDao.observeAllIcyRoads()
     val allHistory: Flow<List<DeliveryHistoryEntity>> = historyDao.observeAllHistory()
     val allLearnedAddresses: Flow<List<LearnedAddressEntity>> = learnedDao.observeAllLearned()
@@ -120,7 +112,6 @@ class WayStoneRepository(
         routeId: Long,
         address: String,
         recipientName: String,
-        phoneNumber: String,
         code39: String,
         parcelType: String,
         inTrunk: Boolean,
@@ -136,7 +127,6 @@ class WayStoneRepository(
     ): Long = db.withTransaction {
         val cleanAddress = address.trim()
         val cleanRecipient = recipientName.trim()
-        val cleanPhone = phoneNumber.trim()
         val cleanDetails = details.trim()
         val normalizedType = if (parcelType.equals("RACCOMANDATA", ignoreCase = true)) "RACCOMANDATA" else "PACCO"
         val normalizedTrunk = normalizedType == "PACCO" && inTrunk
@@ -151,7 +141,6 @@ class WayStoneRepository(
         val stopId = if (matchingStop != null) {
             val updated = matchingStop.copy(
                 recipientName = matchingStop.recipientName.ifBlank { cleanRecipient },
-                phoneNumber = matchingStop.phoneNumber.ifBlank { cleanPhone },
                 notes = mergeDistinctNotes(matchingStop.notes, cleanDetails),
                 latitude = matchingStop.latitude ?: latitude,
                 longitude = matchingStop.longitude ?: longitude,
@@ -168,7 +157,6 @@ class WayStoneRepository(
                     orderIndex = existingStops.size,
                     address = if (isRealAddress) cleanAddress else "Indirizzo da verificare",
                     recipientName = cleanRecipient,
-                    phoneNumber = cleanPhone,
                     notes = cleanDetails,
                     latitude = latitude,
                     longitude = longitude,
@@ -192,7 +180,6 @@ class WayStoneRepository(
                     parcelType = normalizedType,
                     inTrunk = normalizedTrunk,
                     recipientName = cleanRecipient,
-                    phoneNumber = cleanPhone,
                     details = cleanDetails,
                     ambiguousPositions = ambiguousPositions,
                     dayKey = todayKey(),
@@ -261,57 +248,6 @@ class WayStoneRepository(
             listOfNotNull(stop.scanImagePath.takeIf { it.isNotBlank() }) to stillUsed
         }
         flushDeletedImages(candidatePaths, remainingPaths)
-    }
-
-    suspend fun insertContact(contact: PhoneContactEntity): Long = contactDao.insertContact(contact)
-
-    suspend fun updateContact(contact: PhoneContactEntity) = contactDao.updateContact(contact)
-
-    suspend fun deleteContact(contact: PhoneContactEntity) = contactDao.deleteContact(contact)
-
-    suspend fun findDuplicateContacts(): List<DuplicateContactPair> {
-        val contacts = contactDao.getAllContactsOnce()
-        val pairs = mutableListOf<DuplicateContactPair>()
-        val seen = mutableSetOf<Pair<Long, Long>>()
-        for (i in contacts.indices) {
-            for (j in i + 1 until contacts.size) {
-                val a = contacts[i]
-                val b = contacts[j]
-                val normPhoneA = a.phoneNumber.filter { it.isDigit() }
-                val normPhoneB = b.phoneNumber.filter { it.isDigit() }
-                val reason = when {
-                    normPhoneA.length >= 6 && normPhoneA == normPhoneB -> "Stesso numero di telefono"
-                    a.name.isNotBlank() && a.name.equals(b.name, ignoreCase = true) &&
-                        a.address.equals(b.address, ignoreCase = true) -> "Stesso nome e indirizzo"
-                    a.address.isNotBlank() && a.address.equals(b.address, ignoreCase = true) &&
-                        normPhoneA.isNotEmpty() && normPhoneA == normPhoneB -> "Stesso indirizzo"
-                    else -> null
-                }
-                if (reason != null) {
-                    val key = minOf(a.id, b.id) to maxOf(a.id, b.id)
-                    if (seen.add(key)) {
-                        pairs.add(DuplicateContactPair(a, b, reason))
-                    }
-                }
-            }
-        }
-        return pairs
-    }
-
-    suspend fun mergeContacts(primary: PhoneContactEntity, duplicate: PhoneContactEntity) {
-        db.withTransaction {
-            val merged = primary.copy(
-                name = primary.name.ifBlank { duplicate.name },
-                phoneNumber = primary.phoneNumber.ifBlank { duplicate.phoneNumber },
-                address = primary.address.ifBlank { duplicate.address },
-                notes = listOf(primary.notes, duplicate.notes)
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                    .joinToString(" • ")
-            )
-            contactDao.updateContact(merged)
-            contactDao.deleteContact(duplicate)
-        }
     }
 
     suspend fun insertIcyRoad(road: IcyRoadEntity): Long = icyRoadDao.insertIcyRoad(road)

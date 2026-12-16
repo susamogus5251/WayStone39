@@ -62,7 +62,6 @@ class AiRecheckWorkflowTest {
             routeId = route.id,
             address = "Via Roma 10, Torino",
             recipientName = "Mario Rossi",
-            phoneNumber = "",
             code39 = "1234567890123",
             parcelType = "PACCO",
             inTrunk = false,
@@ -76,7 +75,6 @@ class AiRecheckWorkflowTest {
             routeId = route.id,
             address = "",
             recipientName = "",
-            phoneNumber = "",
             code39 = "",
             parcelType = "PACCO",
             inTrunk = false,
@@ -133,7 +131,6 @@ class AiRecheckWorkflowTest {
                 routeId = route.id,
                 address = "Via Po 15, Torino",
                 recipientName = "Marco Verdi",
-                phoneNumber = "",
                 code39 = uniqueA,
                 parcelType = "PACCO",
                 inTrunk = false,
@@ -144,7 +141,6 @@ class AiRecheckWorkflowTest {
                 routeId = route.id,
                 address = "",
                 recipientName = "Elena Neri",
-                phoneNumber = "",
                 code39 = uniqueB,
                 parcelType = "RACCOMANDATA",
                 inTrunk = false,
@@ -186,7 +182,6 @@ class AiRecheckWorkflowTest {
                 routeId = route.id,
                 address = "Corso Vittorio Emanuele 12, Torino",
                 recipientName = "Laura Bianchi",
-                phoneNumber = "",
                 code39 = "9876543210123",
                 parcelType = "PACCO",
                 inTrunk = false,
@@ -209,13 +204,12 @@ class AiRecheckWorkflowTest {
         composeRule.waitUntil(timeoutMillis = 5000) {
             runCatching {
                 composeRule.onNode(hasScrollAction())
-                    .performScrollToNode(hasTestTag("recheck_stop_ai_button_$stopId"))
+                    .performScrollToNode(hasTestTag("stop_more_menu_button_$stopId"))
                 true
             }.getOrDefault(false)
         }
+        composeRule.onNodeWithTag("stop_more_menu_button_$stopId").performClick()
         composeRule.onNodeWithTag("recheck_stop_ai_button_$stopId").assertExists()
-        composeRule.onNode(hasScrollAction())
-            .performScrollToNode(hasTestTag("flag_stop_ai_button_$stopId"))
         composeRule.onNodeWithTag("flag_stop_ai_button_$stopId").performClick()
 
         composeRule.waitUntil(timeoutMillis = 5000) {
