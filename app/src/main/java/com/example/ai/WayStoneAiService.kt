@@ -54,8 +54,8 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 private const val TAG = "WayStoneAiService"
-private const val PRIMARY_MODEL = "gemini-2.5-flash"
-private const val FALLBACK_MODEL = "gemini-2.5-flash-lite"
+internal const val PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen"
+internal const val FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 class MissingPersonalAiKeyException :
     IllegalStateException("Configura la tua chiave Google AI Studio nel menu per usare l'AI con il tuo account Google.")
@@ -291,13 +291,53 @@ class WayStoneAiService {
         }
     }
 
+    internal fun buildGeminiRequestPayload(
+        promptText: String,
+        imageBase64: String? = null,
+        responseSchema: JSONObject? = null,
+        maxOutputTokens: Int = 2048,
+        thinkingLevel: String = "LOW"
+    ): JSONObject {
+        val parts = JSONArray().apply {
+            if (imageBase64 != null) {
+                put(JSONObject().apply {
+                    put("inline_data", JSONObject().apply {
+                        put("mime_type", "image/jpeg")
+                        put("data", imageBase64)
+                    })
+                })
+            }
+            put(JSONObject().apply { put("text", promptText) })
+        }
+
+        val genConfig = JSONObject().apply {
+            put("responseMimeType", "application/json")
+            put("maxOutputTokens", maxOutputTokens.coerceAtLeast(1024))
+            put("temperature", 0.1)
+            if (responseSchema != null) {
+                put("responseSchema", responseSchema)
+            }
+            put("thinkingConfig", JSONObject().apply {
+                put("thinkingLevel", thinkingLevel)
+            })
+        }
+
+        return JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", parts)
+            }))
+            put("generationConfig", genConfig)
+        }
+    }
+
     private suspend fun callPersonalGeminiJson(
         apiKey: String,
         promptText: String,
         bitmap: Bitmap? = null,
         responseSchema: JSONObject? = null,
-        maxOutputTokens: Int = 512,
-        primaryThinkingBudget: Int = 256,
+        maxOutputTokens: Int = 2048,
+        primaryThinkingLevel: String = "LOW",
         imageMaxDim: Int = 768,
         jpegQuality: Int = 82
     ): String {
@@ -319,38 +359,14 @@ class WayStoneAiService {
             }
         } else null
 
-        suspend fun invokeModel(modelName: String, thinkingBudget: Int): String = withContext(Dispatchers.IO) {
-            val parts = JSONArray().apply {
-                if (imageBase64 != null) {
-                    put(JSONObject().apply {
-                        put("inline_data", JSONObject().apply {
-                            put("mime_type", "image/jpeg")
-                            put("data", imageBase64)
-                        })
-                    })
-                }
-                put(JSONObject().apply { put("text", promptText) })
-            }
-
-            val genConfig = JSONObject().apply {
-                put("responseMimeType", "application/json")
-                put("maxOutputTokens", maxOutputTokens)
-                put("temperature", 0.1)
-                if (responseSchema != null) {
-                    put("responseSchema", responseSchema)
-                }
-                put("thinkingConfig", JSONObject().apply {
-                    put("thinkingBudget", thinkingBudget)
-                })
-            }
-
-            val payload = JSONObject().apply {
-                put("contents", JSONArray().put(JSONObject().apply {
-                    put("role", "user")
-                    put("parts", parts)
-                }))
-                put("generationConfig", genConfig)
-            }
+        suspend fun invokeModel(modelName: String, thinkingLevel: String): String = withContext(Dispatchers.IO) {
+            val payload = buildGeminiRequestPayload(
+                promptText = promptText,
+                imageBase64 = imageBase64,
+                responseSchema = responseSchema,
+                maxOutputTokens = maxOutputTokens,
+                thinkingLevel = thinkingLevel
+            )
 
             val req = Request.Builder()
                 .url("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
@@ -400,15 +416,16 @@ class WayStoneAiService {
             }
         }
 
+        val safePrimaryLevel = if (primaryThinkingLevel == "MINIMAL") "LOW" else primaryThinkingLevel
         return try {
-            withTimeout(22_000L) { invokeModel(PRIMARY_MODEL, primaryThinkingBudget) }
+            withTimeout(25_000L) { invokeModel(PRIMARY_GEMINI_MODEL, safePrimaryLevel) }
         } catch (e: NonTransientAiKeyException) {
             throw e
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Primary personal Gemini call failed, trying $FALLBACK_MODEL", e)
-            withTimeout(26_000L) { invokeModel(FALLBACK_MODEL, 0) }
+            Log.w(TAG, "Primary personal Gemini call failed, trying $FALLBACK_GEMINI_MODEL", e)
+            withTimeout(35_000L) { invokeModel(FALLBACK_GEMINI_MODEL, "MINIMAL") }
         }
     }
 
@@ -459,8 +476,8 @@ class WayStoneAiService {
             promptText = compactPrompt,
             bitmap = bitmap,
             responseSchema = labelResponseSchemaJson,
-            maxOutputTokens = 512,
-            primaryThinkingBudget = 256,
+            maxOutputTokens = 2048,
+            primaryThinkingLevel = "LOW",
             imageMaxDim = 1280,
             jpegQuality = 88
         )
@@ -577,8 +594,8 @@ class WayStoneAiService {
             promptText = prompt,
             bitmap = bitmap,
             responseSchema = labelResponseSchemaJson,
-            maxOutputTokens = if (bitmap != null) 768 else 384,
-            primaryThinkingBudget = if (bitmap != null) 1024 else 512,
+            maxOutputTokens = 2048,
+            primaryThinkingLevel = if (bitmap != null) "MEDIUM" else "LOW",
             imageMaxDim = 1280,
             jpegQuality = 90
         )
@@ -2161,8 +2178,8 @@ class WayStoneAiService {
             promptText = prompt,
             bitmap = null,
             responseSchema = geocodeResponseSchemaJson,
-            maxOutputTokens = 64,
-            primaryThinkingBudget = 0
+            maxOutputTokens = 1024,
+            primaryThinkingLevel = "LOW"
         )
         val json = extractJsonObject(raw) ?: return null
         if (!json.optBoolean("found", false) || json.isNull("lat") || json.isNull("lng")) return null

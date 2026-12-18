@@ -55,9 +55,27 @@ class UpdateAndAuthTest {
     }
 
     @Test
-    fun appVersion_isSetTo1_4_6_0() {
-        assertEquals("1.4.6.0", BuildConfig.VERSION_NAME)
-        assertEquals(10, BuildConfig.VERSION_CODE)
+    fun appVersion_isSetTo1_4_6_1() {
+        assertEquals("1.4.6.1", BuildConfig.VERSION_NAME)
+        assertEquals(11, BuildConfig.VERSION_CODE)
+    }
+
+    @Test
+    fun geminiModelsAndPayload_useSupportedGemini4AndThinkingLevel() {
+        assertEquals("gemini-4-hydrogen", com.example.ai.PRIMARY_GEMINI_MODEL)
+        assertEquals("gemini-3.5-flash-lite", com.example.ai.FALLBACK_GEMINI_MODEL)
+
+        val aiService = com.example.ai.WayStoneAiService()
+        val payload = aiService.buildGeminiRequestPayload(
+            promptText = "Test label",
+            maxOutputTokens = 2048,
+            thinkingLevel = "LOW"
+        )
+        val genConfig = payload.getJSONObject("generationConfig")
+        assertTrue(genConfig.getInt("maxOutputTokens") >= 2048)
+        val thinkingConfig = genConfig.getJSONObject("thinkingConfig")
+        assertEquals("LOW", thinkingConfig.getString("thinkingLevel"))
+        assertFalse(thinkingConfig.has("thinkingBudget"))
     }
 
     @Test
@@ -66,12 +84,12 @@ class UpdateAndAuthTest {
         assertEquals("2.0", GitHubUpdateManager.normalizeVersionTag("V2.0"))
         assertEquals("1.3", GitHubUpdateManager.normalizeVersionTag("WayStone39-v1.3"))
         assertEquals("1.4.2", GitHubUpdateManager.normalizeVersionTag("release-1.4.2"))
-        assertEquals("1.4.6.0", GitHubUpdateManager.normalizeVersionTag("WayStone39-v1.4.6.0"))
+        assertEquals("1.4.6.1", GitHubUpdateManager.normalizeVersionTag("WayStone39-v1.4.6.1"))
 
         assertTrue(GitHubUpdateManager.compareVersions("v1.5", BuildConfig.VERSION_NAME) > 0)
         assertTrue(GitHubUpdateManager.compareVersions("1.4.7", BuildConfig.VERSION_NAME) > 0)
-        assertTrue(GitHubUpdateManager.compareVersions("1.4.6.1", BuildConfig.VERSION_NAME) > 0)
-        assertEquals(0, GitHubUpdateManager.compareVersions("v1.4.6.0", BuildConfig.VERSION_NAME))
+        assertTrue(GitHubUpdateManager.compareVersions("1.4.6.2", BuildConfig.VERSION_NAME) > 0)
+        assertEquals(0, GitHubUpdateManager.compareVersions("v1.4.6.1", BuildConfig.VERSION_NAME))
         assertTrue(GitHubUpdateManager.compareVersions("v1.1.0", "1.0") > 0)
         assertTrue(GitHubUpdateManager.compareVersions("1.0.1", "1.0") > 0)
         assertTrue(GitHubUpdateManager.compareVersions("2.0", "1.9.9") > 0)
